@@ -1,19 +1,20 @@
 -- ============================================================
--- ARTIEKSİ PWA - SUPABASE VERİTABANI ŞEMASI VE GÜVENLİK (RLS)
+-- ARTIEKSİ PWA v2.0 - SUPABASE VERİTABANI ŞEMASI VE GÜVENLİK (RLS)
 -- Supabase Dashboard -> SQL Editor -> New Query içine yapıştırıp RUN'a basın.
+-- (v1.0 üzerine tekrar çalıştırılabilir; idempotent yapıdadır.)
 -- ============================================================
 
--- 1. Ortak Bütçe Grupları
+-- 1. Çoklu Bütçe Grupları (Kişisel, Aile, İş vb.)
 create table if not exists public.budget_groups (
   id uuid primary key default gen_random_uuid(),
-  name text not null default 'Aile Bütçemiz',
+  name text not null default 'Kişisel Bütçem',
   invite_code text unique not null,
   base_currency text not null default 'TRY',
   created_by uuid references auth.users(id) on delete set null,
   created_at timestamptz not null default now()
 );
 
--- 2. Grup Üyeleri (Ortak Bütçe Paylaşımı)
+-- 2. Grup Üyeleri (Çoklu Grup + Ortak Bütçe Paylaşımı)
 create table if not exists public.group_members (
   group_id uuid not null references public.budget_groups(id) on delete cascade,
   user_id uuid not null references auth.users(id) on delete cascade,
@@ -23,11 +24,29 @@ create table if not exists public.group_members (
   primary key (group_id, user_id)
 );
 
--- 3. Gelir, Gider, Fatura, Taksit ve Tekrarlayan Ödemeler
+-- 3. Kredi Kartları & Ekstre Takibi
+create table if not exists public.credit_cards (
+  id uuid primary key default gen_random_uuid(),
+  group_id uuid not null references public.budget_groups(id) on delete cascade,
+  name text not null,
+  last4 text default '',
+  credit_limit numeric(14, 2) not null default 0,
+  currency text not null default 'TRY',
+  cutoff_day integer not null default 15 check (cutoff_day between 1 and 31),
+  due_day integer not null default 25 check (due_day between 1 and 31),
+  color text not null default '#0f172a',
+  created_by uuid references auth.users(id) on delete set null,
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_credit_cards_group on public.credit_cards(group_id);
+
+-- 4. Gelir, Gider, Fatura, Taksit ve Tekrarlayan Ödemeler
 create table if not exists public.transactions (
   id uuid primary key default gen_random_uuid(),
   group_id uuid not null references public.budget_groups(id) on delete cascade,
   series_id uuid,
+  card_id uuid references public.credit_cards(id) on delete set null,
   type text not null check (type in ('expense', 'income')),
   title text not null,
   amount numeric(14, 2) not null check (amount >= 0),
@@ -46,10 +65,14 @@ create table if not exists public.transactions (
   updated_at timestamptz not null default now()
 );
 
+-- v1.0'dan yükseltme uyumluluğu: card_id sütunu yoksa ekle
+alter table public.transactions add column if not exists card_id uuid references public.credit_cards(id) on delete set null;
+
 create index if not exists idx_transactions_group_date on public.transactions(group_id, due_date);
 create index if not exists idx_transactions_series on public.transactions(series_id);
+create index if not exists idx_transactions_card on public.transactions(card_id);
 
--- 4. Enflasyonlu Birikim Hedefleri
+-- 5. Enflasyonlu Birikim Hedefleri
 create table if not exists public.savings_goals (
   id uuid primary key default gen_random_uuid(),
   group_id uuid not null references public.budget_groups(id) on delete cascade,
@@ -58,14 +81,14 @@ create table if not exists public.savings_goals (
   current_amount numeric(14, 2) not null default 0,
   monthly_contribution numeric(14, 2) not null default 0,
   currency text not null default 'TRY',
-  annual_inflation numeric(6, 2) not null default 30,
-  annual_return numeric(6, 2) not null default 35,
+  annual_inflation numeric(6, 2) not null default 32,
+  annual_return numeric(6, 2) not null default 40,
   start_date date not null default current_date,
   created_by uuid references auth.users(id) on delete set null,
   updated_at timestamptz not null default now()
 );
 
--- 5. Özel Kategoriler
+-- 6. Özel Kategoriler
 create table if not exists public.custom_categories (
   id uuid primary key default gen_random_uuid(),
   group_id uuid not null references public.budget_groups(id) on delete cascade,
@@ -75,16 +98,32 @@ create table if not exists public.custom_categories (
   color text not null default '#10b981'
 );
 
+-- 7. Arka Plan Web Push Bildirim Abonelikleri (iOS 16.4+ PWA & Masaüstü)
+create table if not exists public.push_subscriptions (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  endpoint text not null unique,
+  p256dh text not null,
+  auth text not null,
+  reminder_days_before integer not null default 1 check (reminder_days_before between 0 and 7),
+  reminder_hour integer not null default 9 check (reminder_hour between 0 and 23),
+  enabled boolean not null default true,
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_push_subs_user on public.push_subscriptions(user_id);
+
 -- ============================================================
 -- ROW LEVEL SECURITY (RLS) POLİTİKALARI
 -- ============================================================
 alter table public.budget_groups enable row level security;
 alter table public.group_members enable row level security;
+alter table public.credit_cards enable row level security;
 alter table public.transactions enable row level security;
 alter table public.savings_goals enable row level security;
 alter table public.custom_categories enable row level security;
+alter table public.push_subscriptions enable row level security;
 
--- Yardımcı fonksiyon: Kullanıcı bu grubun üyesi mi?
 create or replace function public.is_group_member(target_group_id uuid)
 returns boolean
 language sql
@@ -97,7 +136,6 @@ as $$
   );
 $$;
 
--- budget_groups politikaları
 drop policy if exists "group_select" on public.budget_groups;
 create policy "group_select" on public.budget_groups
   for select using (public.is_group_member(id) or created_by = auth.uid());
@@ -110,7 +148,10 @@ drop policy if exists "group_update" on public.budget_groups;
 create policy "group_update" on public.budget_groups
   for update using (public.is_group_member(id));
 
--- group_members politikaları
+drop policy if exists "group_delete" on public.budget_groups;
+create policy "group_delete" on public.budget_groups
+  for delete using (created_by = auth.uid());
+
 drop policy if exists "members_select" on public.group_members;
 create policy "members_select" on public.group_members
   for select using (public.is_group_member(group_id) or user_id = auth.uid());
@@ -123,23 +164,30 @@ drop policy if exists "members_delete" on public.group_members;
 create policy "members_delete" on public.group_members
   for delete using (user_id = auth.uid());
 
--- transactions politikaları
+drop policy if exists "cards_all_members" on public.credit_cards;
+create policy "cards_all_members" on public.credit_cards
+  for all using (public.is_group_member(group_id))
+  with check (public.is_group_member(group_id));
+
 drop policy if exists "tx_all_members" on public.transactions;
 create policy "tx_all_members" on public.transactions
   for all using (public.is_group_member(group_id))
   with check (public.is_group_member(group_id));
 
--- savings_goals politikaları
 drop policy if exists "goals_all_members" on public.savings_goals;
 create policy "goals_all_members" on public.savings_goals
   for all using (public.is_group_member(group_id))
   with check (public.is_group_member(group_id));
 
--- custom_categories politikaları
 drop policy if exists "cats_all_members" on public.custom_categories;
 create policy "cats_all_members" on public.custom_categories
   for all using (public.is_group_member(group_id))
   with check (public.is_group_member(group_id));
+
+drop policy if exists "push_subs_owner" on public.push_subscriptions;
+create policy "push_subs_owner" on public.push_subscriptions
+  for all using (user_id = auth.uid())
+  with check (user_id = auth.uid());
 
 -- ============================================================
 -- DAVET KODU İLE ORTAK BÜTÇEYE KATILMA (RPC)
@@ -175,16 +223,9 @@ end;
 $$;
 
 -- ============================================================
--- REALTIME (CANLI SENKRONİZASYON) AÇMA
+-- REALTIME (CANLI SENKRONİZASYON)
 -- ============================================================
-do $$
-begin
-  alter publication supabase_realtime add table public.transactions;
-exception when duplicate_object then null;
-end $$;
-
-do $$
-begin
-  alter publication supabase_realtime add table public.savings_goals;
-exception when duplicate_object then null;
-end $$;
+do $$ begin alter publication supabase_realtime add table public.transactions; exception when duplicate_object then null; end $$;
+do $$ begin alter publication supabase_realtime add table public.savings_goals; exception when duplicate_object then null; end $$;
+do $$ begin alter publication supabase_realtime add table public.credit_cards; exception when duplicate_object then null; end $$;
+do $$ begin alter publication supabase_realtime add table public.custom_categories; exception when duplicate_object then null; end $$;

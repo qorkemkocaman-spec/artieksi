@@ -1,7 +1,10 @@
-// Hibrit Depolama Motoru: Çevrimdışı localStorage + Supabase Bulut & Ortak Bütçe Senkronizasyonu
+// Hibrit Çoklu-Grup Depolama Motoru: Çevrimdışı localStorage + Supabase Bulut & Ortak Bütçe
 window.StorageService = (() => {
   const KEYS = {
+    GROUPS: 'artieksi_groups_v2',
+    ACTIVE_GROUP: 'artieksi_active_group_v2',
     TX: 'artieksi_transactions_v1',
+    CARDS: 'artieksi_cards_v2',
     GOALS: 'artieksi_goals_v1',
     CATS: 'artieksi_custom_cats_v1',
     SUPA: 'artieksi_supabase_cfg_v1',
@@ -13,6 +16,7 @@ window.StorageService = (() => {
   let cloudState = {
     connected: false,
     user: null,
+    groups: [],
     group: null,
     members: []
   };
@@ -25,6 +29,13 @@ window.StorageService = (() => {
       const v = c === 'x' ? r : (r & 0x3) | 0x8;
       return v.toString(16);
     });
+  }
+
+  function generateInviteCode() {
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    let code = '';
+    for (let i = 0; i < 6; i++) code += chars[Math.floor(Math.random() * chars.length)];
+    return code;
   }
 
   function addMonthsSafe(isoDate, monthsToAdd) {
@@ -54,11 +65,12 @@ window.StorageService = (() => {
         theme: 'system',
         notificationsEnabled: false,
         reminderDaysBefore: 1,
+        reminderHour: 9,
         defaultInflation: window.ARTIEKSI_CONFIG.DEFAULT_ANNUAL_INFLATION || 32,
         ...JSON.parse(localStorage.getItem(KEYS.SETTINGS) || '{}')
       };
     } catch (e) {
-      return { theme: 'system', notificationsEnabled: false, reminderDaysBefore: 1, defaultInflation: 32 };
+      return { theme: 'system', notificationsEnabled: false, reminderDaysBefore: 1, reminderHour: 9, defaultInflation: 32 };
     }
   }
 
@@ -68,25 +80,190 @@ window.StorageService = (() => {
     return next;
   }
 
-  function getLocalTransactions() {
-    try { return JSON.parse(localStorage.getItem(KEYS.TX) || '[]'); } catch (e) { return []; }
-  }
-  function saveLocalTransactions(list) {
-    localStorage.setItem(KEYS.TX, JSON.stringify(list));
+  // ==================== ÇOKLU GRUP YÖNETİMİ ====================
+  function ensureLocalGroups() {
+    let groups = [];
+    try { groups = JSON.parse(localStorage.getItem(KEYS.GROUPS) || '[]'); } catch (e) { groups = []; }
+    if (!Array.isArray(groups) || !groups.length) {
+      groups = [{
+        id: uuid(),
+        name: 'Kişisel Bütçem',
+        base_currency: window.CurrencyService.getBaseCurrency(),
+        invite_code: null,
+        is_cloud: false
+      }];
+      localStorage.setItem(KEYS.GROUPS, JSON.stringify(groups));
+    }
+    let activeId = localStorage.getItem(KEYS.ACTIVE_GROUP);
+    if (!activeId || !groups.some((g) => g.id === activeId)) {
+      activeId = groups[0].id;
+      localStorage.setItem(KEYS.ACTIVE_GROUP, activeId);
+    }
+    return { groups, activeId };
   }
 
-  function getLocalGoals() {
-    try { return JSON.parse(localStorage.getItem(KEYS.GOALS) || '[]'); } catch (e) { return []; }
+  function getGroups() {
+    if (cloudState.connected && cloudState.groups.length) return cloudState.groups;
+    return ensureLocalGroups().groups;
   }
-  function saveLocalGoals(list) {
-    localStorage.setItem(KEYS.GOALS, JSON.stringify(list));
+
+  function getActiveGroup() {
+    if (cloudState.connected && cloudState.group) return cloudState.group;
+    const { groups, activeId } = ensureLocalGroups();
+    return groups.find((g) => g.id === activeId) || groups[0];
+  }
+
+  function getActiveGroupId() {
+    return getActiveGroup().id;
+  }
+
+  async function setActiveGroup(groupId) {
+    if (cloudState.connected) {
+      const target = cloudState.groups.find((g) => g.id === groupId);
+      if (!target) return;
+      cloudState.group = target;
+      localStorage.setItem(KEYS.ACTIVE_GROUP, groupId);
+      if (target.base_currency) window.CurrencyService.setBaseCurrency(target.base_currency);
+      await refreshGroupMembers(groupId);
+      await pullFromCloud();
+      subscribeRealtime(groupId);
+      notifyChange();
+      return;
+    }
+
+    const { groups } = ensureLocalGroups();
+    const target = groups.find((g) => g.id === groupId);
+    if (!target) return;
+    localStorage.setItem(KEYS.ACTIVE_GROUP, groupId);
+    if (target.base_currency) window.CurrencyService.setBaseCurrency(target.base_currency);
+    notifyChange();
+  }
+
+  async function createGroup(name, baseCurrency = 'TRY') {
+    const clean = (name || '').trim() || 'Yeni Bütçe';
+    if (cloudState.connected && cloudState.user && supabaseClient) {
+      const inviteCode = generateInviteCode();
+      const { data: newGroup, error } = await supabaseClient
+        .from('budget_groups')
+        .insert({
+          name: clean,
+          invite_code: inviteCode,
+          base_currency: baseCurrency,
+          created_by: cloudState.user.id
+        })
+        .select()
+        .single();
+      if (error) throw error;
+
+      await supabaseClient.from('group_members').insert({
+        group_id: newGroup.id,
+        user_id: cloudState.user.id,
+        display_name: cloudState.user.user_metadata?.display_name || cloudState.user.email.split('@')[0],
+        role: 'owner'
+      });
+
+      cloudState.groups.push({ ...newGroup, is_cloud: true });
+      await setActiveGroup(newGroup.id);
+      return newGroup;
+    }
+
+    const { groups } = ensureLocalGroups();
+    const grp = { id: uuid(), name: clean, base_currency: baseCurrency, invite_code: null, is_cloud: false };
+    groups.push(grp);
+    localStorage.setItem(KEYS.GROUPS, JSON.stringify(groups));
+    await setActiveGroup(grp.id);
+    return grp;
+  }
+
+  async function renameGroup(groupId, newName) {
+    const clean = (newName || '').trim();
+    if (!clean) return;
+    if (cloudState.connected && supabaseClient) {
+      const { error } = await supabaseClient.from('budget_groups').update({ name: clean }).eq('id', groupId);
+      if (error) throw error;
+      const found = cloudState.groups.find((g) => g.id === groupId);
+      if (found) found.name = clean;
+      if (cloudState.group && cloudState.group.id === groupId) cloudState.group.name = clean;
+      notifyChange();
+      return;
+    }
+    const { groups } = ensureLocalGroups();
+    const found = groups.find((g) => g.id === groupId);
+    if (found) {
+      found.name = clean;
+      localStorage.setItem(KEYS.GROUPS, JSON.stringify(groups));
+      notifyChange();
+    }
+  }
+
+  // ==================== RAW LOCAL ARRAYS (GROUP-SCOPED) ====================
+  function getAllRaw(key) {
+    try { return JSON.parse(localStorage.getItem(key) || '[]'); } catch (e) { return []; }
+  }
+  function saveAllRaw(key, list) {
+    localStorage.setItem(key, JSON.stringify(list));
+  }
+
+  function migrateMissingGroupIds(key) {
+    const list = getAllRaw(key);
+    const activeId = getActiveGroupId();
+    let changed = false;
+    const fixed = list.map((item) => {
+      if (!item.group_id) {
+        changed = true;
+        return { ...item, group_id: activeId };
+      }
+      return item;
+    });
+    if (changed) saveAllRaw(key, fixed);
+    return fixed;
+  }
+
+  function getLocalTransactions(allGroups = false) {
+    const all = migrateMissingGroupIds(KEYS.TX);
+    if (allGroups) return all;
+    const gid = getActiveGroupId();
+    return all.filter((t) => t.group_id === gid);
+  }
+
+  function replaceGroupTransactions(gid, groupRows) {
+    const others = migrateMissingGroupIds(KEYS.TX).filter((t) => t.group_id !== gid);
+    saveAllRaw(KEYS.TX, [...others, ...groupRows.map((r) => ({ ...r, group_id: gid }))]);
+  }
+
+  function getLocalCards(allGroups = false) {
+    const all = migrateMissingGroupIds(KEYS.CARDS);
+    if (allGroups) return all;
+    const gid = getActiveGroupId();
+    return all.filter((c) => c.group_id === gid);
+  }
+
+  function replaceGroupCards(gid, groupRows) {
+    const others = migrateMissingGroupIds(KEYS.CARDS).filter((c) => c.group_id !== gid);
+    saveAllRaw(KEYS.CARDS, [...others, ...groupRows.map((r) => ({ ...r, group_id: gid }))]);
+  }
+
+  function getLocalGoals(allGroups = false) {
+    const all = migrateMissingGroupIds(KEYS.GOALS);
+    if (allGroups) return all;
+    const gid = getActiveGroupId();
+    return all.filter((g) => g.group_id === gid);
+  }
+
+  function replaceGroupGoals(gid, groupRows) {
+    const others = migrateMissingGroupIds(KEYS.GOALS).filter((g) => g.group_id !== gid);
+    saveAllRaw(KEYS.GOALS, [...others, ...groupRows.map((r) => ({ ...r, group_id: gid }))]);
   }
 
   function getCustomCategories() {
-    try { return JSON.parse(localStorage.getItem(KEYS.CATS) || '[]'); } catch (e) { return []; }
+    const all = migrateMissingGroupIds(KEYS.CATS);
+    const gid = getActiveGroupId();
+    return all.filter((c) => c.group_id === gid);
   }
-  function saveCustomCategories(list) {
-    localStorage.setItem(KEYS.CATS, JSON.stringify(list));
+
+  function replaceGroupCategories(gid, groupRows) {
+    const others = migrateMissingGroupIds(KEYS.CATS).filter((c) => c.group_id !== gid);
+    saveAllRaw(KEYS.CATS, [...others, ...groupRows.map((r) => ({ ...r, group_id: gid }))]);
   }
 
   function getAllCategories(type) {
@@ -98,14 +275,15 @@ window.StorageService = (() => {
   async function addCustomCategory(type, name, subs = [], color = '#10b981') {
     const cleanName = name.trim();
     if (!cleanName) return;
-    const item = { id: uuid(), type, name: cleanName, subs, color };
-    const list = getCustomCategories();
-    list.push(item);
-    saveCustomCategories(list);
-    if (cloudState.connected && cloudState.group) {
+    const gid = getActiveGroupId();
+    const item = { id: uuid(), group_id: gid, type, name: cleanName, subs, color };
+    const all = migrateMissingGroupIds(KEYS.CATS);
+    all.push(item);
+    saveAllRaw(KEYS.CATS, all);
+    if (cloudState.connected && cloudState.group && supabaseClient) {
       await supabaseClient.from('custom_categories').upsert({
         id: item.id,
-        group_id: cloudState.group.id,
+        group_id: gid,
         type: item.type,
         name: item.name,
         subcategories: item.subs,
@@ -115,15 +293,87 @@ window.StorageService = (() => {
     notifyChange();
   }
 
-  function onChange(cb) {
-    onChangeCallbacks.push(cb);
+  function onChange(cb) { onChangeCallbacks.push(cb); }
+  function notifyChange() { onChangeCallbacks.forEach((cb) => { try { cb(); } catch (e) {} }); }
+
+  // ==================== CREDIT CARDS CRUD ====================
+  async function saveCard(card) {
+    const gid = getActiveGroupId();
+    const record = {
+      id: card.id || uuid(),
+      group_id: gid,
+      name: card.name.trim(),
+      last4: (card.last4 || '').replace(/\D/g, '').slice(-4),
+      credit_limit: Number(card.credit_limit || 0),
+      currency: card.currency || window.CurrencyService.getBaseCurrency(),
+      cutoff_day: Math.min(31, Math.max(1, parseInt(card.cutoff_day || 15, 10))),
+      due_day: Math.min(31, Math.max(1, parseInt(card.due_day || 25, 10))),
+      color: card.color || '#0f172a',
+      updated_at: new Date().toISOString()
+    };
+
+    const all = migrateMissingGroupIds(KEYS.CARDS);
+    const idx = all.findIndex((c) => c.id === record.id);
+    if (idx >= 0) all[idx] = record;
+    else all.push(record);
+    saveAllRaw(KEYS.CARDS, all);
+
+    if (cloudState.connected && cloudState.group && supabaseClient) {
+      await supabaseClient.from('credit_cards').upsert({
+        ...record,
+        created_by: cloudState.user ? cloudState.user.id : null
+      });
+    }
+    notifyChange();
+    return record;
   }
-  function notifyChange() {
-    onChangeCallbacks.forEach((cb) => { try { cb(); } catch (e) {} });
+
+  async function deleteCard(cardId) {
+    const remaining = migrateMissingGroupIds(KEYS.CARDS).filter((c) => c.id !== cardId);
+    saveAllRaw(KEYS.CARDS, remaining);
+    // Kartla bağlı kayıtlardaki card_id referansını temizle
+    const txs = migrateMissingGroupIds(KEYS.TX).map((t) => (t.card_id === cardId ? { ...t, card_id: null } : t));
+    saveAllRaw(KEYS.TX, txs);
+
+    if (cloudState.connected && cloudState.group && supabaseClient) {
+      await supabaseClient.from('credit_cards').delete().eq('id', cardId);
+    }
+    notifyChange();
+  }
+
+  async function markCardCyclePaid(cardId, upToDate) {
+    const gid = getActiveGroupId();
+    const all = migrateMissingGroupIds(KEYS.TX);
+    const nowIso = new Date().toISOString();
+    const updated = [];
+
+    for (let i = 0; i < all.length; i++) {
+      const t = all[i];
+      if (t.group_id === gid && t.card_id === cardId && t.type === 'expense' && !t.is_paid && t.due_date <= upToDate) {
+        all[i] = { ...t, is_paid: true, paid_at: nowIso, updated_at: nowIso };
+        updated.push(all[i]);
+      }
+    }
+    if (!updated.length) return 0;
+    saveAllRaw(KEYS.TX, all);
+
+    if (cloudState.connected && cloudState.group && supabaseClient) {
+      await supabaseClient.from('transactions').upsert(updated);
+    }
+    notifyChange();
+    return updated.length;
   }
 
   // ==================== TRANSACTIONS CRUD ====================
+  function getSeriesTransactions(seriesId) {
+    if (!seriesId) return [];
+    return getLocalTransactions()
+      .filter((t) => t.series_id === seriesId)
+      .sort((a, b) => a.due_date.localeCompare(b.due_date));
+  }
+
   async function addTransaction(payload) {
+    const gid = getActiveGroupId();
     const count = Math.max(1, parseInt(payload.installment_total || payload.repeat_count || 1, 10));
     const recurrence = payload.recurrence || 'none';
     const isSeries = count > 1 || recurrence !== 'none';
@@ -142,7 +392,9 @@ window.StorageService = (() => {
       const isFirstPaid = i === 0 ? Boolean(payload.is_paid) : false;
       records.push({
         id: uuid(),
+        group_id: gid,
         series_id: seriesId,
+        card_id: payload.payment_method === 'card' && payload.card_id ? payload.card_id : null,
         type: payload.type || 'expense',
         title: payload.title.trim(),
         amount: Number(payload.amount),
@@ -161,14 +413,13 @@ window.StorageService = (() => {
       });
     }
 
-    const list = getLocalTransactions();
-    list.push(...records);
-    saveLocalTransactions(list);
+    const all = migrateMissingGroupIds(KEYS.TX);
+    all.push(...records);
+    saveAllRaw(KEYS.TX, all);
 
-    if (cloudState.connected && cloudState.group) {
+    if (cloudState.connected && cloudState.group && supabaseClient) {
       const cloudRows = records.map((r) => ({
         ...r,
-        group_id: cloudState.group.id,
         created_by: cloudState.user ? cloudState.user.id : null
       }));
       const { error } = await supabaseClient.from('transactions').insert(cloudRows);
@@ -180,46 +431,47 @@ window.StorageService = (() => {
   }
 
   async function updateTransaction(id, updates, scope = 'single') {
-    const list = getLocalTransactions();
-    const target = list.find((t) => t.id === id);
+    const all = migrateMissingGroupIds(KEYS.TX);
+    const target = all.find((t) => t.id === id);
     if (!target) return;
 
-    const updatedIds = [];
+    const updatedRows = [];
     const nowIso = new Date().toISOString();
 
-    for (let i = 0; i < list.length; i++) {
-      const item = list[i];
+    for (let i = 0; i < all.length; i++) {
+      const item = all[i];
       const matchSingle = item.id === id;
       const matchFuture = scope === 'future' && target.series_id && item.series_id === target.series_id && item.due_date >= target.due_date;
 
       if (matchSingle || matchFuture) {
-        const nextDue = matchSingle && updates.due_date ? updates.due_date : item.due_date;
-        list[i] = {
+        const nextMethod = updates.payment_method !== undefined ? updates.payment_method : item.payment_method;
+        const nextCardId = nextMethod === 'card'
+          ? (updates.card_id !== undefined ? (updates.card_id || null) : item.card_id)
+          : null;
+
+        all[i] = {
           ...item,
           title: updates.title !== undefined ? updates.title : item.title,
           amount: updates.amount !== undefined ? Number(updates.amount) : item.amount,
           currency: updates.currency !== undefined ? updates.currency : item.currency,
           category: updates.category !== undefined ? updates.category : item.category,
           subcategory: updates.subcategory !== undefined ? updates.subcategory : item.subcategory,
-          payment_method: updates.payment_method !== undefined ? updates.payment_method : item.payment_method,
+          payment_method: nextMethod,
+          card_id: nextCardId,
           notes: updates.notes !== undefined ? updates.notes : item.notes,
-          due_date: nextDue,
+          due_date: matchSingle && updates.due_date ? updates.due_date : item.due_date,
           is_paid: matchSingle && updates.is_paid !== undefined ? updates.is_paid : item.is_paid,
           paid_at: matchSingle && updates.is_paid !== undefined ? (updates.is_paid ? nowIso : null) : item.paid_at,
           updated_at: nowIso
         };
-        updatedIds.push(list[i]);
+        updatedRows.push(all[i]);
       }
     }
 
-    saveLocalTransactions(list);
+    saveAllRaw(KEYS.TX, all);
 
-    if (cloudState.connected && cloudState.group && updatedIds.length) {
-      const cloudRows = updatedIds.map((r) => ({
-        ...r,
-        group_id: cloudState.group.id
-      }));
-      const { error } = await supabaseClient.from('transactions').upsert(cloudRows);
+    if (cloudState.connected && cloudState.group && supabaseClient && updatedRows.length) {
+      const { error } = await supabaseClient.from('transactions').upsert(updatedRows);
       if (error) console.error('Supabase update error:', error);
     }
 
@@ -227,19 +479,18 @@ window.StorageService = (() => {
   }
 
   async function togglePaid(id) {
-    const list = getLocalTransactions();
-    const item = list.find((t) => t.id === id);
+    const item = migrateMissingGroupIds(KEYS.TX).find((t) => t.id === id);
     if (!item) return;
     await updateTransaction(id, { is_paid: !item.is_paid }, 'single');
   }
 
   async function deleteTransaction(id, scope = 'single') {
-    const list = getLocalTransactions();
-    const target = list.find((t) => t.id === id);
+    const all = migrateMissingGroupIds(KEYS.TX);
+    const target = all.find((t) => t.id === id);
     if (!target) return;
 
     const toDeleteIds = [];
-    const remaining = list.filter((item) => {
+    const remaining = all.filter((item) => {
       let remove = false;
       if (scope === 'single') remove = item.id === id;
       else if (scope === 'future') remove = item.id === id || (target.series_id && item.series_id === target.series_id && item.due_date >= target.due_date);
@@ -248,9 +499,9 @@ window.StorageService = (() => {
       return !remove;
     });
 
-    saveLocalTransactions(remaining);
+    saveAllRaw(KEYS.TX, remaining);
 
-    if (cloudState.connected && cloudState.group && toDeleteIds.length) {
+    if (cloudState.connected && cloudState.group && supabaseClient && toDeleteIds.length) {
       await supabaseClient.from('transactions').delete().in('id', toDeleteIds);
     }
     notifyChange();
@@ -258,29 +509,30 @@ window.StorageService = (() => {
 
   // ==================== SAVINGS GOALS CRUD ====================
   async function saveGoal(goal) {
-    const list = getLocalGoals();
+    const gid = getActiveGroupId();
     const record = {
       id: goal.id || uuid(),
+      group_id: gid,
       title: goal.title.trim(),
       target_amount: Number(goal.target_amount),
       current_amount: Number(goal.current_amount || 0),
       monthly_contribution: Number(goal.monthly_contribution || 0),
       currency: goal.currency || 'TRY',
       annual_inflation: Number(goal.annual_inflation ?? 32),
-      annual_return: Number(goal.annual_return ?? 38),
+      annual_return: Number(goal.annual_return ?? 40),
       start_date: goal.start_date || todayISO(),
       updated_at: new Date().toISOString()
     };
 
-    const idx = list.findIndex((g) => g.id === record.id);
-    if (idx >= 0) list[idx] = record;
-    else list.push(record);
-    saveLocalGoals(list);
+    const all = migrateMissingGroupIds(KEYS.GOALS);
+    const idx = all.findIndex((g) => g.id === record.id);
+    if (idx >= 0) all[idx] = record;
+    else all.push(record);
+    saveAllRaw(KEYS.GOALS, all);
 
-    if (cloudState.connected && cloudState.group) {
+    if (cloudState.connected && cloudState.group && supabaseClient) {
       await supabaseClient.from('savings_goals').upsert({
         ...record,
-        group_id: cloudState.group.id,
         created_by: cloudState.user ? cloudState.user.id : null
       });
     }
@@ -289,16 +541,17 @@ window.StorageService = (() => {
   }
 
   async function deleteGoal(id) {
-    const remaining = getLocalGoals().filter((g) => g.id !== id);
-    saveLocalGoals(remaining);
-    if (cloudState.connected && cloudState.group) {
+    const remaining = migrateMissingGroupIds(KEYS.GOALS).filter((g) => g.id !== id);
+    saveAllRaw(KEYS.GOALS, remaining);
+    if (cloudState.connected && cloudState.group && supabaseClient) {
       await supabaseClient.from('savings_goals').delete().eq('id', id);
     }
     notifyChange();
   }
 
-  // ==================== SAMPLE DATA (Örnek başlangıç verileri) ====================
+  // ==================== ÖRNEK BAŞLANGIÇ VERİLERİ ====================
   function loadSampleData() {
+    const gid = getActiveGroupId();
     const now = new Date();
     const ym = (offsetMonths, day) => {
       const dt = new Date(now.getFullYear(), now.getMonth() + offsetMonths, 1);
@@ -306,93 +559,111 @@ window.StorageService = (() => {
       return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(Math.min(day, maxD)).padStart(2, '0')}`;
     };
 
+    const card1Id = uuid();
+    const card2Id = uuid();
+    const sampleCards = [
+      { id: card1Id, group_id: gid, name: 'Ana Kredi Kartı', last4: '4821', credit_limit: 120000, currency: 'TRY', cutoff_day: 15, due_day: 25, color: '#0f172a', updated_at: new Date().toISOString() },
+      { id: card2Id, group_id: gid, name: 'Market & Dijital Kart', last4: '9034', credit_limit: 55000, currency: 'TRY', cutoff_day: 20, due_day: 30, color: '#059669', updated_at: new Date().toISOString() }
+    ];
+    replaceGroupCards(gid, sampleCards);
+
     const sMaas = uuid();
-    const sKira = uuid();
+    const sEkGelir = uuid();
+    const sAidat = uuid();
     const sKredi = uuid();
     const sElek = uuid();
     const sNetflix = uuid();
 
     const samples = [];
-    // Geçmiş 2 ay + bu ay + gelecek 3 ay maaş & kira & elektrik
     for (let m = -2; m <= 5; m++) {
       const past = m < 0;
       samples.push({
-        id: uuid(), series_id: sMaas, type: 'income', title: 'Aylık Maaş',
+        id: uuid(), group_id: gid, series_id: sMaas, card_id: null, type: 'income', title: 'Aylık Maaş',
         amount: 68500, currency: 'TRY', category: 'Maaş', subcategory: 'Ana Maaş',
         payment_method: 'bank', due_date: ym(m, 15), is_paid: past || (m === 0 && now.getDate() >= 15),
-        paid_at: past ? new Date().toISOString() : null, recurrence: 'monthly', installment_index: 1, installment_total: 1, notes: 'Düzenli maaş ödemesi'
+        paid_at: past ? new Date().toISOString() : null, recurrence: 'monthly', installment_index: 1, installment_total: 1, notes: 'Düzenli maaş'
       });
       samples.push({
-        id: uuid(), series_id: sKira, type: 'expense', title: 'Ev Aidatı & Gideri',
+        id: uuid(), group_id: gid, series_id: sEkGelir, card_id: null, type: 'income', title: 'Ek Ders / Ek Gelir',
+        amount: 9500, currency: 'TRY', category: 'Ek Gelir', subcategory: 'Danışmanlık',
+        payment_method: 'bank', due_date: ym(m, 4), is_paid: past || (m === 0 && now.getDate() >= 4),
+        paid_at: past ? new Date().toISOString() : null, recurrence: 'monthly', installment_index: 1, installment_total: 1, notes: ''
+      });
+      samples.push({
+        id: uuid(), group_id: gid, series_id: sAidat, card_id: null, type: 'expense', title: 'Site Aidatı',
         amount: 2200, currency: 'TRY', category: 'Faturalar', subcategory: 'Aidat',
         payment_method: 'bank', due_date: ym(m, 5), is_paid: past || (m === 0 && now.getDate() >= 5),
         paid_at: past ? new Date().toISOString() : null, recurrence: 'monthly', installment_index: 1, installment_total: 1, notes: ''
       });
       samples.push({
-        id: uuid(), series_id: sElek, type: 'expense', title: 'Elektrik Faturası',
-        amount: 1450 + (m * 40), currency: 'TRY', category: 'Faturalar', subcategory: 'Elektrik',
+        id: uuid(), group_id: gid, series_id: sElek, card_id: null, type: 'expense', title: 'Elektrik Faturası',
+        amount: 1450 + (m * 45), currency: 'TRY', category: 'Faturalar', subcategory: 'Elektrik',
         payment_method: 'auto', due_date: ym(m, 18), is_paid: past,
-        paid_at: past ? new Date().toISOString() : null, recurrence: 'monthly', installment_index: 1, installment_total: 1, notes: 'Otomatik ödeme talimatı'
+        paid_at: past ? new Date().toISOString() : null, recurrence: 'monthly', installment_index: 1, installment_total: 1, notes: 'Otomatik talimat'
       });
       samples.push({
-        id: uuid(), series_id: sNetflix, type: 'expense', title: 'Dijital Abonelikler',
-        amount: 12.99, currency: 'USD', category: 'Abonelikler', subcategory: 'Bulut / Yazılım',
+        id: uuid(), group_id: gid, series_id: sNetflix, card_id: card2Id, type: 'expense', title: 'Bulut & Dijital Abonelik',
+        amount: 14.99, currency: 'USD', category: 'Abonelikler', subcategory: 'Bulut / Yazılım',
         payment_method: 'card', due_date: ym(m, 22), is_paid: past,
-        paid_at: past ? new Date().toISOString() : null, recurrence: 'monthly', installment_index: 1, installment_total: 1, notes: 'Dolar bazlı abonelik'
+        paid_at: past ? new Date().toISOString() : null, recurrence: 'monthly', installment_index: 1, installment_total: 1, notes: 'USD abonelik'
       });
     }
-    // 6 taksitli kredi kartı harcaması
     for (let i = 0; i < 6; i++) {
       const m = i - 1;
       samples.push({
-        id: uuid(), series_id: sKredi, type: 'expense', title: 'Beyaz Eşya Taksidi',
+        id: uuid(), group_id: gid, series_id: sKredi, card_id: card1Id, type: 'expense', title: 'Beyaz Eşya Taksidi',
         amount: 4850, currency: 'TRY', category: 'Kredi Kartı', subcategory: 'Taksitli Alışveriş',
         payment_method: 'card', due_date: ym(m, 12), is_paid: m < 0,
         paid_at: m < 0 ? new Date().toISOString() : null, recurrence: 'monthly',
-        installment_index: i + 1, installment_total: 6, notes: '6 taksit alışveriş'
+        installment_index: i + 1, installment_total: 6, notes: '6 taksit'
       });
     }
-    // Bu aya özel birkaç kayıt
     samples.push({
-      id: uuid(), series_id: null, type: 'expense', title: 'Doğalgaz Faturası',
+      id: uuid(), group_id: gid, series_id: null, card_id: card1Id, type: 'expense', title: 'Doğalgaz Faturası',
       amount: 2650, currency: 'TRY', category: 'Faturalar', subcategory: 'Doğalgaz',
       payment_method: 'card', due_date: ym(0, Math.min(28, now.getDate() + 2)), is_paid: false,
       paid_at: null, recurrence: 'none', installment_index: 1, installment_total: 1, notes: ''
     });
     samples.push({
-      id: uuid(), series_id: null, type: 'expense', title: 'Haftalık Market Alışverişi',
-      amount: 3400, currency: 'TRY', category: 'Market & Gıda', subcategory: 'Süpermarket',
+      id: uuid(), group_id: gid, series_id: null, card_id: card2Id, type: 'expense', title: 'Haftalık Market',
+      amount: 3900, currency: 'TRY', category: 'Market & Gıda', subcategory: 'Süpermarket',
+      payment_method: 'card', due_date: todayISO(), is_paid: false,
+      paid_at: null, recurrence: 'none', installment_index: 1, installment_total: 1, notes: 'Dönem içi harcama'
+    });
+    samples.push({
+      id: uuid(), group_id: gid, series_id: null, card_id: card1Id, type: 'expense', title: 'Araç Yakıt / LPG',
+      amount: 2150, currency: 'TRY', category: 'Ulaşım & Araç', subcategory: 'Yakıt / LPG',
       payment_method: 'card', due_date: todayISO(), is_paid: true,
       paid_at: new Date().toISOString(), recurrence: 'none', installment_index: 1, installment_total: 1, notes: 'Anlık ödeme'
     });
 
-    saveLocalTransactions(samples);
+    replaceGroupTransactions(gid, samples);
 
-    const sampleGoals = [
-      {
-        id: uuid(),
-        title: 'Acil Durum & Yedek Fon',
-        target_amount: 250000,
-        current_amount: 45000,
-        monthly_contribution: 15000,
-        currency: 'TRY',
-        annual_inflation: 32,
-        annual_return: 40,
-        start_date: ym(-2, 1),
-        updated_at: new Date().toISOString()
-      }
-    ];
-    saveLocalGoals(sampleGoals);
+    replaceGroupGoals(gid, [{
+      id: uuid(),
+      group_id: gid,
+      title: 'Acil Durum & Yedek Fon',
+      target_amount: 250000,
+      current_amount: 45000,
+      monthly_contribution: 15000,
+      currency: 'TRY',
+      annual_inflation: 32,
+      annual_return: 40,
+      start_date: ym(-2, 1),
+      updated_at: new Date().toISOString()
+    }]);
     notifyChange();
   }
 
   function clearLocalData() {
-    saveLocalTransactions([]);
-    saveLocalGoals([]);
+    const gid = getActiveGroupId();
+    replaceGroupTransactions(gid, []);
+    replaceGroupCards(gid, []);
+    replaceGroupGoals(gid, []);
     notifyChange();
   }
 
-  // ==================== SUPABASE BULUT & ORTAK BÜTÇE ====================
+  // ==================== SUPABASE BULUT & ÇOKLU ORTAK BÜTÇE ====================
   function getSupabaseConfig() {
     try {
       const saved = JSON.parse(localStorage.getItem(KEYS.SUPA) || '{}');
@@ -412,10 +683,14 @@ window.StorageService = (() => {
     localStorage.setItem(KEYS.SUPA, JSON.stringify({ url: url.trim(), anonKey: anonKey.trim() }));
   }
 
+  function getSupabaseClient() {
+    return supabaseClient;
+  }
+
   async function initSupabase() {
     const cfg = getSupabaseConfig();
     if (!cfg.url || !cfg.anonKey || !window.supabase) {
-      cloudState = { connected: false, user: null, group: null, members: [] };
+      cloudState = { connected: false, user: null, groups: [], group: null, members: [] };
       return cloudState;
     }
 
@@ -425,13 +700,13 @@ window.StorageService = (() => {
       if (session && session.user) {
         cloudState.user = session.user;
         cloudState.connected = true;
-        await loadUserGroupAndSync();
+        await loadUserGroupsAndSync();
       } else {
-        cloudState = { connected: false, user: null, group: null, members: [] };
+        cloudState = { connected: false, user: null, groups: [], group: null, members: [] };
       }
     } catch (err) {
       console.error('Supabase init error:', err);
-      cloudState = { connected: false, user: null, group: null, members: [] };
+      cloudState = { connected: false, user: null, groups: [], group: null, members: [] };
     }
     notifyChange();
     return cloudState;
@@ -445,7 +720,7 @@ window.StorageService = (() => {
     if (error) throw error;
     cloudState.user = data.user;
     cloudState.connected = true;
-    await loadUserGroupAndSync();
+    await loadUserGroupsAndSync();
     notifyChange();
     return cloudState;
   }
@@ -463,7 +738,7 @@ window.StorageService = (() => {
     if (data.session && data.user) {
       cloudState.user = data.user;
       cloudState.connected = true;
-      await loadUserGroupAndSync(displayName);
+      await loadUserGroupsAndSync(displayName);
       notifyChange();
     }
     return data;
@@ -475,32 +750,31 @@ window.StorageService = (() => {
       realtimeChannel = null;
     }
     if (supabaseClient) await supabaseClient.auth.signOut();
-    cloudState = { connected: false, user: null, group: null, members: [] };
+    cloudState = { connected: false, user: null, groups: [], group: null, members: [] };
     notifyChange();
   }
 
-  function generateInviteCode() {
-    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-    let code = '';
-    for (let i = 0; i < 6; i++) code += chars[Math.floor(Math.random() * chars.length)];
-    return code;
+  async function refreshGroupMembers(groupId) {
+    if (!supabaseClient) return;
+    const { data: membersData } = await supabaseClient.from('group_members').select('*').eq('group_id', groupId);
+    cloudState.members = membersData || [];
   }
 
-  async function loadUserGroupAndSync(preferredName = '') {
+  async function loadUserGroupsAndSync(preferredName = '') {
     if (!supabaseClient || !cloudState.user) return;
     const { data: memberships } = await supabaseClient
       .from('group_members')
       .select('group_id, role, display_name')
       .eq('user_id', cloudState.user.id);
 
-    let groupId = memberships && memberships.length ? memberships[0].group_id : null;
+    const groupIds = (memberships || []).map((m) => m.group_id);
 
-    if (!groupId) {
+    if (!groupIds.length) {
       const inviteCode = generateInviteCode();
       const { data: newGroup, error: gErr } = await supabaseClient
         .from('budget_groups')
         .insert({
-          name: 'Bütçem',
+          name: 'Kişisel Bütçem',
           invite_code: inviteCode,
           base_currency: window.CurrencyService.getBaseCurrency(),
           created_by: cloudState.user.id
@@ -508,38 +782,52 @@ window.StorageService = (() => {
         .select()
         .single();
       if (gErr) throw gErr;
-      groupId = newGroup.id;
       await supabaseClient.from('group_members').insert({
-        group_id: groupId,
+        group_id: newGroup.id,
         user_id: cloudState.user.id,
         display_name: preferredName || cloudState.user.user_metadata?.display_name || cloudState.user.email.split('@')[0],
         role: 'owner'
       });
+      groupIds.push(newGroup.id);
     }
 
-    const { data: groupData } = await supabaseClient.from('budget_groups').select('*').eq('id', groupId).single();
-    const { data: membersData } = await supabaseClient.from('group_members').select('*').eq('group_id', groupId);
-    cloudState.group = groupData;
-    cloudState.members = membersData || [];
+    const { data: groupsData } = await supabaseClient
+      .from('budget_groups')
+      .select('*')
+      .in('id', groupIds)
+      .order('created_at', { ascending: true });
 
-    await pullFromCloud();
-    subscribeRealtime(groupId);
+    cloudState.groups = (groupsData || []).map((g) => ({ ...g, is_cloud: true }));
+    const savedActive = localStorage.getItem(KEYS.ACTIVE_GROUP);
+    cloudState.group = cloudState.groups.find((g) => g.id === savedActive) || cloudState.groups[0];
+
+    if (cloudState.group) {
+      localStorage.setItem(KEYS.ACTIVE_GROUP, cloudState.group.id);
+      if (cloudState.group.base_currency) window.CurrencyService.setBaseCurrency(cloudState.group.base_currency);
+      await refreshGroupMembers(cloudState.group.id);
+      await pullFromCloud();
+      subscribeRealtime(cloudState.group.id);
+    }
   }
 
   async function pullFromCloud() {
     if (!supabaseClient || !cloudState.group) return;
     const gid = cloudState.group.id;
-    const [{ data: txs }, { data: goals }, { data: cats }] = await Promise.all([
+    const [{ data: txs }, { data: cards }, { data: goals }, { data: cats }] = await Promise.all([
       supabaseClient.from('transactions').select('*').eq('group_id', gid).order('due_date', { ascending: true }),
+      supabaseClient.from('credit_cards').select('*').eq('group_id', gid),
       supabaseClient.from('savings_goals').select('*').eq('group_id', gid),
       supabaseClient.from('custom_categories').select('*').eq('group_id', gid)
     ]);
 
+    if (Array.isArray(cards)) {
+      replaceGroupCards(gid, cards.map((c) => ({ ...c, credit_limit: Number(c.credit_limit) })));
+    }
     if (Array.isArray(txs)) {
-      saveLocalTransactions(txs.map((t) => ({ ...t, amount: Number(t.amount) })));
+      replaceGroupTransactions(gid, txs.map((t) => ({ ...t, amount: Number(t.amount) })));
     }
     if (Array.isArray(goals)) {
-      saveLocalGoals(goals.map((g) => ({
+      replaceGroupGoals(gid, goals.map((g) => ({
         ...g,
         target_amount: Number(g.target_amount),
         current_amount: Number(g.current_amount),
@@ -549,7 +837,7 @@ window.StorageService = (() => {
       })));
     }
     if (Array.isArray(cats)) {
-      saveCustomCategories(cats.map((c) => ({ id: c.id, type: c.type, name: c.name, subs: c.subcategories || [], color: c.color })));
+      replaceGroupCategories(gid, cats.map((c) => ({ id: c.id, group_id: gid, type: c.type, name: c.name, subs: c.subcategories || [], color: c.color })));
     }
     notifyChange();
   }
@@ -558,14 +846,35 @@ window.StorageService = (() => {
     if (!supabaseClient || !cloudState.group) throw new Error('Önce bulut hesabınıza giriş yapın.');
     const gid = cloudState.group.id;
     const uid = cloudState.user.id;
-    const localTxs = getLocalTransactions();
-    const localGoals = getLocalGoals();
+    // Yerel tüm kayıtları (aktif grup veya önceki yerel gruptan kalanlar) aktif bulut grubuna aktar
+    const localCards = getLocalCards(true);
+    const localTxs = getLocalTransactions(true);
+    const localGoals = getLocalGoals(true);
+
+    if (localCards.length) {
+      const cRows = localCards.map((c) => ({
+        id: c.id,
+        group_id: gid,
+        name: c.name,
+        last4: c.last4 || '',
+        credit_limit: Number(c.credit_limit || 0),
+        currency: c.currency || 'TRY',
+        cutoff_day: c.cutoff_day || 15,
+        due_day: c.due_day || 25,
+        color: c.color || '#0f172a',
+        created_by: uid,
+        updated_at: c.updated_at || new Date().toISOString()
+      }));
+      const { error } = await supabaseClient.from('credit_cards').upsert(cRows);
+      if (error) throw error;
+    }
 
     if (localTxs.length) {
       const rows = localTxs.map((t) => ({
         id: t.id,
         group_id: gid,
         series_id: t.series_id || null,
+        card_id: t.card_id || null,
         type: t.type,
         title: t.title,
         amount: Number(t.amount),
@@ -597,7 +906,7 @@ window.StorageService = (() => {
         monthly_contribution: Number(g.monthly_contribution || 0),
         currency: g.currency || 'TRY',
         annual_inflation: Number(g.annual_inflation ?? 32),
-        annual_return: Number(g.annual_return ?? 38),
+        annual_return: Number(g.annual_return ?? 40),
         start_date: g.start_date || todayISO(),
         created_by: uid,
         updated_at: g.updated_at || new Date().toISOString()
@@ -612,28 +921,16 @@ window.StorageService = (() => {
     if (!supabaseClient || !cloudState.user) throw new Error('Önce giriş yapın.');
     const { data: newGroupId, error } = await supabaseClient.rpc('join_group_by_code', {
       p_code: inviteCode,
-      p_display_name: displayName || cloudState.user.email.split('@')[0]
+      p_display_name: displayName || cloudState.user.user_metadata?.display_name || cloudState.user.email.split('@')[0]
     });
     if (error) throw error;
 
-    // Eski gruptan farklıysa yeni gruba geç
     const { data: groupData } = await supabaseClient.from('budget_groups').select('*').eq('id', newGroupId).single();
-    const { data: membersData } = await supabaseClient.from('group_members').select('*').eq('group_id', newGroupId);
-    cloudState.group = groupData;
-    cloudState.members = membersData || [];
-    await pullFromCloud();
-    subscribeRealtime(newGroupId);
-    notifyChange();
-    return groupData;
-  }
-
-  async function renameGroup(newName) {
-    if (!supabaseClient || !cloudState.group) return;
-    const { error } = await supabaseClient.from('budget_groups').update({ name: newName.trim() }).eq('id', cloudState.group.id);
-    if (!error) {
-      cloudState.group.name = newName.trim();
-      notifyChange();
+    if (groupData && !cloudState.groups.some((g) => g.id === groupData.id)) {
+      cloudState.groups.push({ ...groupData, is_cloud: true });
     }
+    await setActiveGroup(newGroupId);
+    return groupData;
   }
 
   function subscribeRealtime(groupId) {
@@ -641,12 +938,9 @@ window.StorageService = (() => {
     if (realtimeChannel) supabaseClient.removeChannel(realtimeChannel);
     realtimeChannel = supabaseClient
       .channel(`artieksi-group-${groupId}`)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'transactions', filter: `group_id=eq.${groupId}` }, () => {
-        pullFromCloud();
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'savings_goals', filter: `group_id=eq.${groupId}` }, () => {
-        pullFromCloud();
-      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'transactions', filter: `group_id=eq.${groupId}` }, () => pullFromCloud())
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'credit_cards', filter: `group_id=eq.${groupId}` }, () => pullFromCloud())
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'savings_goals', filter: `group_id=eq.${groupId}` }, () => pullFromCloud())
       .subscribe();
   }
 
@@ -660,12 +954,24 @@ window.StorageService = (() => {
     addMonthsSafe,
     getSettings,
     saveSettings,
+    getGroups,
+    getActiveGroup,
+    getActiveGroupId,
+    setActiveGroup,
+    createGroup,
+    renameGroup,
     getLocalTransactions,
-    saveLocalTransactions,
+    replaceGroupTransactions,
+    getLocalCards,
+    replaceGroupCards,
     getLocalGoals,
-    saveLocalGoals,
+    replaceGroupGoals,
     getAllCategories,
     addCustomCategory,
+    saveCard,
+    deleteCard,
+    markCardCyclePaid,
+    getSeriesTransactions,
     addTransaction,
     updateTransaction,
     togglePaid,
@@ -676,6 +982,7 @@ window.StorageService = (() => {
     clearLocalData,
     getSupabaseConfig,
     saveSupabaseConfig,
+    getSupabaseClient,
     initSupabase,
     signIn,
     signUp,
@@ -683,7 +990,6 @@ window.StorageService = (() => {
     pullFromCloud,
     uploadLocalToCloud,
     joinSharedGroup,
-    renameGroup,
     getCloudState,
     onChange
   };

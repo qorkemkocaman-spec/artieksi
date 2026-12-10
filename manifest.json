@@ -1,7 +1,7 @@
 {
   "name": "ArtıEksi — Gelir, Gider & Ödeme Takibi",
   "short_name": "ArtıEksi",
-  "description": "Faturalar, krediler, taksitler, abonelikler, ortak bütçe ve enflasyonlu birikim planlayıcı.",
+  "description": "Faturalar, krediler, kredi kartı ekstreleri, taksitler, ortak bütçe, Sankey akış diyagramı ve enflasyonlu birikim planlayıcı.",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",

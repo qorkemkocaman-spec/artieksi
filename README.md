@@ -1,33 +1,21 @@
-# ArtıEksi — Gelir, Gider & Ödeme Takibi (iOS PWA + Supabase)
+# ArtıEksi v2.0 — Tam Özellikli Gelir, Gider & Ödeme Takibi (iOS PWA + Supabase)
 
-Faturalar, krediler, taksitler, abonelikler, takvim görünümü, gelecek 12 aylık projeksiyon, nakit akışı, çoklu para birimi, bugünün parasıyla alım gücü analizi, enflasyonlu birikim planlayıcı, PDF/CSV/Takvim (.ics) dışa aktarma ve canlı ortak bütçe özelliklerini **sınırsız ve reklamsız** olarak sunan tam PWA projesidir.
+Tüm özellikler hiçbir abonelik veya kayıt sınırı olmadan tek pakette:
+
+- **Çoklu Bütçe Grubu (Hesap Geçişi):** Kişisel, Aile, İş vb. sınırsız bütçe grubu oluşturup üst çubuktan tek dokunuşla geçiş yapın; dilediğiniz grubu 6 haneli davet koduyla canlı (Realtime) paylaşın.
+- **Kredi Kartları & Ekstre Takibi:** Kart bazlı limit, hesap kesim günü ve son ödeme günü takibi; güncel dönem ekstresini tek tıkla ödendi işaretleme ve takvimde kesim/son ödeme işareti.
+- **Taksit, Fatura, Abonelik & Seri Geçmişi:** Anlık ödeme modu, taksit ilerleme çubuğu, *"Sadece bu ödeme / Bu ve sonrakiler"* düzenleme-silme ve her tekrarlayan kaydın altında tüm geçmiş/gelecek ödemelerini gösteren **Seri Geçmişi** paneli.
+- **Seçili Ay & Tüm Zamanlar Görünümü:** İster aylık ister tüm zamanların birleşik gelir/gider listesini aylık alt toplamlarla inceleyin.
+- **Gerçek SVG Sankey Akış Diyagramı & 12 Aylık Projeksiyon:** Gelir kaynaklarından gider kategorilerine ve birikime akan interaktif Sankey diyagramı, 12 aylık grafik, kategori/alt kategori kırılımı ve **Bugünün Parasıyla Alım Gücü** analizi.
+- **Enflasyonlu Birikim Planlayıcı:** Enflasyon ve getiri oranıyla gerçek hedef tarihini hesaplayın; başlangıç tarihini geriye alarak planlarınızı geçmişten yeniden simüle edin.
+- **20+ Dünya Para Birimi + Canlı Altın/Gümüş Kuru:** TRY, USD, EUR, GBP, CHF, CAD, AUD, JPY, SAR, AED, AZN, RUB, CNY, SEK, NOK, DKK, PLN, BGN, Gram Altın ve Gram Gümüş.
+- **Arka Plan iOS Web Push + Takvim (.ics) + PDF/CSV/JSON:** Uygulama kapalıyken bile iPhone kilit ekranına bildirim gönderen Supabase Edge Function altyapısı (`PUSH_KURULUM.md`).
 
 ---
 
-## Kurulum (5 Dakika)
+## GitHub Pages + Supabase Hızlı Kurulum
 
-### 1. Supabase Bulut ve Ortak Bütçe Kurulumu (Ücretsiz)
-1. [supabase.com](https://supabase.com) üzerinden ücretsiz bir proje oluşturun.
-2. Sol menüden **SQL Editor → New Query** ekranına girin.
-3. Bu paketteki **`supabase_schema.sql`** dosyasının tamamını yapıştırıp **Run** butonuna basın.
-4. Sol menüden **Project Settings → API** bölümüne girip iki bilgiyi kopyalayın:
-   - **Project URL** (`https://xxxx.supabase.co`)
-   - **anon / public key**
-5. İsterseniz bu bilgileri doğrudan `js/config.js` dosyasındaki `SUPABASE_URL` ve `SUPABASE_ANON_KEY` alanlarına yazabilirsiniz; ya da boş bırakıp uygulama açıldıktan sonra **Ayarlar → Supabase Proje Bağlantı Ayarları** ekranından girebilirsiniz.
-6. *(İsteğe bağlı hızlandırma)* Test aşamasında e-posta onayı beklemeden hemen giriş yapmak için Supabase'de **Authentication → Providers → Email → Confirm email** seçeneğini kapatabilirsiniz.
-
-### 2. İnternete Yayınlama (Ücretsiz HTTPS — iPhone PWA için şart)
-Derleme (`npm build`) gerektirmez, doğrudan statik dosya olarak çalışır:
-- **Netlify Drop (En Hızlı):** [app.netlify.com/drop](https://app.netlify.com/drop) sayfasına bu `artieksi-pwa` klasörünü sürükleyip bırakın. Anında HTTPS adresiniz hazır olur.
-- **GitHub + Vercel / Cloudflare Pages:** Klasörü yeni bir GitHub deposuna yükleyip Vercel veya Cloudflare Pages'e bağlayın (Framework Preset: `Other`, Build Command: boş).
-
-### 3. iPhone Ana Ekranına Uygulama Gibi Ekleme
-1. Yayınladığınız HTTPS adresini **iPhone Safari** ile açın.
-2. Alt ortadaki **Paylaş** (yukarı ok) simgesine dokunun.
-3. **"Ana Ekrana Ekle"** seçeneğine dokunup **Ekle** deyin.
-4. Ana ekrandaki **ArtıEksi** simgesinden açtığınızda tarayıcı çubukları olmadan tam ekran iOS uygulaması gibi çalışır.
-
-### 4. Ortak Bütçe (Aile / Eş ile Canlı Senkronizasyon)
-1. İlk cihazda **Ayarlar → Supabase Bulut** bölümünden kayıt olup giriş yapın. Otomatik olarak 6 haneli bir **Ortak Bütçe Davet Kodu** oluşur.
-2. İkinci cihazda farklı bir hesapla giriş yapıp bu davet kodunu **"Gruba Katıl"** kutusuna girin.
-3. Artık her iki cihazdan eklenen veya ödendi olarak işaretlenen tüm kayıtlar **anlık (Realtime)** olarak senkronize olur.
+1. **Supabase:** `supabase_schema.sql` dosyasını Supabase → SQL Editor'de çalıştırın.
+2. **GitHub Pages:** `artieksi-pwa` klasörünün **içindeki** tüm dosya ve alt klasörleri Public bir GitHub reposunun kök dizinine yükleyin → **Settings → Pages → main / (root)** seçip kaydedin.
+3. **iPhone Kurulumu:** `https://kullaniciadin.github.io/depo-adin/` adresini Safari'de açın → **Paylaş → Ana Ekrana Ekle**.
+4. **Arka Plan Bildirimi (İsteğe Bağlı):** `PUSH_KURULUM.md` adımlarını uygulayın.

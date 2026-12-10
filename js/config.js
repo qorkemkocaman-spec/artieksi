@@ -1,8 +1,9 @@
-// İsterseniz Supabase proje bilgilerinizi doğrudan buraya sabitleyebilirsiniz.
-// Boş bırakırsanız uygulama içindeki "Ayarlar > Bulut & Ortak Bütçe" ekranından girip kaydedebilirsiniz.
+// İsterseniz Supabase ve Web Push VAPID bilgilerinizi buraya sabitleyebilirsiniz.
+// Boş bırakırsanız uygulama içindeki "Ayarlar" ekranından güvenle girip kaydedebilirsiniz (public repo için ideal).
 window.ARTIEKSI_CONFIG = {
   SUPABASE_URL: '',
   SUPABASE_ANON_KEY: '',
+  VAPID_PUBLIC_KEY: '',
   DEFAULT_BASE_CURRENCY: 'TRY',
   DEFAULT_ANNUAL_INFLATION: 32
 };
@@ -36,10 +37,30 @@ window.PAYMENT_METHODS = {
   auto: { label: 'Otomatik Talimat', icon: '⚡' }
 };
 
+window.CARD_COLORS = [
+  '#0f172a', '#059669', '#2563eb', '#7c3aed', '#db2777', '#dc2626', '#d97706', '#0891b2'
+];
+
+// Genişletilmiş Dünya Para Birimleri + Değerli Madenler
 window.CURRENCY_META = {
-  TRY: { symbol: '₺', name: 'Türk Lirası', locale: 'tr-TR' },
-  USD: { symbol: '$', name: 'ABD Doları', locale: 'en-US' },
-  EUR: { symbol: '€', name: 'Euro', locale: 'de-DE' },
-  GBP: { symbol: '£', name: 'İngiliz Sterlini', locale: 'en-GB' },
-  GA:  { symbol: 'gr', name: 'Gram Altın', locale: 'tr-TR' }
+  TRY: { symbol: '₺', name: 'Türk Lirası', flag: '🇹🇷', group: 'popular' },
+  USD: { symbol: '$', name: 'ABD Doları', flag: '🇺🇸', group: 'popular' },
+  EUR: { symbol: '€', name: 'Euro', flag: '🇪🇺', group: 'popular' },
+  GBP: { symbol: '£', name: 'İngiliz Sterlini', flag: '🇬🇧', group: 'popular' },
+  GA:  { symbol: 'gr Au', name: 'Gram Altın', flag: '🪙', group: 'metal' },
+  XAG: { symbol: 'gr Ag', name: 'Gram Gümüş', flag: '🥈', group: 'metal' },
+  CHF: { symbol: 'CHF', name: 'İsviçre Frangı', flag: '🇨🇭', group: 'world' },
+  CAD: { symbol: 'C$', name: 'Kanada Doları', flag: '🇨🇦', group: 'world' },
+  AUD: { symbol: 'A$', name: 'Avustralya Doları', flag: '🇦🇺', group: 'world' },
+  JPY: { symbol: '¥', name: 'Japon Yeni', flag: '🇯🇵', group: 'world' },
+  SAR: { symbol: 'SAR', name: 'Suudi Riyali', flag: '🇸🇦', group: 'world' },
+  AED: { symbol: 'AED', name: 'BAE Dirhemi', flag: '🇦🇪', group: 'world' },
+  AZN: { symbol: '₼', name: 'Azerbaycan Manatı', flag: '🇦🇿', group: 'world' },
+  RUB: { symbol: '₽', name: 'Rus Rublesi', flag: '🇷🇺', group: 'world' },
+  CNY: { symbol: '¥', name: 'Çin Yuanı', flag: '🇨🇳', group: 'world' },
+  SEK: { symbol: 'kr', name: 'İsveç Kronu', flag: '🇸🇪', group: 'world' },
+  NOK: { symbol: 'kr', name: 'Norveç Kronu', flag: '🇳🇴', group: 'world' },
+  DKK: { symbol: 'kr', name: 'Danimarka Kronu', flag: '🇩🇰', group: 'world' },
+  PLN: { symbol: 'zł', name: 'Polonya Zlotisi', flag: '🇵🇱', group: 'world' },
+  BGN: { symbol: 'лв', name: 'Bulgar Levası', flag: '🇧🇬', group: 'world' }
 };

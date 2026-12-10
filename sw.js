@@ -1,4 +1,4 @@
-const CACHE_NAME = 'artieksi-pwa-v1.0.0';
+const CACHE_NAME = 'artieksi-pwa-v2.0.0';
 const APP_SHELL = [
   './',
   './index.html',
@@ -8,6 +8,8 @@ const APP_SHELL = [
   './js/currencies.js',
   './js/storage.js',
   './js/analytics.js',
+  './js/sankey.js',
+  './js/push.js',
   './js/exports.js',
   './js/app.js',
   './icons/icon-180.png',
@@ -34,11 +36,13 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
 
-  // Network-first for Supabase & Exchange Rate APIs
-  if (url.hostname.includes('supabase.co') || url.hostname.includes('er-api.com')) {
-    event.respondWith(
-      fetch(req).catch(() => caches.match(req))
-    );
+  // Network-first for Supabase & live exchange-rate APIs
+  if (
+    url.hostname.includes('supabase.co') ||
+    url.hostname.includes('er-api.com') ||
+    url.hostname.includes('gold-api.com')
+  ) {
+    event.respondWith(fetch(req).catch(() => caches.match(req)));
     return;
   }
 
@@ -57,14 +61,45 @@ self.addEventListener('fetch', (event) => {
   );
 });
 
+// Arka Plan Web Push Dinleyici (iOS 16.4+ Ana Ekran PWA & Masaüstü)
+self.addEventListener('push', (event) => {
+  let payload = {
+    title: 'ArtıEksi — Ödeme Hatırlatma',
+    body: 'Yaklaşan ödemelerinizi kontrol edin.',
+    url: './index.html',
+    tag: 'artieksi-reminder'
+  };
+
+  if (event.data) {
+    try {
+      const parsed = event.data.json();
+      payload = { ...payload, ...parsed };
+    } catch (e) {
+      payload.body = event.data.text() || payload.body;
+    }
+  }
+
+  event.waitUntil(
+    self.registration.showNotification(payload.title, {
+      body: payload.body,
+      icon: './icons/icon-192.png',
+      badge: './icons/icon-192.png',
+      tag: payload.tag || 'artieksi-reminder',
+      renotify: true,
+      data: { url: payload.url || './index.html' }
+    })
+  );
+});
+
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
+  const targetUrl = (event.notification.data && event.notification.data.url) || './index.html';
   event.waitUntil(
     clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
       for (const client of clientList) {
         if ('focus' in client) return client.focus();
       }
-      if (clients.openWindow) return clients.openWindow('./index.html');
+      if (clients.openWindow) return clients.openWindow(targetUrl);
     })
   );
 });

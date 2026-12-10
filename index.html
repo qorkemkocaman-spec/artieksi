@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <title>ArtıEksi — Gelir, Gider & Ödeme Takibi</title>
-  <meta name="description" content="Faturalar, krediler, taksitler, abonelikler, ortak bütçe ve enflasyonlu birikim planlayıcı." />
+  <meta name="description" content="Faturalar, krediler, kredi kartı ekstreleri, taksitler, ortak bütçe, Sankey akış diyagramı ve enflasyonlu birikim planlayıcı." />
   <meta name="theme-color" content="#059669" />
 
   <!-- iOS PWA Meta Etiketleri -->
@@ -28,6 +28,8 @@
   <script defer src="./js/currencies.js"></script>
   <script defer src="./js/storage.js"></script>
   <script defer src="./js/analytics.js"></script>
+  <script defer src="./js/sankey.js"></script>
+  <script defer src="./js/push.js"></script>
   <script defer src="./js/exports.js"></script>
   <script defer src="./js/app.js"></script>
 </head>
@@ -35,9 +37,12 @@
   <!-- Üst Çubuk -->
   <header class="top-bar">
     <div class="top-bar-inner">
-      <div class="brand-pill">
+      <div class="brand-group-wrap">
         <span class="brand-dot">±</span>
-        <span>ArtıEksi</span>
+        <button id="btnOpenGroupSwitcher" class="group-switcher-btn" title="Bütçe Grubunu Değiştir">
+          <div class="group-switcher-brand">ArtıEksi</div>
+          <span id="lblActiveGroupName" class="group-switcher-name">Kişisel Bütçem ▾</span>
+        </button>
       </div>
 
       <div class="month-nav">
@@ -46,29 +51,22 @@
         <button id="btnNextMonth" aria-label="Sonraki Ay">›</button>
       </div>
 
-      <div class="top-actions">
-        <button id="btnSyncBadge" class="sync-badge" title="Bulut Durumu">
-          <span class="sync-dot"></span>
-          <span id="lblSyncStatus">Yerel</span>
-        </button>
-      </div>
+      <button id="btnSyncBadge" class="sync-badge" title="Bulut Durumu">
+        <span class="sync-dot"></span>
+        <span id="lblSyncStatus">Yerel</span>
+      </button>
     </div>
   </header>
 
   <main class="app-shell">
-    <!-- 1. ÖZET / ANA EKRAN -->
+    <!-- 1. ÖZET / ÖDEMELER & KARTLAR -->
     <section id="view-home" class="view-section active">
       <div id="homeAlertSlot"></div>
 
       <div class="card hero-card">
-        <div style="display:flex; justify-content:space-between; align-items:center;">
-          <span class="hero-label">Aylık Kalan Gelir</span>
-          <select id="selQuickCurrency" class="form-control" style="width:auto; padding:4px 8px; font-size:12px; background:rgba(255,255,255,0.2); color:#fff; border:none; font-weight:700;">
-            <option value="TRY" style="color:#000">₺ TRY</option>
-            <option value="USD" style="color:#000">$ USD</option>
-            <option value="EUR" style="color:#000">€ EUR</option>
-            <option value="GBP" style="color:#000">£ GBP</option>
-          </select>
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+          <span id="heroLabelText" class="hero-label">Aylık Kalan Gelir</span>
+          <select id="selQuickCurrency" class="form-control" style="width:auto; max-width:128px; padding:4px 8px; font-size:12px; background:rgba(255,255,255,0.2); color:#fff; border:none; font-weight:700;"></select>
         </div>
         <div id="heroRemaining" class="hero-amount num">0,00 ₺</div>
         <div class="progress-track"><div id="heroProgress" class="progress-fill" style="width:0%"></div></div>
@@ -93,34 +91,67 @@
         </div>
       </div>
 
-      <div class="quick-row">
-        <button id="btnOpenAdd" class="btn btn-primary">+ Gelir / Gider Ekle</button>
-        <button id="btnOpenInstant" class="btn btn-secondary">⚡ Anlık Ödeme</button>
+      <!-- Alt Görünüm Geçişi: Ödemeler vs Kredi Kartları & Ekstre -->
+      <div class="seg-control" id="homeSubTabControl">
+        <button type="button" class="seg-btn active" data-hometab="tx">📋 Ödemeler & Gelirler</button>
+        <button type="button" class="seg-btn" data-hometab="cards">💳 Kartlar & Ekstre</button>
       </div>
 
-      <div class="filter-bar" id="homeFilters">
-        <button class="chip active" data-filter="all">Tümü</button>
-        <button class="chip" data-filter="unpaid">Bekleyenler</button>
-        <button class="chip" data-filter="paid">Ödenenler</button>
-        <button class="chip" data-filter="expense">Giderler</button>
-        <button class="chip" data-filter="income">Gelirler</button>
-        <button class="chip" data-filter="installment">Taksitler</button>
+      <!-- 1A. ÖDEMELER PANELİ -->
+      <div id="homeTxPanel">
+        <div class="quick-row">
+          <button id="btnOpenAdd" class="btn btn-primary">+ Gelir / Gider Ekle</button>
+          <button id="btnOpenInstant" class="btn btn-secondary">⚡ Anlık Ödeme</button>
+        </div>
+
+        <!-- Seçili Ay / Tüm Zamanlar Geçişi -->
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px;">
+          <div class="seg-control" id="txScopeControl" style="margin:0; flex:1;">
+            <button type="button" class="seg-btn active" data-scope="month">Seçili Ay</button>
+            <button type="button" class="seg-btn" data-scope="all">Tüm Zamanlar</button>
+          </div>
+        </div>
+
+        <div class="filter-bar" id="homeFilters">
+          <button class="chip active" data-filter="all">Tümü</button>
+          <button class="chip" data-filter="unpaid">Bekleyenler</button>
+          <button class="chip" data-filter="paid">Ödenenler</button>
+          <button class="chip" data-filter="expense">Giderler</button>
+          <button class="chip" data-filter="income">Gelirler</button>
+          <button class="chip" data-filter="installment">Taksitler</button>
+          <button class="chip" data-filter="card">Kart Harcamaları</button>
+        </div>
+
+        <input id="txtSearch" type="search" class="search-input" placeholder="Ödeme, kart, kategori veya not ara..." />
+
+        <div id="txListContainer" class="tx-list"></div>
       </div>
 
-      <input id="txtSearch" type="search" class="search-input" placeholder="Ödeme, kategori veya not ara..." />
-
-      <div id="txListContainer" class="tx-list"></div>
+      <!-- 1B. KREDİ KARTLARI & EKSTRE PANELİ -->
+      <div id="homeCardsPanel" style="display:none;">
+        <div class="card">
+          <div class="card-title">
+            <span>💳 Kredi Kartları & Ekstre Takibi</span>
+            <button id="btnOpenCardModal" class="btn btn-primary btn-sm">+ Yeni Kart</button>
+          </div>
+          <p class="hint-text" style="margin:0;">
+            Hesap kesim ve son ödeme gününe göre güncel dönem ekstrenizi, kalan limitinizi takip edin ve tek tıkla ekstreyi ödendi işaretleyin.
+          </p>
+        </div>
+        <div id="cardsListContainer"></div>
+      </div>
     </section>
 
     <!-- 2. TAKVİM GÖRÜNÜMÜ -->
     <section id="view-calendar" class="view-section">
       <div class="card">
         <div class="card-title">
-          <span>Ödeme Takvimi</span>
-          <div style="display:flex; gap:8px; font-size:11px; font-weight:600; color:var(--text-muted);">
+          <span>Ödeme & Ekstre Takvimi</span>
+          <div style="display:flex; gap:8px; font-size:11px; font-weight:600; color:var(--text-muted); flex-wrap:wrap;">
             <span><i style="color:var(--danger)">●</i> Bekleyen</span>
             <span><i style="color:var(--primary)">●</i> Ödenen</span>
             <span><i style="color:var(--info)">●</i> Gelir</span>
+            <span><i style="color:var(--warning)">◆</i> Kesim/Son Ödeme</span>
           </div>
         </div>
         <div class="cal-weekdays">
@@ -134,11 +165,12 @@
           <span id="lblSelectedDay">Seçili Gün</span>
           <button id="btnAddOnSelectedDay" class="btn btn-primary btn-sm">+ Bu Güne Ekle</button>
         </div>
+        <div id="dayCardAlerts"></div>
         <div id="dayTxList" class="tx-list"></div>
       </div>
     </section>
 
-    <!-- 3. ANALİZ & 12 AYLIK PROJEKSİYON -->
+    <!-- 3. ANALİZ & SANKEY & 12 AYLIK PROJEKSİYON -->
     <section id="view-analytics" class="view-section">
       <div class="card">
         <div class="card-title">
@@ -154,8 +186,11 @@
       </div>
 
       <div class="card">
-        <div class="card-title"><span>Aylık Nakit Akış Diyagramı</span></div>
-        <div id="cashFlowSummary" style="font-size:13px;"></div>
+        <div class="card-title">
+          <span>Nakit Akışı Diyagramı (Sankey)</span>
+          <span class="pill pill-primary" style="font-size:10.5px;">Gelir → Gider & Birikim</span>
+        </div>
+        <div id="sankeyContainer"></div>
       </div>
 
       <div class="card">
@@ -204,12 +239,20 @@
           Enflasyon beklentisi ve getiri oranını hesaba katarak gerçek hedef tarihinizi hesaplayın; başlangıç tarihini geriye alarak planlarınızı geçmişten yeniden simüle edin.
         </p>
       </div>
-
       <div id="savingsGoalsContainer"></div>
     </section>
 
-    <!-- 5. AYARLAR & BULUT / ORTAK BÜTÇE -->
+    <!-- 5. AYARLAR, ÇOKLU GRUP, BULUT, 20+ KUR & WEB PUSH -->
     <section id="view-settings" class="view-section">
+      <!-- Bütçe Grupları -->
+      <div class="card">
+        <div class="card-title">
+          <span>🗂️ Bütçe Grupları (Çoklu Hesap)</span>
+          <button id="btnOpenGroupsFromSettings" class="btn btn-primary btn-sm">Grupları Yönet</button>
+        </div>
+        <div id="settingsGroupsSummary" style="font-size:13px;"></div>
+      </div>
+
       <!-- Bulut & Ortak Bütçe -->
       <div class="card">
         <div class="card-title">
@@ -232,7 +275,6 @@
           </div>
         </details>
 
-        <!-- Giriş Formu (Bağlı değilken) -->
         <div id="authLoggedOutBox">
           <div class="form-row">
             <div class="form-group">
@@ -252,17 +294,16 @@
             <button id="btnSignIn" class="btn btn-primary">Giriş Yap</button>
             <button id="btnSignUp" class="btn btn-secondary">Kayıt Ol</button>
           </div>
-          <p class="hint-text">Hesap açmadan da yerel olarak kullanabilirsiniz; giriş yaptığınızda yerel kayıtlarınızı tek tıkla buluta aktarabilirsiniz.</p>
+          <p class="hint-text">Hesap açmadan da çoklu grupla yerel çalışabilirsiniz; giriş yapınca tüm kayıtlarınızı tek tıkla buluta aktarabilirsiniz.</p>
         </div>
 
-        <!-- Bağlı Grup Paneli -->
         <div id="authLoggedInBox" style="display:none;">
           <div style="font-size:13px; margin-bottom:8px;">
-            Hesap: <strong id="lblUserEmail">-</strong> · Grup: <strong id="lblGroupName">-</strong>
+            Hesap: <strong id="lblUserEmail">-</strong> · Aktif Grup: <strong id="lblGroupName">-</strong>
           </div>
           <div class="invite-box">
             <div>
-              <div style="font-size:11px; color:var(--text-muted); font-weight:700;">ORTAK BÜTÇE DAVET KODU</div>
+              <div style="font-size:11px; color:var(--text-muted); font-weight:700;">AKTİF GRUP DAVET KODU</div>
               <div id="lblInviteCode" class="invite-code">------</div>
             </div>
             <button id="btnCopyInvite" class="btn btn-primary btn-sm">Kopyala</button>
@@ -282,33 +323,74 @@
         </div>
       </div>
 
-      <!-- Çoklu Para Birimi & Kur -->
+      <!-- 20+ Dünya Para Birimi & Canlı Kur -->
       <div class="card">
         <div class="card-title">
-          <span>💱 Döviz Kurları & Para Birimi</span>
+          <span>💱 20+ Dünya Para Birimi & Canlı Kur</span>
           <button id="btnRefreshRates" class="btn btn-secondary btn-sm">Anlık Güncelle</button>
         </div>
-        <div id="lblRateUpdated" class="hint-text" style="margin-bottom:10px;"></div>
-        <div class="form-row">
-          <div class="form-group"><label>1 USD (₺)</label><input id="rateUSD" type="number" step="0.01" class="form-control num" /></div>
-          <div class="form-group"><label>1 EUR (₺)</label><input id="rateEUR" type="number" step="0.01" class="form-control num" /></div>
+        <div id="lblRateUpdated" class="hint-text" style="margin-bottom:8px;"></div>
+        <div class="form-group">
+          <label>Ana Gösterim Para Birimi</label>
+          <select id="selSettingsBaseCurrency" class="form-control"></select>
         </div>
-        <div class="form-row">
-          <div class="form-group"><label>1 GBP (₺)</label><input id="rateGBP" type="number" step="0.01" class="form-control num" /></div>
-          <div class="form-group"><label>1 Gram Altın (₺)</label><input id="rateGA" type="number" step="1" class="form-control num" /></div>
-        </div>
-        <button id="btnSaveManualRates" class="btn btn-secondary btn-sm btn-block">Kurları Kaydet</button>
+        <input id="txtCurrencySearch" type="search" class="search-input" placeholder="Para birimi ara (USD, EUR, Altın, CHF...)" style="margin-bottom:8px;" />
+        <div id="ratesListBox" class="rate-list"></div>
+        <button id="btnSaveManualRates" class="btn btn-secondary btn-sm btn-block">Düzenlenen Kurları Kaydet</button>
       </div>
 
-      <!-- Ödeme Günü Hatırlatmaları -->
+      <!-- Arka Plan iOS Web Push & Hatırlatmalar -->
       <div class="card">
-        <div class="card-title"><span>🔔 Ödeme Günü Hatırlatmaları</span></div>
-        <div class="form-row" style="margin-bottom:10px;">
-          <button id="btnEnableNotif" class="btn btn-primary btn-sm">Bildirimlere İzin Ver</button>
+        <div class="card-title">
+          <span>🔔 Arka Plan iOS Push & Hatırlatmalar</span>
+          <span id="lblPushStatusPill" class="pill">Kapalı</span>
+        </div>
+
+        <details style="margin-bottom:10px;">
+          <summary style="cursor:pointer; font-size:13px; font-weight:700; color:var(--primary);">Web Push VAPID Public Key Ayarı (Kapalıyken Bildirim)</summary>
+          <div style="margin-top:8px;">
+            <div class="form-group">
+              <label>VAPID Public Key</label>
+              <input id="inpVapidPub" type="text" class="form-control" placeholder="BEl62iUYgUivxIkv69yViEuiBIa-Ib9..." />
+            </div>
+            <button id="btnSaveVapid" class="btn btn-secondary btn-sm btn-block">VAPID Anahtarını Kaydet</button>
+            <p class="hint-text">Kurulum adımları paketteki <strong>PUSH_KURULUM.md</strong> dosyasında yer alır.</p>
+          </div>
+        </details>
+
+        <div class="form-row">
+          <div class="form-group">
+            <label>Kaç Gün Önce Hatırlat?</label>
+            <select id="selReminderDays" class="form-control">
+              <option value="0">Ödeme Günü</option>
+              <option value="1">1 Gün Önce</option>
+              <option value="2">2 Gün Önce</option>
+              <option value="3">3 Gün Önce</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label>Bildirim Saati (TR)</label>
+            <select id="selReminderHour" class="form-control">
+              <option value="8">08:00</option>
+              <option value="9">09:00</option>
+              <option value="10">10:00</option>
+              <option value="12">12:00</option>
+              <option value="18">18:00</option>
+              <option value="20">20:00</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-row" style="margin-bottom:8px;">
+          <button id="btnEnableNotif" class="btn btn-primary btn-sm">🔔 Bildirimleri Aç</button>
+          <button id="btnTestPush" class="btn btn-secondary btn-sm">🧪 Test Bildirimi</button>
+        </div>
+        <div class="form-row">
+          <button id="btnDisablePush" class="btn btn-danger btn-sm">Aboneliği Kapat</button>
           <button id="btnExportICS" class="btn btn-secondary btn-sm">📅 iPhone Takvim (.ics)</button>
         </div>
-        <p class="hint-text" style="margin:0;">
-          iOS 16.4+ üzerinde uygulamayı <strong>Ana Ekrana Ekle</strong> yaptıktan sonra bildirim izni verebilirsiniz. Kesin kilit ekranı alarmı için yaklaşan ödemeleri tek tıkla Apple Takvim'e (.ics) aktarabilirsiniz.
+        <p class="hint-text" style="margin-top:8px;">
+          iOS 16.4+ üzerinde uygulamayı <strong>Ana Ekrana Ekle</strong> yaptıktan sonra Web Push açıldığında uygulama kapalıyken bile kilit ekranına ödeme hatırlatması düşer.
         </p>
       </div>
 
@@ -335,7 +417,7 @@
         <button id="btnAddCategory" class="btn btn-secondary btn-sm btn-block">+ Kategori Ekle</button>
       </div>
 
-      <!-- Görünüm, Dışa Aktarma ve Yedek -->
+      <!-- Görünüm & Veri Yönetimi -->
       <div class="card">
         <div class="card-title"><span>⚙️ Görünüm & Veri Yönetimi</span></div>
         <div class="form-group">
@@ -348,7 +430,7 @@
         </div>
 
         <div class="form-row" style="margin-bottom:8px;">
-          <button id="btnExportPdf" class="btn btn-secondary btn-sm">📄 Aylık PDF Rapor</button>
+          <button id="btnExportPdf" class="btn btn-secondary btn-sm">📄 PDF Rapor</button>
           <button id="btnExportCsv" class="btn btn-secondary btn-sm">📊 Excel / CSV</button>
         </div>
         <div class="form-row" style="margin-bottom:8px;">
@@ -360,7 +442,7 @@
         </div>
         <div class="form-row">
           <button id="btnLoadSample" class="btn btn-warning btn-sm">✨ Örnek Veri Yükle</button>
-          <button id="btnClearLocal" class="btn btn-danger btn-sm">🗑️ Yereli Temizle</button>
+          <button id="btnClearLocal" class="btn btn-danger btn-sm">🗑️ Aktif Grubu Temizle</button>
         </div>
       </div>
     </section>
@@ -392,7 +474,7 @@
     </div>
   </nav>
 
-  <!-- MODAL: GELİR / GİDER EKLEME & DÜZENLEME -->
+  <!-- MODAL 1: GELİR / GİDER EKLEME, DÜZENLEME & SERİ GEÇMİŞİ -->
   <div id="txModal" class="modal-backdrop">
     <div class="modal-sheet">
       <div class="sheet-handle"></div>
@@ -422,13 +504,7 @@
           </div>
           <div class="form-group">
             <label>Para Birimi</label>
-            <select id="txCurrency" class="form-control">
-              <option value="TRY">₺ TRY</option>
-              <option value="USD">$ USD</option>
-              <option value="EUR">€ EUR</option>
-              <option value="GBP">£ GBP</option>
-              <option value="GA">gr Altın</option>
-            </select>
+            <select id="txCurrency" class="form-control"></select>
           </div>
         </div>
 
@@ -457,6 +533,12 @@
               <option value="auto">⚡ Otomatik Talimat</option>
             </select>
           </div>
+        </div>
+
+        <!-- Kredi Kartı Seçici (Sadece Kart seçiliyken görünür) -->
+        <div id="txCardPickerBox" class="form-group">
+          <label>Hangi Kredi Kartı? (Ekstre takibi için)</label>
+          <select id="txCardId" class="form-control"></select>
         </div>
 
         <div id="txRecurrenceBox" class="form-row">
@@ -498,10 +580,103 @@
           <button type="button" id="btnDeleteTx" class="btn btn-danger" style="display:none;">Sil</button>
         </div>
       </form>
+
+      <!-- Seri / Geçmiş Ödemeler Detay Paneli -->
+      <div id="txSeriesHistoryBox" class="series-history-box" style="display:none;">
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+          <strong style="font-size:13px;">↻ Seri & Geçmiş Ödemeler</strong>
+          <span id="lblSeriesStats" class="pill pill-info"></span>
+        </div>
+        <div id="txSeriesHistoryList" class="series-history-list"></div>
+      </div>
     </div>
   </div>
 
-  <!-- MODAL: BİRİKİM HEDEFİ EKLE / DÜZENLE -->
+  <!-- MODAL 2: KREDİ KARTI EKLE / DÜZENLE -->
+  <div id="cardModal" class="modal-backdrop">
+    <div class="modal-sheet">
+      <div class="sheet-handle"></div>
+      <div class="modal-header">
+        <h3 id="cardModalTitle">Yeni Kredi Kartı</h3>
+        <button class="icon-close" data-close="cardModal">×</button>
+      </div>
+
+      <form id="cardForm">
+        <input type="hidden" id="cardId" />
+        <div class="form-row">
+          <div class="form-group">
+            <label>Kart Adı / Banka</label>
+            <input id="cardName" type="text" class="form-control" required placeholder="Örn: Bonus, Maximum, Axess" />
+          </div>
+          <div class="form-group">
+            <label>Son 4 Hane (İsteğe Bağlı)</label>
+            <input id="cardLast4" type="text" maxlength="4" class="form-control num" placeholder="4821" />
+          </div>
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label>Kart Limiti</label>
+            <input id="cardLimit" type="number" step="500" min="0" class="form-control num" required placeholder="100000" />
+          </div>
+          <div class="form-group">
+            <label>Para Birimi</label>
+            <select id="cardCurrency" class="form-control"></select>
+          </div>
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label>Hesap Kesim Günü (1-31)</label>
+            <input id="cardCutoff" type="number" min="1" max="31" value="15" class="form-control num" required />
+          </div>
+          <div class="form-group">
+            <label>Son Ödeme Günü (1-31)</label>
+            <input id="cardDue" type="number" min="1" max="31" value="25" class="form-control num" required />
+          </div>
+        </div>
+        <div class="form-group">
+          <label>Kart Rengi</label>
+          <input type="hidden" id="cardColor" value="#0f172a" />
+          <div id="cardColorSwatches" class="swatch-row"></div>
+        </div>
+
+        <div style="display:flex; gap:8px; margin-top:14px;">
+          <button type="submit" class="btn btn-primary" style="flex:1;">Kartı Kaydet</button>
+          <button type="button" id="btnDeleteCard" class="btn btn-danger" style="display:none;">Sil</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL 3: ÇOKLU BÜTÇE GRUBU GEÇİŞ & OLUŞTURMA -->
+  <div id="groupModal" class="modal-backdrop">
+    <div class="modal-sheet">
+      <div class="sheet-handle"></div>
+      <div class="modal-header">
+        <h3>🗂️ Bütçe Grupları</h3>
+        <button class="icon-close" data-close="groupModal">×</button>
+      </div>
+
+      <div id="groupListContainer"></div>
+
+      <hr style="border:none; border-top:1px solid var(--border); margin:14px 0;" />
+
+      <form id="newGroupForm">
+        <div class="form-row">
+          <div class="form-group">
+            <label>Yeni Bütçe Grubu Adı</label>
+            <input id="inpNewGroupName" type="text" class="form-control" required placeholder="Örn: Aile, İş, Tatil..." />
+          </div>
+          <div class="form-group">
+            <label>Ana Para Birimi</label>
+            <select id="selNewGroupCurrency" class="form-control"></select>
+          </div>
+        </div>
+        <button type="submit" class="btn btn-primary btn-block">+ Yeni Bütçe Grubu Oluştur</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL 4: BİRİKİM HEDEFİ EKLE / DÜZENLE -->
   <div id="goalModal" class="modal-backdrop">
     <div class="modal-sheet">
       <div class="sheet-handle"></div>
@@ -514,7 +689,7 @@
         <input type="hidden" id="goalId" />
         <div class="form-group">
           <label>Hedef Adı</label>
-          <input id="goalTitle" type="text" class="form-control" required placeholder="Örn: Acil Durum Fonu, Araç Yenileme, Tatil..." />
+          <input id="goalTitle" type="text" class="form-control" required placeholder="Örn: Acil Durum Fonu, Araç Yenileme..." />
         </div>
         <div class="form-row">
           <div class="form-group">
@@ -523,12 +698,7 @@
           </div>
           <div class="form-group">
             <label>Para Birimi</label>
-            <select id="goalCurrency" class="form-control">
-              <option value="TRY">₺ TRY</option>
-              <option value="USD">$ USD</option>
-              <option value="EUR">€ EUR</option>
-              <option value="GA">gr Altın</option>
-            </select>
+            <select id="goalCurrency" class="form-control"></select>
           </div>
         </div>
         <div class="form-row">
