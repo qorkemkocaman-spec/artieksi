@@ -13,6 +13,8 @@ window.StorageService = (() => {
 
   let supabaseClient = null;
   let realtimeChannel = null;
+  let authSubRegistered = false;
+  let recoveryMode = false;
   let cloudState = {
     connected: false,
     user: null,
@@ -549,9 +551,66 @@ window.StorageService = (() => {
     notifyChange();
   }
 
-  // ==================== ÖRNEK BAŞLANGIÇ VERİLERİ ====================
-  function loadSampleData() {
+  // ==================== ÖRNEK BAŞLANGIÇ VERİLERİ & TEMİZLEME ====================
+  const SAMPLE_TAG = '[Örnek]';
+
+  function isSampleTx(tx) {
+    if (!tx) return false;
+    const notes = String(tx.notes || '');
+    if (notes.includes(SAMPLE_TAG) || notes.includes('(Örnek)')) return true;
+    // v2.1 ve önceki sürümlerde yüklenen etiketsiz örnek verileri de tanı
+    const t = String(tx.title || '');
+    const amt = Number(tx.amount);
+    if (t === 'Aylık Maaş' && amt === 68500 && notes === 'Düzenli maaş') return true;
+    if (t === 'Ek Ders / Ek Gelir' && amt === 9500) return true;
+    if (t === 'Site Aidatı' && amt === 2200) return true;
+    if (t === 'Elektrik Faturası' && notes === 'Otomatik talimat') return true;
+    if (t === 'Bulut & Dijital Abonelik' && tx.currency === 'USD' && amt === 14.99) return true;
+    if (t === 'Beyaz Eşya Taksidi' && amt === 4850 && tx.installment_total === 6) return true;
+    if (t === 'Doğalgaz Faturası' && amt === 2650) return true;
+    if (t === 'Haftalık Market' && amt === 3900 && notes === 'Dönem içi harcama') return true;
+    if (t === 'Araç Yakıt / LPG' && amt === 2150 && notes === 'Anlık ödeme') return true;
+    return false;
+  }
+
+  function isSampleCard(card) {
+    if (!card) return false;
+    const name = String(card.name || '');
+    if (name.includes('(Örnek)') || name.includes(SAMPLE_TAG)) return true;
+    if (name === 'Ana Kredi Kartı' && String(card.last4 || '') === '4821') return true;
+    if (name === 'Market & Dijital Kart' && String(card.last4 || '') === '9034') return true;
+    return false;
+  }
+
+  function isSampleGoal(goal) {
+    if (!goal) return false;
+    const title = String(goal.title || '');
+    if (title.includes('(Örnek)') || title.includes(SAMPLE_TAG)) return true;
+    if (title === 'Acil Durum & Yedek Fon' && Number(goal.target_amount) === 250000) return true;
+    return false;
+  }
+
+  function hasSampleData() {
+    const txCount = getLocalTransactions().filter(isSampleTx).length;
+    const cardCount = getLocalCards().filter(isSampleCard).length;
+    const goalCount = getLocalGoals().filter(isSampleGoal).length;
+    return {
+      hasAny: (txCount + cardCount + goalCount) > 0,
+      txCount,
+      cardCount,
+      goalCount,
+      total: txCount + cardCount + goalCount
+    };
+  }
+
+  async function loadSampleData() {
+    // Önce varsa eski örnek verileri temizle (gerçek kayıtlarınıza dokunmaz)
+    if (hasSampleData().hasAny) {
+      await clearSampleData();
+    }
+
     const gid = getActiveGroupId();
+    const uid = cloudState.user ? cloudState.user.id : null;
     const now = new Date();
     const ym = (offsetMonths, day) => {
       const dt = new Date(now.getFullYear(), now.getMonth() + offsetMonths, 1);
@@ -562,10 +621,9 @@ window.StorageService = (() => {
     const card1Id = uuid();
     const card2Id = uuid();
     const sampleCards = [
-      { id: card1Id, group_id: gid, name: 'Ana Kredi Kartı', last4: '4821', credit_limit: 120000, currency: 'TRY', cutoff_day: 15, due_day: 25, color: '#0f172a', updated_at: new Date().toISOString() },
-      { id: card2Id, group_id: gid, name: 'Market & Dijital Kart', last4: '9034', credit_limit: 55000, currency: 'TRY', cutoff_day: 20, due_day: 30, color: '#059669', updated_at: new Date().toISOString() }
+      { id: card1Id, group_id: gid, name: 'Ana Kredi Kartı (Örnek)', last4: '4821', credit_limit: 120000, currency: 'TRY', cutoff_day: 15, due_day: 25, color: '#0f172a', updated_at: new Date().toISOString() },
+      { id: card2Id, group_id: gid, name: 'Market & Dijital Kart (Örnek)', last4: '9034', credit_limit: 55000, currency: 'TRY', cutoff_day: 20, due_day: 30, color: '#059669', updated_at: new Date().toISOString() }
     ];
-    replaceGroupCards(gid, sampleCards);
 
     const sMaas = uuid();
     const sEkGelir = uuid();
@@ -581,31 +639,31 @@ window.StorageService = (() => {
         id: uuid(), group_id: gid, series_id: sMaas, card_id: null, type: 'income', title: 'Aylık Maaş',
         amount: 68500, currency: 'TRY', category: 'Maaş', subcategory: 'Ana Maaş',
         payment_method: 'bank', due_date: ym(m, 15), is_paid: past || (m === 0 && now.getDate() >= 15),
-        paid_at: past ? new Date().toISOString() : null, recurrence: 'monthly', installment_index: 1, installment_total: 1, notes: 'Düzenli maaş'
+        paid_at: past ? new Date().toISOString() : null, recurrence: 'monthly', installment_index: 1, installment_total: 1, notes: `Düzenli maaş ${SAMPLE_TAG}`
       });
       samples.push({
         id: uuid(), group_id: gid, series_id: sEkGelir, card_id: null, type: 'income', title: 'Ek Ders / Ek Gelir',
         amount: 9500, currency: 'TRY', category: 'Ek Gelir', subcategory: 'Danışmanlık',
         payment_method: 'bank', due_date: ym(m, 4), is_paid: past || (m === 0 && now.getDate() >= 4),
-        paid_at: past ? new Date().toISOString() : null, recurrence: 'monthly', installment_index: 1, installment_total: 1, notes: ''
+        paid_at: past ? new Date().toISOString() : null, recurrence: 'monthly', installment_index: 1, installment_total: 1, notes: SAMPLE_TAG
       });
       samples.push({
         id: uuid(), group_id: gid, series_id: sAidat, card_id: null, type: 'expense', title: 'Site Aidatı',
         amount: 2200, currency: 'TRY', category: 'Faturalar', subcategory: 'Aidat',
         payment_method: 'bank', due_date: ym(m, 5), is_paid: past || (m === 0 && now.getDate() >= 5),
-        paid_at: past ? new Date().toISOString() : null, recurrence: 'monthly', installment_index: 1, installment_total: 1, notes: ''
+        paid_at: past ? new Date().toISOString() : null, recurrence: 'monthly', installment_index: 1, installment_total: 1, notes: SAMPLE_TAG
       });
       samples.push({
         id: uuid(), group_id: gid, series_id: sElek, card_id: null, type: 'expense', title: 'Elektrik Faturası',
         amount: 1450 + (m * 45), currency: 'TRY', category: 'Faturalar', subcategory: 'Elektrik',
         payment_method: 'auto', due_date: ym(m, 18), is_paid: past,
-        paid_at: past ? new Date().toISOString() : null, recurrence: 'monthly', installment_index: 1, installment_total: 1, notes: 'Otomatik talimat'
+        paid_at: past ? new Date().toISOString() : null, recurrence: 'monthly', installment_index: 1, installment_total: 1, notes: `Otomatik talimat ${SAMPLE_TAG}`
       });
       samples.push({
         id: uuid(), group_id: gid, series_id: sNetflix, card_id: card2Id, type: 'expense', title: 'Bulut & Dijital Abonelik',
         amount: 14.99, currency: 'USD', category: 'Abonelikler', subcategory: 'Bulut / Yazılım',
         payment_method: 'card', due_date: ym(m, 22), is_paid: past,
-        paid_at: past ? new Date().toISOString() : null, recurrence: 'monthly', installment_index: 1, installment_total: 1, notes: 'USD abonelik'
+        paid_at: past ? new Date().toISOString() : null, recurrence: 'monthly', installment_index: 1, installment_total: 1, notes: `USD abonelik ${SAMPLE_TAG}`
       });
     }
     for (let i = 0; i < 6; i++) {
@@ -615,34 +673,32 @@ window.StorageService = (() => {
         amount: 4850, currency: 'TRY', category: 'Kredi Kartı', subcategory: 'Taksitli Alışveriş',
         payment_method: 'card', due_date: ym(m, 12), is_paid: m < 0,
         paid_at: m < 0 ? new Date().toISOString() : null, recurrence: 'monthly',
-        installment_index: i + 1, installment_total: 6, notes: '6 taksit'
+        installment_index: i + 1, installment_total: 6, notes: `6 taksit ${SAMPLE_TAG}`
       });
     }
     samples.push({
       id: uuid(), group_id: gid, series_id: null, card_id: card1Id, type: 'expense', title: 'Doğalgaz Faturası',
       amount: 2650, currency: 'TRY', category: 'Faturalar', subcategory: 'Doğalgaz',
       payment_method: 'card', due_date: ym(0, Math.min(28, now.getDate() + 2)), is_paid: false,
-      paid_at: null, recurrence: 'none', installment_index: 1, installment_total: 1, notes: ''
+      paid_at: null, recurrence: 'none', installment_index: 1, installment_total: 1, notes: SAMPLE_TAG
     });
     samples.push({
       id: uuid(), group_id: gid, series_id: null, card_id: card2Id, type: 'expense', title: 'Haftalık Market',
       amount: 3900, currency: 'TRY', category: 'Market & Gıda', subcategory: 'Süpermarket',
       payment_method: 'card', due_date: todayISO(), is_paid: false,
-      paid_at: null, recurrence: 'none', installment_index: 1, installment_total: 1, notes: 'Dönem içi harcama'
+      paid_at: null, recurrence: 'none', installment_index: 1, installment_total: 1, notes: `Dönem içi harcama ${SAMPLE_TAG}`
     });
     samples.push({
       id: uuid(), group_id: gid, series_id: null, card_id: card1Id, type: 'expense', title: 'Araç Yakıt / LPG',
       amount: 2150, currency: 'TRY', category: 'Ulaşım & Araç', subcategory: 'Yakıt / LPG',
       payment_method: 'card', due_date: todayISO(), is_paid: true,
-      paid_at: new Date().toISOString(), recurrence: 'none', installment_index: 1, installment_total: 1, notes: 'Anlık ödeme'
+      paid_at: new Date().toISOString(), recurrence: 'none', installment_index: 1, installment_total: 1, notes: `Anlık ödeme ${SAMPLE_TAG}`
     });
 
-    replaceGroupTransactions(gid, samples);
-
-    replaceGroupGoals(gid, [{
+    const sampleGoals = [{
       id: uuid(),
       group_id: gid,
-      title: 'Acil Durum & Yedek Fon',
+      title: 'Acil Durum & Yedek Fon (Örnek)',
       target_amount: 250000,
       current_amount: 45000,
       monthly_contribution: 15000,
@@ -651,15 +707,62 @@ window.StorageService = (() => {
       annual_return: 40,
       start_date: ym(-2, 1),
       updated_at: new Date().toISOString()
-    }]);
+    }];
+
+    // Mevcut gerçek kayıtları koruyarak örnek verileri ekle
+    const curCards = getLocalCards();
+    const curTxs = getLocalTransactions();
+    const curGoals = getLocalGoals();
+    replaceGroupCards(gid, [...curCards, ...sampleCards]);
+    replaceGroupTransactions(gid, [...curTxs, ...samples]);
+    replaceGroupGoals(gid, [...curGoals, ...sampleGoals]);
+
+    if (cloudState.connected && cloudState.group && supabaseClient) {
+      await supabaseClient.from('credit_cards').upsert(sampleCards.map((c) => ({ ...c, created_by: uid })));
+      await supabaseClient.from('transactions').upsert(samples.map((t) => ({ ...t, created_by: uid })));
+      await supabaseClient.from('savings_goals').upsert(sampleGoals.map((g) => ({ ...g, created_by: uid })));
+    }
     notifyChange();
   }
 
-  function clearLocalData() {
+  async function clearSampleData() {
+    const gid = getActiveGroupId();
+    const txs = getLocalTransactions();
+    const cards = getLocalCards();
+    const goals = getLocalGoals();
+
+    const sampleTxIds = txs.filter(isSampleTx).map((t) => t.id);
+    const sampleCardIds = cards.filter(isSampleCard).map((c) => c.id);
+    const sampleGoalIds = goals.filter(isSampleGoal).map((g) => g.id);
+
+    const totalRemoved = sampleTxIds.length + sampleCardIds.length + sampleGoalIds.length;
+    if (!totalRemoved) return 0;
+
+    replaceGroupTransactions(gid, txs.filter((t) => !sampleTxIds.includes(t.id)));
+    replaceGroupCards(gid, cards.filter((c) => !sampleCardIds.includes(c.id)));
+    replaceGroupGoals(gid, goals.filter((g) => !sampleGoalIds.includes(g.id)));
+
+    if (cloudState.connected && cloudState.group && supabaseClient) {
+      if (sampleTxIds.length) await supabaseClient.from('transactions').delete().in('id', sampleTxIds);
+      if (sampleGoalIds.length) await supabaseClient.from('savings_goals').delete().in('id', sampleGoalIds);
+      if (sampleCardIds.length) await supabaseClient.from('credit_cards').delete().in('id', sampleCardIds);
+    }
+
+    notifyChange();
+    return totalRemoved;
+  }
+
+  async function clearLocalData() {
     const gid = getActiveGroupId();
     replaceGroupTransactions(gid, []);
     replaceGroupCards(gid, []);
     replaceGroupGoals(gid, []);
+
+    if (cloudState.connected && cloudState.group && supabaseClient) {
+      await supabaseClient.from('transactions').delete().eq('group_id', gid);
+      await supabaseClient.from('savings_goals').delete().eq('group_id', gid);
+      await supabaseClient.from('credit_cards').delete().eq('group_id', gid);
+    }
     notifyChange();
   }
 
@@ -679,6 +782,34 @@ window.StorageService = (() => {
     return supabaseClient;
   }
 
+  function ensureClient() {
+    const cfg = getSupabaseConfig();
+    if (!cfg.url || !cfg.anonKey) {
+      throw new Error('Sunucu bağlantısı henüz tamamlanmamış. js/config.js içine SUPABASE_ANON_KEY değerini ekleyin.');
+    }
+    if (!window.supabase) throw new Error('Supabase istemcisi yüklenemedi. İnternet bağlantınızı kontrol edin.');
+    if (!supabaseClient) supabaseClient = window.supabase.createClient(cfg.url, cfg.anonKey);
+    return supabaseClient;
+  }
+
+  function cleanAuthUrl() {
+    try {
+      if (window.location.hash.includes('access_token') || window.location.hash.includes('type=recovery') || window.location.search.includes('code=')) {
+        window.history.replaceState({}, document.title, window.location.pathname);
+      }
+    } catch (e) {}
+  }
+
+  function isRecoveryMode() {
+    return recoveryMode;
+  }
+
+  function exitRecoveryMode() {
+    recoveryMode = false;
+    cleanAuthUrl();
+    notifyChange();
+  }
+
   async function initSupabase() {
     const cfg = getSupabaseConfig();
     if (!cfg.url || !cfg.anonKey || !window.supabase) {
@@ -687,12 +818,48 @@ window.StorageService = (() => {
     }
 
     try {
+      if (window.location.hash.includes('type=recovery')) {
+        recoveryMode = true;
+      }
+
       supabaseClient = window.supabase.createClient(cfg.url, cfg.anonKey);
+
+      if (!authSubRegistered) {
+        authSubRegistered = true;
+        supabaseClient.auth.onAuthStateChange((event, session) => {
+          if (event === 'PASSWORD_RECOVERY') {
+            recoveryMode = true;
+            cloudState.user = session ? session.user : null;
+            notifyChange();
+            return;
+          }
+          if (event === 'SIGNED_IN' && session && session.user && !recoveryMode) {
+            const alreadyLoaded = cloudState.connected && cloudState.user && cloudState.user.id === session.user.id && cloudState.group;
+            cloudState.user = session.user;
+            cloudState.connected = true;
+            cleanAuthUrl();
+            if (!alreadyLoaded) {
+              setTimeout(() => {
+                loadUserGroupsAndSync().then(() => notifyChange()).catch((e) => console.error('OAuth sync error:', e));
+              }, 0);
+            }
+          }
+          if (event === 'SIGNED_OUT') {
+            recoveryMode = false;
+            cloudState = { connected: false, user: null, groups: [], group: null, members: [] };
+            notifyChange();
+          }
+        });
+      }
+
       const { data: { session } } = await supabaseClient.auth.getSession();
       if (session && session.user) {
         cloudState.user = session.user;
         cloudState.connected = true;
-        await loadUserGroupsAndSync();
+        if (!recoveryMode) {
+          cleanAuthUrl();
+          await loadUserGroupsAndSync();
+        }
       } else {
         cloudState = { connected: false, user: null, groups: [], group: null, members: [] };
       }
@@ -705,11 +872,10 @@ window.StorageService = (() => {
   }
 
   async function signIn(email, password) {
-    const cfg = getSupabaseConfig();
-    if (!cfg.url || !cfg.anonKey) throw new Error('Sunucu bağlantısı henüz tamamlanmamış. js/config.js içine SUPABASE_ANON_KEY değerini ekleyin.');
-    if (!supabaseClient) supabaseClient = window.supabase.createClient(cfg.url, cfg.anonKey);
-    const { data, error } = await supabaseClient.auth.signInWithPassword({ email, password });
+    const client = ensureClient();
+    const { data, error } = await client.auth.signInWithPassword({ email, password });
     if (error) throw error;
+    recoveryMode = false;
     cloudState.user = data.user;
     cloudState.connected = true;
     await loadUserGroupsAndSync();
@@ -718,16 +884,15 @@ window.StorageService = (() => {
   }
 
   async function signUp(email, password, displayName) {
-    const cfg = getSupabaseConfig();
-    if (!cfg.url || !cfg.anonKey) throw new Error('Sunucu bağlantısı henüz tamamlanmamış. js/config.js içine SUPABASE_ANON_KEY değerini ekleyin.');
-    if (!supabaseClient) supabaseClient = window.supabase.createClient(cfg.url, cfg.anonKey);
-    const { data, error } = await supabaseClient.auth.signUp({
+    const client = ensureClient();
+    const { data, error } = await client.auth.signUp({
       email,
       password,
       options: { data: { display_name: displayName || email.split('@')[0] } }
     });
     if (error) throw error;
     if (data.session && data.user) {
+      recoveryMode = false;
       cloudState.user = data.user;
       cloudState.connected = true;
       await loadUserGroupsAndSync(displayName);
@@ -736,11 +901,50 @@ window.StorageService = (() => {
     return data;
   }
 
+  async function signInWithGoogle() {
+    const client = ensureClient();
+    const redirectUrl = window.location.origin + window.location.pathname;
+    const { data, error } = await client.auth.signInWithOAuth({
+      provider: 'google',
+      options: {
+        redirectTo: redirectUrl,
+        queryParams: { prompt: 'select_account' }
+      }
+    });
+    if (error) throw error;
+    return data;
+  }
+
+  async function resetPassword(email) {
+    const client = ensureClient();
+    const redirectUrl = window.location.origin + window.location.pathname;
+    const { error } = await client.auth.resetPasswordForEmail(email, {
+      redirectTo: redirectUrl
+    });
+    if (error) throw error;
+  }
+
+  async function updatePassword(newPassword) {
+    const client = ensureClient();
+    const { data, error } = await client.auth.updateUser({ password: newPassword });
+    if (error) throw error;
+    recoveryMode = false;
+    cleanAuthUrl();
+    if (data && data.user) {
+      cloudState.user = data.user;
+      cloudState.connected = true;
+      await loadUserGroupsAndSync();
+    }
+    notifyChange();
+    return data;
+  }
+
   async function signOut() {
     if (realtimeChannel && supabaseClient) {
       supabaseClient.removeChannel(realtimeChannel);
       realtimeChannel = null;
     }
+    recoveryMode = false;
     if (supabaseClient) await supabaseClient.auth.signOut();
     cloudState = { connected: false, user: null, groups: [], group: null, members: [] };
     notifyChange();
@@ -777,7 +981,7 @@ window.StorageService = (() => {
       await supabaseClient.from('group_members').insert({
         group_id: newGroup.id,
         user_id: cloudState.user.id,
-        display_name: preferredName || cloudState.user.user_metadata?.display_name || cloudState.user.email.split('@')[0],
+        display_name: preferredName || cloudState.user.user_metadata?.full_name || cloudState.user.user_metadata?.name || cloudState.user.user_metadata?.display_name || cloudState.user.email.split('@')[0],
         role: 'owner'
       });
       groupIds.push(newGroup.id);
@@ -913,7 +1117,7 @@ window.StorageService = (() => {
     if (!supabaseClient || !cloudState.user) throw new Error('Önce giriş yapın.');
     const { data: newGroupId, error } = await supabaseClient.rpc('join_group_by_code', {
       p_code: inviteCode,
-      p_display_name: displayName || cloudState.user.user_metadata?.display_name || cloudState.user.email.split('@')[0]
+      p_display_name: displayName || cloudState.user.user_metadata?.full_name || cloudState.user.user_metadata?.name || cloudState.user.user_metadata?.display_name || cloudState.user.email.split('@')[0]
     });
     if (error) throw error;
 
@@ -970,7 +1174,9 @@ window.StorageService = (() => {
     deleteTransaction,
     saveGoal,
     deleteGoal,
+    hasSampleData,
     loadSampleData,
+    clearSampleData,
     clearLocalData,
     getSupabaseConfig,
     saveSupabaseConfig,
@@ -978,6 +1184,11 @@ window.StorageService = (() => {
     initSupabase,
     signIn,
     signUp,
+    signInWithGoogle,
+    resetPassword,
+    updatePassword,
+    isRecoveryMode,
+    exitRecoveryMode,
     signOut,
     pullFromCloud,
     uploadLocalToCloud,

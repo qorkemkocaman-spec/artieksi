@@ -52,13 +52,17 @@
 
   function updateAuthVisibility() {
     const cs = S.getCloudState();
-    const loggedIn = Boolean(cs.connected && cs.user && cs.group);
+    const inRecovery = S.isRecoveryMode();
+    const loggedIn = !inRecovery && Boolean(cs.connected && cs.user && cs.group);
+
     $('authScreen').classList.toggle('app-hidden', loggedIn);
     $('appTopBar').classList.toggle('app-hidden', !loggedIn);
     $('appMainShell').classList.toggle('app-hidden', !loggedIn);
     $('appBottomNav').classList.toggle('app-hidden', !loggedIn);
 
-    if (!loggedIn) {
+    if (inRecovery && authMode !== 'recovery') {
+      setAuthMode('recovery');
+    } else if (!loggedIn) {
       const cfg = S.getSupabaseConfig();
       if (!cfg.url || !cfg.anonKey) {
         showAuthMsg('Kurulum eksik: js/config.js dosyasındaki SUPABASE_ANON_KEY alanına proje anahtarınızı yapıştırıp yayınlayın.', 'error');
@@ -68,13 +72,45 @@
 
   function setAuthMode(mode) {
     authMode = mode;
+    const isLogin = mode === 'login';
+    const isSignup = mode === 'signup';
+    const isReset = mode === 'reset';
+    const isRecovery = mode === 'recovery';
+
+    $('authModeControl').style.display = (isLogin || isSignup) ? 'grid' : 'none';
     document.querySelectorAll('#authModeControl .seg-btn').forEach((b) => {
       b.classList.toggle('active', b.dataset.authmode === mode);
     });
-    const isSignup = mode === 'signup';
+
     $('authNameGroup').style.display = isSignup ? 'block' : 'none';
-    $('authInputPass').setAttribute('autocomplete', isSignup ? 'new-password' : 'current-password');
-    $('btnAuthSubmit').textContent = isSignup ? 'Hesap Oluştur' : 'Giriş Yap';
+    $('authEmailGroup').style.display = isRecovery ? 'none' : 'block';
+    $('authInputEmail').required = !isRecovery;
+
+    $('authPassGroup').style.display = isReset ? 'none' : 'block';
+    $('authInputPass').required = !isReset;
+    $('lblAuthPass').textContent = isRecovery ? 'Yeni Şifre' : 'Şifre';
+    $('btnForgotPassword').style.display = isLogin ? 'inline-block' : 'none';
+    $('authInputPass').setAttribute('autocomplete', (isSignup || isRecovery) ? 'new-password' : 'current-password');
+
+    $('authPassConfirmGroup').style.display = isRecovery ? 'block' : 'none';
+    $('authInputPassConfirm').required = isRecovery;
+
+    $('authGoogleSection').style.display = (isLogin || isSignup) ? 'block' : 'none';
+    $('btnBackToLogin').style.display = (isReset || isRecovery) ? 'block' : 'none';
+
+    if (isLogin) {
+      $('authSubtitle').textContent = 'Gelir, Gider, Kart Ekstresi & Ortak Bütçe';
+      $('btnAuthSubmit').textContent = 'Giriş Yap';
+    } else if (isSignup) {
+      $('authSubtitle').textContent = 'Yeni Hesap Oluştur';
+      $('btnAuthSubmit').textContent = 'Hesap Oluştur';
+    } else if (isReset) {
+      $('authSubtitle').textContent = 'E-posta adresinize şifre sıfırlama bağlantısı gönderelim';
+      $('btnAuthSubmit').textContent = 'Sıfırlama Bağlantısı Gönder';
+    } else if (isRecovery) {
+      $('authSubtitle').textContent = 'Hesabınız için yeni bir şifre belirleyin';
+      $('btnAuthSubmit').textContent = 'Yeni Şifreyi Kaydet';
+    }
     showAuthMsg('');
   }
 
@@ -138,7 +174,7 @@
   // ==================== GENEL RENDER ====================
   function renderAll() {
     updateAuthVisibility();
-    if (!S.getCloudState().connected) return;
+    if (S.isRecoveryMode() || !S.getCloudState().connected) return;
     const activeGrp = S.getActiveGroup();
     $('lblActiveGroupName').textContent = `${activeGrp.name} ▾`;
     $('lblCurrentMonth').textContent = A.formatMonthLabel(currentYm, false);
@@ -171,12 +207,38 @@
   }
 
   // ==================== 1. ÖZET & KARTLAR ====================
+  async function handleClearSampleData() {
+    const info = S.hasSampleData();
+    if (!info.hasAny) {
+      showToast('Temizlenecek örnek veri bulunamadı.');
+      return;
+    }
+    if (!confirm(`Yalnızca örnek veriler (${info.txCount} işlem, ${info.cardCount} kart, ${info.goalCount} hedef) silinsin mi? Kendi eklediğiniz gerçek kayıtlar korunur.`)) return;
+    const removed = await S.clearSampleData();
+    showToast(`${removed} örnek kayıt temizlendi!`);
+  }
+
   function renderHome() {
     const txs = S.getLocalTransactions();
     const base = C.getBaseCurrency();
     const isAllScope = txScope === 'all';
     const sum = isAllScope ? A.summarizeAllTime(txs, base) : A.summarizeMonth(txs, currentYm, base);
     const today = S.todayISO();
+
+    // Örnek veri deneme bandı (gerçek kayıtlara dokunmadan tek tıkla temizleme)
+    const sampleInfo = S.hasSampleData();
+    const sampleSlot = $('sampleBannerSlot');
+    if (sampleInfo.hasAny) {
+      sampleSlot.innerHTML = `
+        <div class="sample-banner">
+          <span>✨ <strong>Örnek veriler yüklü</strong> (${sampleInfo.txCount} işlem, ${sampleInfo.cardCount} kart, ${sampleInfo.goalCount} hedef). Gerçek kayıtlarınıza dokunmadan tek tıkla silebilirsiniz.</span>
+          <button type="button" id="btnBannerClearSample" class="btn btn-primary btn-sm">🧹 Örnek Verileri Temizle</button>
+        </div>
+      `;
+      $('btnBannerClearSample').onclick = handleClearSampleData;
+    } else {
+      sampleSlot.innerHTML = '';
+    }
 
     // Geciken veya bugünkü uyarı bandı
     const overdue = txs.filter((t) => t.type === 'expense' && !t.is_paid && t.due_date < today);
@@ -247,8 +309,7 @@
       `;
       if (noDataAtAll && $('btnEmptySample')) {
         $('btnEmptySample').onclick = async () => {
-          S.loadSampleData();
-          try { await S.uploadLocalToCloud(); } catch (e) {}
+          await S.loadSampleData();
           showToast('Örnek ödemeler, kredi kartları ve birikim hedefi yüklendi.');
         };
       }
@@ -1235,20 +1296,52 @@
       showToast('Hedef silindi');
     });
 
-    // Tam Ekran Giriş & Kayıt Ekranı
+    // Tam Ekran Giriş, Kayıt, Google ile Giriş & Şifremi Unuttum
     document.querySelectorAll('#authModeControl .seg-btn').forEach((b) => {
       b.addEventListener('click', () => setAuthMode(b.dataset.authmode));
+    });
+
+    $('btnForgotPassword').addEventListener('click', () => {
+      setAuthMode('reset');
+      setTimeout(() => $('authInputEmail').focus(), 80);
+    });
+
+    $('btnBackToLogin').addEventListener('click', () => {
+      if (S.isRecoveryMode()) S.exitRecoveryMode();
+      setAuthMode('login');
+    });
+
+    $('btnGoogleSignIn').addEventListener('click', async () => {
+      showAuthMsg('');
+      try {
+        await S.signInWithGoogle();
+      } catch (err) {
+        showAuthMsg(err.message || 'Google ile giriş başlatılamadı. Supabase Authentication > Providers > Google ayarının açık olduğundan emin olun.', 'error');
+      }
     });
 
     $('authScreenForm').addEventListener('submit', async (e) => {
       e.preventDefault();
       const email = $('authInputEmail').value.trim();
       const pass = $('authInputPass').value;
+      const passConfirm = $('authInputPassConfirm').value;
       const name = $('authInputName').value.trim();
       const btn = $('btnAuthSubmit');
       showAuthMsg('');
+
+      if (authMode === 'recovery' && pass !== passConfirm) {
+        showAuthMsg('Girdiğiniz yeni şifreler birbiriyle eşleşmiyor.', 'error');
+        return;
+      }
+
       btn.disabled = true;
-      btn.textContent = authMode === 'signup' ? 'Hesap oluşturuluyor...' : 'Giriş yapılıyor...';
+      const loadingLabels = {
+        login: 'Giriş yapılıyor...',
+        signup: 'Hesap oluşturuluyor...',
+        reset: 'Bağlantı gönderiliyor...',
+        recovery: 'Şifre güncelleniyor...'
+      };
+      btn.textContent = loadingLabels[authMode] || 'İşleniyor...';
 
       try {
         if (authMode === 'signup') {
@@ -1259,6 +1352,15 @@
             showAuthMsg('Kayıt başarılı! E-posta doğrulaması açıksa e-postanızı onaylayıp giriş yapın.', 'success');
             setAuthMode('login');
           }
+        } else if (authMode === 'reset') {
+          await S.resetPassword(email);
+          showAuthMsg('Şifre sıfırlama bağlantısı e-posta adresinize gönderildi. Gelen kutunuzu ve spam klasörünü kontrol edin.', 'success');
+        } else if (authMode === 'recovery') {
+          await S.updatePassword(pass);
+          $('authInputPass').value = '';
+          $('authInputPassConfirm').value = '';
+          setAuthMode('login');
+          showToast('Şifreniz başarıyla güncellendi!');
         } else {
           await S.signIn(email, pass);
           showToast('Hoş geldiniz!');
@@ -1267,7 +1369,13 @@
         showAuthMsg(err.message || 'İşlem sırasında bir hata oluştu.', 'error');
       } finally {
         btn.disabled = false;
-        btn.textContent = authMode === 'signup' ? 'Hesap Oluştur' : 'Giriş Yap';
+        const doneLabels = {
+          login: 'Giriş Yap',
+          signup: 'Hesap Oluştur',
+          reset: 'Sıfırlama Bağlantısı Gönder',
+          recovery: 'Yeni Şifreyi Kaydet'
+        };
+        btn.textContent = doneLabels[authMode] || 'Devam Et';
       }
     });
 
@@ -1404,16 +1512,17 @@
     });
 
     $('btnLoadSample').addEventListener('click', async () => {
-      if (!confirm('Örnek veriler aktif bütçe grubunun üzerine yazılsın mı?')) return;
-      S.loadSampleData();
-      try { await S.uploadLocalToCloud(); } catch (e) {}
+      if (!confirm('Örnek veriler yüklensin mi? (Mevcut gerçek kayıtlarınız korunur, istediğiniz zaman tek tıkla örnek verileri temizleyebilirsiniz.)')) return;
+      await S.loadSampleData();
       showToast('Örnek ödemeler, kredi kartları ve hedef yüklendi');
     });
 
-    $('btnClearLocal').addEventListener('click', () => {
-      if (!confirm('Aktif gruptaki tüm yerel kayıtlar ve kartlar silinsin mi?')) return;
-      S.clearLocalData();
-      showToast('Aktif grup temizlendi');
+    $('btnClearSample').addEventListener('click', handleClearSampleData);
+
+    $('btnClearLocal').addEventListener('click', async () => {
+      if (!confirm('DİKKAT: Aktif bütçe grubundaki TÜM gerçek ve örnek kayıtlar, kartlar ve hedefler hem cihazdan hem buluttan kalıcı olarak silinsin mi?')) return;
+      await S.clearLocalData();
+      showToast('Aktif grup tamamen temizlendi');
     });
   }
 
