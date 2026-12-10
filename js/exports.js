@@ -1,0 +1,220 @@
+// Dışa Aktarma: CSV (Excel UTF-8), PDF (Türkçe pdfmake), iPhone Takvim (.ics) ve JSON Yedek
+window.ExportService = (() => {
+  function downloadBlob(blob, filename) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => {
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    }, 500);
+  }
+
+  // 1. Excel Uyumlu UTF-8 BOM CSV
+  function exportCSV(transactions, ym = null) {
+    const filtered = ym ? transactions.filter((t) => (t.due_date || '').startsWith(ym)) : transactions;
+    const headers = ['Tarih', 'Tür', 'Başlık', 'Kategori', 'Alt Kategori', 'Tutar', 'Para Birimi', 'Ödeme Yöntemi', 'Durum', 'Taksit', 'Not'];
+    const escape = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+
+    const rows = filtered
+      .sort((a, b) => a.due_date.localeCompare(b.due_date))
+      .map((t) => [
+        t.due_date,
+        t.type === 'income' ? 'Gelir' : 'Gider',
+        t.title,
+        t.category,
+        t.subcategory || '',
+        String(t.amount).replace('.', ','),
+        t.currency,
+        (window.PAYMENT_METHODS[t.payment_method] || {}).label || t.payment_method,
+        t.is_paid ? 'Ödendi' : 'Bekliyor',
+        t.installment_total > 1 ? `${t.installment_index}/${t.installment_total}` : '-',
+        t.notes || ''
+      ].map(escape).join(';'));
+
+    const csv = '\uFEFF' + [headers.map(escape).join(';'), ...rows].join('\r\n');
+    const name = ym ? `artieksi-rapor-${ym}.csv` : `artieksi-tum-kayitlar.csv`;
+    downloadBlob(new Blob([csv], { type: 'text/csv;charset=utf-8;' }), name);
+  }
+
+  // 2. Türkçe Destekli PDF Raporu (pdfmake + Roboto)
+  function exportPDF(transactions, ym, baseCurrency) {
+    const sum = window.AnalyticsService.summarizeMonth(transactions, ym, baseCurrency);
+    const cats = window.AnalyticsService.getCategoryBreakdown(transactions, ym, 'expense', baseCurrency);
+    const titleMonth = window.AnalyticsService.formatMonthLabel(ym, true);
+    const fmt = (n, c) => window.CurrencyService.format(n, c || baseCurrency);
+
+    if (!window.pdfMake) {
+      alert('PDF kütüphanesi henüz yüklenmedi (çevrimdışı olabilirsiniz). CSV veya yazdırma kullanabilirsiniz.');
+      window.print();
+      return;
+    }
+
+    const txBody = [
+      [
+        { text: 'Tarih', style: 'th' },
+        { text: 'Açıklama', style: 'th' },
+        { text: 'Kategori', style: 'th' },
+        { text: 'Durum', style: 'th' },
+        { text: 'Tutar', style: 'th', alignment: 'right' }
+      ],
+      ...sum.items
+        .sort((a, b) => a.due_date.localeCompare(b.due_date))
+        .map((t) => [
+          { text: t.due_date, style: 'td' },
+          { text: t.title + (t.installment_total > 1 ? ` (${t.installment_index}/${t.installment_total})` : ''), style: 'td' },
+          { text: t.category + (t.subcategory ? ` / ${t.subcategory}` : ''), style: 'td' },
+          { text: t.is_paid ? 'Ödendi' : 'Bekliyor', style: 'td', color: t.is_paid ? '#059669' : '#d97706' },
+          { text: `${t.type === 'income' ? '+' : '-'}${fmt(t.amount, t.currency)}`, style: 'td', alignment: 'right', bold: true, color: t.type === 'income' ? '#059669' : '#dc2626' }
+        ])
+    ];
+
+    const catBody = [
+      [
+        { text: 'Gider Kategorisi', style: 'th' },
+        { text: 'İşlem', style: 'th', alignment: 'center' },
+        { text: 'Pay (%)', style: 'th', alignment: 'right' },
+        { text: 'Toplam', style: 'th', alignment: 'right' }
+      ],
+      ...cats.list.map((c) => [
+        { text: c.name, style: 'td' },
+        { text: String(c.count), style: 'td', alignment: 'center' },
+        { text: `%${c.share.toFixed(1)}`, style: 'td', alignment: 'right' },
+        { text: fmt(c.amount, baseCurrency), style: 'td', alignment: 'right', bold: true }
+      ])
+    ];
+
+    const docDefinition = {
+      pageSize: 'A4',
+      pageMargins: [32, 36, 32, 36],
+      content: [
+        {
+          columns: [
+            { text: 'ARTIEKSİ — Aylık Bütçe Raporu', style: 'header' },
+            { text: titleMonth, style: 'subHeader', alignment: 'right' }
+          ],
+          margin: [0, 0, 0, 14]
+        },
+        {
+          table: {
+            widths: ['*', '*', '*', '*'],
+            body: [[
+              { stack: [{ text: 'Toplam Gelir', style: 'kpiLabel' }, { text: fmt(sum.totalIncome), style: 'kpiVal', color: '#059669' }], fillColor: '#ecfdf5', margin: 8 },
+              { stack: [{ text: 'Toplam Gider', style: 'kpiLabel' }, { text: fmt(sum.totalExpense), style: 'kpiVal', color: '#dc2626' }], fillColor: '#fef2f2', margin: 8 },
+              { stack: [{ text: 'Ödenen Gider', style: 'kpiLabel' }, { text: fmt(sum.paidExpense), style: 'kpiVal', color: '#2563eb' }], fillColor: '#eff6ff', margin: 8 },
+              { stack: [{ text: 'Aylık Kalan', style: 'kpiLabel' }, { text: fmt(sum.remainingIncome), style: 'kpiVal', color: sum.remainingIncome >= 0 ? '#059669' : '#dc2626' }], fillColor: '#f8fafc', margin: 8 }
+            ]]
+          },
+          layout: 'noBorders',
+          margin: [0, 0, 0, 18]
+        },
+        { text: 'Ödeme ve Gelir Listesi', style: 'sectionTitle', margin: [0, 0, 0, 6] },
+        {
+          table: { headerRows: 1, widths: [64, '*', 115, 52, 85], body: txBody },
+          layout: 'lightHorizontalLines',
+          margin: [0, 0, 0, 18]
+        },
+        ...(cats.list.length ? [
+          { text: 'Kategori Dağılımı', style: 'sectionTitle', margin: [0, 0, 0, 6] },
+          { table: { headerRows: 1, widths: ['*', 50, 60, 95], body: catBody }, layout: 'lightHorizontalLines' }
+        ] : [])
+      ],
+      styles: {
+        header: { fontSize: 16, bold: true, color: '#0f172a' },
+        subHeader: { fontSize: 13, bold: true, color: '#059669' },
+        sectionTitle: { fontSize: 11, bold: true, color: '#334155' },
+        kpiLabel: { fontSize: 8, color: '#475569' },
+        kpiVal: { fontSize: 11, bold: true, margin: [0, 3, 0, 0] },
+        th: { fontSize: 9, bold: true, color: '#334155', fillColor: '#f1f5f9', margin: [0, 3, 0, 3] },
+        td: { fontSize: 8.5, color: '#1e293b', margin: [0, 2, 0, 2] }
+      }
+    };
+
+    window.pdfMake.createPdf(docDefinition).download(`artieksi-rapor-${ym}.pdf`);
+  }
+
+  // 3. iPhone Takvim Hatırlatıcıları (.ics)
+  function exportICS(transactions) {
+    const today = window.StorageService.todayISO();
+    const upcoming = transactions.filter((t) => t.type === 'expense' && !t.is_paid && t.due_date >= today);
+    if (!upcoming.length) {
+      alert('Takvime aktarılacak yaklaşan ödenmemiş gider bulunamadı.');
+      return;
+    }
+
+    const lines = [
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'PRODID:-//ArtiEksi PWA//TR',
+      'CALSCALE:GREGORIAN',
+      'X-WR-CALNAME:ArtıEksi Hatırlatıcıları'
+    ];
+
+    upcoming.forEach((t) => {
+      const ymd = t.due_date.replace(/-/g, '');
+      const amountTxt = window.CurrencyService.format(t.amount, t.currency);
+      const summary = `Ödeme: ${t.title} (${amountTxt})`;
+      const desc = `Kategori: ${t.category}${t.subcategory ? ' / ' + t.subcategory : ''}\\nTutar: ${amountTxt}`;
+      lines.push(
+        'BEGIN:VEVENT',
+        `UID:${t.id}@artieksi.app`,
+        `DTSTART;VALUE=DATE:${ymd}`,
+        `DTEND;VALUE=DATE:${ymd}`,
+        `SUMMARY:${summary}`,
+        `DESCRIPTION:${desc}`,
+        'BEGIN:VALARM',
+        'TRIGGER:-PT15H',
+        'ACTION:DISPLAY',
+        `DESCRIPTION:Yarın ödeme günü: ${summary}`,
+        'END:VALARM',
+        'BEGIN:VALARM',
+        'TRIGGER:PT9H',
+        'ACTION:DISPLAY',
+        `DESCRIPTION:Bugün son ödeme günü: ${summary}`,
+        'END:VALARM',
+        'END:VEVENT'
+      );
+    });
+
+    lines.push('END:VCALENDAR');
+    downloadBlob(new Blob([lines.join('\r\n')], { type: 'text/calendar;charset=utf-8;' }), 'artieksi-hatirlaticilar.ics');
+  }
+
+  // 4. Tam JSON Yedekle / Geri Yükle
+  function exportJSON() {
+    const backup = {
+      app: 'ArtiEksiPWA',
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      transactions: window.StorageService.getLocalTransactions(),
+      goals: window.StorageService.getLocalGoals(),
+      rates: window.CurrencyService.getRates(),
+      baseCurrency: window.CurrencyService.getBaseCurrency()
+    };
+    downloadBlob(new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' }), `artieksi-yedek-${window.StorageService.todayISO()}.json`);
+  }
+
+  function importJSON(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          const parsed = JSON.parse(reader.result);
+          if (!Array.isArray(parsed.transactions)) throw new Error('Geçersiz yedek dosyası');
+          window.StorageService.saveLocalTransactions(parsed.transactions);
+          if (Array.isArray(parsed.goals)) window.StorageService.saveLocalGoals(parsed.goals);
+          resolve(parsed.transactions.length);
+        } catch (err) {
+          reject(err);
+        }
+      };
+      reader.onerror = () => reject(new Error('Dosya okunamadı'));
+      reader.readAsText(file);
+    });
+  }
+
+  return { exportCSV, exportPDF, exportICS, exportJSON, importJSON };
+})();
