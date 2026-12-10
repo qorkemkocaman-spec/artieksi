@@ -218,14 +218,15 @@ window.ExportService = (() => {
   function importJSON(file) {
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
-      reader.onload = () => {
+      reader.onload = async () => {
         try {
           const parsed = JSON.parse(reader.result);
-          if (!Array.isArray(parsed.transactions)) throw new Error('Geçersiz yedek dosyası');
-          const gid = window.StorageService.getActiveGroupId();
-          window.StorageService.replaceGroupTransactions(gid, parsed.transactions);
-          if (Array.isArray(parsed.cards)) window.StorageService.replaceGroupCards(gid, parsed.cards);
-          if (Array.isArray(parsed.goals)) window.StorageService.replaceGroupGoals(gid, parsed.goals);
+          if (!Array.isArray(parsed.transactions)) throw new Error('Geçersiz yedek dosyası (transactions listesi bulunamadı).');
+          const res = await window.StorageService.importActiveGroupData({
+            transactions: parsed.transactions,
+            cards: Array.isArray(parsed.cards) ? parsed.cards : [],
+            goals: Array.isArray(parsed.goals) ? parsed.goals : []
+          });
           if (window.FinanceCoach && (Array.isArray(parsed.financeTestHistory) || parsed.roadmapState)) {
             const nowIso = new Date().toISOString();
             const cs = window.StorageService.getCloudState();
@@ -235,9 +236,9 @@ window.ExportService = (() => {
               nowIso,
               cs && cs.user ? cs.user.id : null
             );
-            window.StorageService.pushCoachToCloud(window.FinanceCoach.getRawState());
+            await window.StorageService.pushCoachToCloud(window.FinanceCoach.getRawState());
           }
-          resolve(parsed.transactions.length);
+          resolve(res);
         } catch (err) {
           reject(err);
         }

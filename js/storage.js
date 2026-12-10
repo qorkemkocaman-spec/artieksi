@@ -1158,6 +1158,105 @@ window.StorageService = (() => {
     notifyChange();
   }
 
+
+  async function importActiveGroupData({ transactions = [], cards = [], goals = [] }) {
+    const gid = getActiveGroupId();
+    const uid = cloudState.user ? cloudState.user.id : null;
+    const nowIso = new Date().toISOString();
+    const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const idMap = {};
+    const ensureUuid = (raw) => {
+      if (raw && uuidRe.test(String(raw))) return String(raw);
+      if (!raw) return uuid();
+      if (!idMap[raw]) idMap[raw] = uuid();
+      return idMap[raw];
+    };
+
+    const normCards = (cards || []).map((c) => ({
+      id: ensureUuid(c.id),
+      group_id: gid,
+      name: String(c.name || 'Kredi Kartı').trim(),
+      last4: String(c.last4 || '').replace(/\D/g, '').slice(-4),
+      credit_limit: Number(c.credit_limit || 0),
+      currency: c.currency || 'TRY',
+      cutoff_day: Math.min(31, Math.max(1, parseInt(c.cutoff_day || 15, 10))),
+      due_day: Math.min(31, Math.max(1, parseInt(c.due_day || 25, 10))),
+      color: c.color || '#0f172a',
+      updated_at: c.updated_at || nowIso
+    }));
+
+    const cardIdSet = new Set([...getLocalCards().map((c) => c.id), ...normCards.map((c) => c.id)]);
+
+    const normTxs = (transactions || []).map((t) => {
+      const mappedCard = t.card_id ? ensureUuid(t.card_id) : null;
+      return {
+        id: ensureUuid(t.id),
+        group_id: gid,
+        series_id: t.series_id ? ensureUuid(t.series_id) : null,
+        card_id: mappedCard && cardIdSet.has(mappedCard) ? mappedCard : null,
+        type: t.type === 'income' ? 'income' : 'expense',
+        title: String(t.title || 'Kayıt').trim(),
+        amount: Math.max(0, Number(t.amount) || 0),
+        currency: t.currency || 'TRY',
+        category: String(t.category || (t.type === 'income' ? 'Diğer Gelir' : 'Diğer Gider')),
+        subcategory: String(t.subcategory || ''),
+        payment_method: ['card', 'bank', 'cash', 'auto'].includes(t.payment_method) ? t.payment_method : 'bank',
+        due_date: String(t.due_date || todayISO()).slice(0, 10),
+        is_paid: Boolean(t.is_paid),
+        paid_at: t.is_paid ? (t.paid_at || nowIso) : null,
+        recurrence: ['none', 'monthly', 'weekly', 'yearly'].includes(t.recurrence) ? t.recurrence : 'none',
+        installment_index: Math.max(1, parseInt(t.installment_index || 1, 10)),
+        installment_total: Math.max(1, parseInt(t.installment_total || 1, 10)),
+        notes: String(t.notes || ''),
+        updated_at: t.updated_at || nowIso
+      };
+    });
+
+    const normGoals = (goals || []).map((g) => ({
+      id: ensureUuid(g.id),
+      group_id: gid,
+      title: String(g.title || 'Birikim Hedefi').trim(),
+      target_amount: Math.max(1, Number(g.target_amount) || 1000),
+      current_amount: Math.max(0, Number(g.current_amount) || 0),
+      monthly_contribution: Math.max(0, Number(g.monthly_contribution) || 0),
+      currency: g.currency || 'TRY',
+      annual_inflation: Number(g.annual_inflation ?? 32),
+      annual_return: Number(g.annual_return ?? 40),
+      start_date: String(g.start_date || todayISO()).slice(0, 10),
+      updated_at: g.updated_at || nowIso
+    }));
+
+    // Yerelde mevcut kayıtlarla ID bazlı birleştir (upsert)
+    const mergeById = (existing, incoming) => {
+      const map = new Map(existing.map((x) => [x.id, x]));
+      incoming.forEach((x) => map.set(x.id, x));
+      return Array.from(map.values());
+    };
+
+    if (normCards.length) replaceGroupCards(gid, mergeById(getLocalCards(), normCards));
+    if (normTxs.length) replaceGroupTransactions(gid, mergeById(getLocalTransactions(), normTxs));
+    if (normGoals.length) replaceGroupGoals(gid, mergeById(getLocalGoals(), normGoals));
+
+    // Supabase buluta 200'lük paketler halinde aktar
+    if (cloudState.connected && cloudState.group && supabaseClient) {
+      const batchUpsert = async (table, rows) => {
+        for (let i = 0; i < rows.length; i += 200) {
+          const chunk = rows.slice(i, i + 200).map((r) => ({ ...r, created_by: uid }));
+          const { error } = await supabaseClient.from(table).upsert(chunk);
+          if (error) throw error;
+        }
+      };
+      if (normCards.length) await batchUpsert('credit_cards', normCards);
+      if (normTxs.length) await batchUpsert('transactions', normTxs);
+      if (normGoals.length) await batchUpsert('savings_goals', normGoals);
+      await pullFromCloud();
+    } else {
+      notifyChange();
+    }
+
+    return { txCount: normTxs.length, cardCount: normCards.length, goalCount: normGoals.length };
+  }
+
   async function uploadLocalToCloud() {
     if (!supabaseClient || !cloudState.group) throw new Error('Önce bulut hesabınıza giriş yapın.');
     const gid = cloudState.group.id;
@@ -1435,6 +1534,7 @@ window.StorageService = (() => {
     pullFromCloud,
     pullCoachFromCloud,
     pushCoachToCloud,
+    importActiveGroupData,
     uploadLocalToCloud,
     joinSharedGroup,
     getCloudState,

@@ -414,13 +414,35 @@
       const buildGroupSection = (key, title, list) => {
         if (!list.length) return '';
         const isCollapsed = Boolean(collapsedGroups[key]);
-        const sumTotal = list.reduce((acc, t) => acc + C.convert(t.amount, t.currency, base), 0);
-        const cardTotal = list
-          .filter((t) => t.type === 'expense' && (t.payment_method === 'card' || Boolean(t.card_id)))
-          .reduce((acc, t) => acc + C.convert(t.amount, t.currency, base), 0);
-        const cardBadge = cardTotal > 0
-          ? `<span class="tx-group-card-badge num num-mask">+ ${C.formatCompact(cardTotal, base)} kartla</span>`
-          : '';
+        let incomeTotal = 0;
+        let expenseTotal = 0;
+        let cardTotal = 0;
+
+        list.forEach((t) => {
+          const val = C.convert(t.amount, t.currency, base);
+          if (t.type === 'income') {
+            incomeTotal += val;
+          } else {
+            expenseTotal += val;
+            if (t.payment_method === 'card' || Boolean(t.card_id)) cardTotal += val;
+          }
+        });
+
+        const netTotal = incomeTotal - expenseTotal;
+        const summaryParts = [];
+        if (cardTotal > 0) {
+          summaryParts.push(`<span class="tx-group-card-badge num num-mask">💳 ${C.formatCompact(cardTotal, base)} kartla</span>`);
+        }
+        if (incomeTotal > 0 && expenseTotal > 0) {
+          summaryParts.push(`<span class="tx-group-pill income num num-mask">+${C.format(incomeTotal, base)}</span>`);
+          summaryParts.push(`<span class="tx-group-pill expense num num-mask">-${C.format(expenseTotal, base)}</span>`);
+          summaryParts.push(`<span class="tx-group-pill ${netTotal >= 0 ? 'net-pos' : 'net-neg'} num num-mask">Net: ${netTotal >= 0 ? '+' : ''}${C.format(netTotal, base)}</span>`);
+        } else if (incomeTotal > 0) {
+          summaryParts.push(`<span class="tx-group-pill income num num-mask">+${C.format(incomeTotal, base)}</span>`);
+        } else if (expenseTotal > 0) {
+          summaryParts.push(`<span class="tx-group-pill expense num num-mask">-${C.format(expenseTotal, base)}</span>`);
+        }
+
         return `
           <div class="tx-group-wrap">
             <button type="button" class="tx-group-header" data-toggle-group="${key}">
@@ -430,8 +452,7 @@
                 <span class="pill">${list.length}</span>
               </span>
               <span class="tx-group-header-right">
-                ${cardBadge}
-                <strong class="num num-mask">${C.format(sumTotal, base)}</strong>
+                ${summaryParts.join('')}
               </span>
             </button>
             <div class="tx-group-body ${isCollapsed ? 'collapsed' : ''}">
@@ -2142,9 +2163,10 @@
       const file = e.target.files[0];
       if (!file) return;
       try {
-        const count = await E.importJSON(file);
+        showToast('Yedek aktarılıyor ve bulutla eşitleniyor...');
+        const res = await E.importJSON(file);
         renderAll();
-        showToast(`${count} kayıt yedekten geri yüklendi`);
+        showToast(`${res.txCount} işlem${res.cardCount ? `, ${res.cardCount} kart` : ''} başarıyla aktarıldı!`);
       } catch (err) {
         alert('Yedek yükleme hatası: ' + err.message);
       }
