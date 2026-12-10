@@ -1,4 +1,4 @@
-const CACHE_NAME = 'artieksi-pwa-v3.3.1';
+const CACHE_NAME = 'artieksi-pwa-v3.5.0';
 const APP_SHELL = [
   './',
   './index.html',
@@ -37,8 +37,12 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
 
+  // Supabase oturum ve API isteklerini doğrudan tarayıcıya bırak (önbellek müdahalesini önler)
+  if (url.hostname.includes('supabase.co')) {
+    return;
+  }
+
   if (
-    url.hostname.includes('supabase.co') ||
     url.hostname.includes('er-api.com') ||
     url.hostname.includes('gold-api.com')
   ) {
