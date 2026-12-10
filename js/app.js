@@ -1229,8 +1229,20 @@
     $('selTheme').value = settings.theme || 'system';
     const curAccent = settings.accentColor || '#059669';
     $('inpCustomAccent').value = curAccent;
+    const accentList = Array.isArray(window.ACCENT_THEMES) && window.ACCENT_THEMES.length
+      ? window.ACCENT_THEMES
+      : [
+          { id: 'emerald', name: 'Zümrüt', color: '#059669' },
+          { id: 'navy',    name: 'Lacivert', color: '#1d4ed8' },
+          { id: 'indigo',  name: 'İndigo', color: '#4f46e5' },
+          { id: 'teal',    name: 'Turkuaz', color: '#0d9488' },
+          { id: 'purple',  name: 'Mor', color: '#7c3aed' },
+          { id: 'rose',    name: 'Gül', color: '#e11d48' },
+          { id: 'orange',  name: 'Turuncu', color: '#ea580c' },
+          { id: 'slate',   name: 'Antrasit', color: '#334155' }
+        ];
     const swEl = $('accentColorSwatches');
-    swEl.innerHTML = window.ACCENT_THEMES.map((t) =>
+    swEl.innerHTML = accentList.map((t) =>
       `<button type="button" class="swatch ${t.color.toLowerCase() === curAccent.toLowerCase() ? 'active' : ''}" style="background:${t.color}" title="${t.name}" data-accent="${t.color}"></button>`
     ).join('');
     swEl.querySelectorAll('[data-accent]').forEach((b) => {
