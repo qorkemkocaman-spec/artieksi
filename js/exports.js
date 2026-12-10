@@ -23,7 +23,7 @@ window.ExportService = (() => {
 
   function exportCSV(transactions, ym = null) {
     const filtered = (ym && ym !== 'ALL')
-      ? transactions.filter((t) => (t.due_date || '').startsWith(ym))
+      ? window.AnalyticsService.filterByPeriod(transactions, ym)
       : transactions;
     const cards = cardNameMap();
     const headers = ['Tarih', 'Tür', 'Başlık', 'Kategori', 'Alt Kategori', 'Tutar', 'Para Birimi', 'Ödeme Yöntemi', 'Kart', 'Durum', 'Taksit', 'Not'];
@@ -58,7 +58,7 @@ window.ExportService = (() => {
       : window.AnalyticsService.summarizeMonth(transactions, ym, baseCurrency);
     const cats = window.AnalyticsService.getCategoryBreakdown(transactions, ym, 'expense', baseCurrency);
     const grp = window.StorageService.getActiveGroup();
-    const titleMonth = isAll ? 'Tüm Zamanlar' : window.AnalyticsService.formatMonthLabel(ym, true);
+    const titleMonth = isAll ? 'Tüm Zamanlar' : window.AnalyticsService.getPeriodRange(ym).fullLabel;
     const fmt = (n, c) => window.CurrencyService.format(n, c || baseCurrency);
     const cards = cardNameMap();
 

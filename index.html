@@ -29,6 +29,8 @@
   <script defer src="./js/storage.js"></script>
   <script defer src="./js/analytics.js"></script>
   <script defer src="./js/sankey.js"></script>
+  <script defer src="./js/treemap.js"></script>
+  <script defer src="./js/finance_coach.js"></script>
   <script defer src="./js/exports.js"></script>
   <script defer src="./js/app.js"></script>
 </head>
@@ -223,8 +225,20 @@
       </div>
     </section>
 
-    <!-- 3. ANALİZ & SANKEY & 12 AYLIK PROJEKSİYON -->
+    <!-- 3. ANALİZ, KART HARİÇ, TREEMAP, SANKEY & 5 YILLIK PROJEKSİYON -->
     <section id="view-analytics" class="view-section">
+      <div class="card" style="padding:10px 14px;">
+        <div class="switch-row" style="padding:2px 0; border:none;">
+          <div>
+            <div class="switch-label">💳 Kredi Kartı Hariç Analiz</div>
+            <div class="switch-sub">Ekstre çift sayımını önlemek için kartla yapılan harcamaları grafiklerden çıkarır.</div>
+          </div>
+          <label class="toggle-switch">
+            <input type="checkbox" id="chkExcludeCardAnalytics" />
+            <span class="toggle-slider"></span>
+          </label>
+        </div>
+      </div>
       <div class="card">
         <div class="card-title">
           <span>Gelecek Projeksiyonu (5 Yıla Kadar)</span>
@@ -250,6 +264,14 @@
           <span class="pill pill-primary" style="font-size:10.5px;">Gelir → Gider & Birikim</span>
         </div>
         <div id="sankeyContainer"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span>🗺️ Para Haritası (Treemap)</span>
+          <span class="pill" style="font-size:10.5px;">Kutulara dokunun</span>
+        </div>
+        <div id="treemapContainer"></div>
       </div>
 
       <div class="card">
@@ -287,18 +309,54 @@
       </div>
     </section>
 
-    <!-- 4. ENFLASYONLU BİRİKİM PLANLAYICI -->
+    <!-- 4. BİRİKİM PLANLAYICI, FİNANS TESTİ & 5 ADIMLI YORGAN GELİŞİM -->
     <section id="view-savings" class="view-section">
-      <div class="card">
-        <div class="card-title">
-          <span>Enflasyonlu Birikim Planlayıcı</span>
-          <button id="btnOpenGoalModal" class="btn btn-primary btn-sm">+ Yeni Hedef</button>
-        </div>
-        <p class="hint-text" style="margin:0;">
-          Enflasyon beklentisi ve getiri oranını hesaba katarak gerçek hedef tarihinizi hesaplayın; başlangıç tarihini geriye alarak planlarınızı geçmişten yeniden simüle edin.
-        </p>
+      <div class="seg-control" id="savingsSubTabControl">
+        <button type="button" class="seg-btn active" data-stab="planner">🎯 Birikim Planlayıcı</button>
+        <button type="button" class="seg-btn" data-stab="coach">🧭 Finans Testi &amp; Gelişim</button>
       </div>
-      <div id="savingsGoalsContainer"></div>
+
+      <!-- 4A. BİRİKİM PLANLAYICI & HESAPLAMA GEÇMİŞİ -->
+      <div id="savingsPlannerPanel">
+        <div class="card">
+          <div class="card-title">
+            <span>Enflasyonlu Birikim Planlayıcı</span>
+            <button id="btnOpenGoalModal" class="btn btn-primary btn-sm">+ Yeni Hedef</button>
+          </div>
+          <p class="hint-text" style="margin:0;">
+            Enflasyon beklentisi ve getiri oranıyla gerçek hedef tarihinizi hesaplayın; <strong>Maksimum</strong> kısayoluyla aylık kalan net gelirinizi tek tıkla planınıza aktarın.
+          </p>
+        </div>
+        <div id="savingsGoalsContainer"></div>
+
+        <div class="card">
+          <div class="card-title"><span>🕘 Geçmiş Birikim Hesaplamaları</span></div>
+          <div id="savingsHistoryContainer"></div>
+        </div>
+      </div>
+
+      <!-- 4B. KİŞİSEL FİNANS TESTİ (16 SORU) & 5 ADIMLI YORGAN PROGRAMI -->
+      <div id="savingsCoachPanel" style="display:none;">
+        <div class="card">
+          <div class="card-title">
+            <span>📊 Kişisel Finans Testi (16 Soru)</span>
+            <button id="btnStartFinanceTest" class="btn btn-primary btn-sm">Testi Başlat</button>
+          </div>
+          <div id="financeTestSummaryBox"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">
+            <span>🪜 5 Adımlı Maddi Gelişim Programı (Yorgan)</span>
+            <span id="lblYorganOverallPill" class="pill pill-primary">%0</span>
+          </div>
+          <div style="height:8px; background:var(--surface-2); border-radius:99px; overflow:hidden; margin-bottom:10px;">
+            <div id="barYorganOverall" style="height:100%; width:0%; background:var(--primary); transition:width 0.3s ease;"></div>
+          </div>
+          <p class="hint-text" style="margin:0;">Adım adım hedefleri tamamlayarak finansal özgürlüğe doğru ilerleyişinizi takip edin.</p>
+        </div>
+        <div id="yorganStepsContainer"></div>
+      </div>
     </section>
 
     <!-- 5. AYARLAR, ÇOKLU GRUP, BULUT, 20+ KUR & WEB PUSH -->
@@ -359,30 +417,18 @@
         <button id="btnSaveManualRates" class="btn btn-secondary btn-sm btn-block">Düzenlenen Kurları Kaydet</button>
       </div>
 
-      <!-- Özel Kategori Ekleme -->
+      <!-- Kategorileri Yönet -->
       <div class="card">
-        <div class="card-title"><span>🏷️ Özel Kategori / Alt Kategori</span></div>
-        <div class="form-row">
-          <div class="form-group">
-            <label>Tür</label>
-            <select id="inpNewCatType" class="form-control">
-              <option value="expense">Gider</option>
-              <option value="income">Gelir</option>
-            </select>
-          </div>
-          <div class="form-group">
-            <label>Kategori Adı</label>
-            <input id="inpNewCatName" type="text" class="form-control" placeholder="Örn: Motosiklet" />
-          </div>
+        <div class="card-title">
+          <span>🏷️ Kategorileri Yönet</span>
+          <button id="btnOpenCategoryManager" class="btn btn-primary btn-sm">Düzenle / Ekle</button>
         </div>
-        <div class="form-group">
-          <label>Alt Kategoriler (virgülle ayırın)</label>
-          <input id="inpNewCatSubs" type="text" class="form-control" placeholder="Örn: Akü, Bakım, Sigorta" />
-        </div>
-        <button id="btnAddCategory" class="btn btn-secondary btn-sm btn-block">+ Kategori Ekle</button>
+        <p class="hint-text" style="margin:0;">
+          Tüm gelir ve gider kategorilerini düzenleyin, renklerini değiştirin, alt kategori ekleyin veya kullanmadıklarınızı silin.
+        </p>
       </div>
 
-      <!-- Görünüm & Veri Yönetimi -->
+      <!-- Görünüm, Liste & Veri Yönetimi -->
       <div class="card">
         <div class="card-title"><span>⚙️ Görünüm & Veri Yönetimi</span></div>
         <div class="form-group">
@@ -395,7 +441,42 @@
         </div>
         <div class="form-group">
           <label>Vurgu Rengi</label>
-          <div id="accentColorSwatches" class="swatch-row"></div>
+          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+            <div id="accentColorSwatches" class="swatch-row"></div>
+            <label class="custom-color-label" title="Özel Renk Seç">
+              <input id="inpCustomAccent" type="color" value="#059669" />
+              <span>Özel Renk</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label>Dönem Başlangıç Günü (Maaş Günü)</label>
+          <select id="selPeriodStartDay" class="form-control"></select>
+          <div class="hint-text">Bütçe ayın 1’i yerine seçtiğiniz günden (ör. maaş gününüz olan ayın 15’inden) başlatılır.</div>
+        </div>
+
+        <div style="margin-bottom:12px;">
+          <div class="switch-row">
+            <div>
+              <div class="switch-label">Taksit İlerlemesini Göster</div>
+              <div class="switch-sub">Liste kartlarında taksit doluluk çubuğunu göster</div>
+            </div>
+            <label class="toggle-switch">
+              <input type="checkbox" id="chkShowInstallmentBar" checked />
+              <span class="toggle-slider"></span>
+            </label>
+          </div>
+          <div class="switch-row">
+            <div>
+              <div class="switch-label">Kompakt Kart Yerleşimi</div>
+              <div class="switch-sub">Ekranda aynı anda daha fazla ödeme satırı göster</div>
+            </div>
+            <label class="toggle-switch">
+              <input type="checkbox" id="chkCompactLayout" />
+              <span class="toggle-slider"></span>
+            </label>
+          </div>
         </div>
 
         <div class="form-row" style="margin-bottom:8px;">
@@ -688,7 +769,10 @@
             <input id="goalCurrent" type="number" step="100" min="0" class="form-control num" value="0" />
           </div>
           <div class="form-group">
-            <label>Aylık Birikim Katkısı</label>
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:5px;">
+              <label for="goalMonthly" style="margin:0;">Aylık Katkı</label>
+              <button type="button" id="btnGoalMaxMonthly" class="link-btn" style="font-size:11.5px;">⚡ Maksimum</button>
+            </div>
             <input id="goalMonthly" type="number" step="100" min="0" class="form-control num" required placeholder="15000" />
           </div>
         </div>
@@ -733,6 +817,71 @@
 
       <div id="freedomPeriodsPanel"></div>
       <div id="freedomDebtsPanel" style="display:none;"></div>
+    </div>
+  </div>
+
+  <!-- MODAL 6: KATEGORİ YÖNETİMİ -->
+  <div id="categoryManagerModal" class="modal-backdrop">
+    <div class="modal-sheet">
+      <div class="sheet-handle"></div>
+      <div class="modal-header">
+        <h3>🏷️ Kategorileri Yönet</h3>
+        <button class="icon-close" data-close="categoryManagerModal">×</button>
+      </div>
+
+      <div class="seg-control" id="catMgrTypeControl">
+        <button type="button" class="seg-btn active" data-cmtype="expense">Gider Kategorileri</button>
+        <button type="button" class="seg-btn" data-cmtype="income">Gelir Kategorileri</button>
+      </div>
+
+      <form id="catMgrForm" style="background:var(--surface-2); border:1px solid var(--border); border-radius:14px; padding:12px; margin-bottom:12px;">
+        <input type="hidden" id="catMgrEditId" />
+        <input type="hidden" id="catMgrEditIsCustom" />
+        <div class="form-row">
+          <div class="form-group" style="margin-bottom:8px;">
+            <label id="lblCatMgrFormTitle">Yeni Kategori Adı</label>
+            <input id="catMgrName" type="text" class="form-control" required placeholder="Örn: Motosiklet" />
+          </div>
+          <div class="form-group" style="margin-bottom:8px;">
+            <label>Renk</label>
+            <input id="catMgrColor" type="color" class="form-control" value="#10b981" style="height:42px; padding:4px;" />
+          </div>
+        </div>
+        <div class="form-group" style="margin-bottom:8px;">
+          <label>Alt Kategoriler (virgülle ayırın)</label>
+          <input id="catMgrSubs" type="text" class="form-control" placeholder="Örn: Akü, Bakım, Sigorta" />
+        </div>
+        <div style="display:flex; gap:8px;">
+          <button type="submit" id="btnCatMgrSave" class="btn btn-primary btn-sm" style="flex:1;">+ Kategori Ekle</button>
+          <button type="button" id="btnCatMgrCancelEdit" class="btn btn-secondary btn-sm" style="display:none;">İptal</button>
+        </div>
+      </form>
+
+      <div id="catMgrListContainer" style="max-height:280px; overflow-y:auto;"></div>
+
+      <button type="button" id="btnResetDefaultCats" class="btn btn-secondary btn-sm btn-block" style="margin-top:10px;">↺ Varsayılan Kategorileri Geri Yükle</button>
+    </div>
+  </div>
+
+  <!-- MODAL 7: 16 SORULUK KİŞİSEL FİNANS TESTİ -->
+  <div id="financeTestModal" class="modal-backdrop">
+    <div class="modal-sheet">
+      <div class="sheet-handle"></div>
+      <div class="modal-header">
+        <h3 id="lblQuizHeader">Kişisel Finans Testi (1/16)</h3>
+        <button class="icon-close" data-close="financeTestModal">×</button>
+      </div>
+
+      <div style="height:6px; background:var(--surface-2); border-radius:99px; overflow:hidden; margin-bottom:14px;">
+        <div id="quizProgressBar" style="height:100%; width:6%; background:var(--primary); transition:width 0.2s ease;"></div>
+      </div>
+
+      <div id="quizBody"></div>
+
+      <div style="display:flex; justify-content:space-between; gap:8px; margin-top:12px;">
+        <button type="button" id="btnQuizPrev" class="btn btn-secondary btn-sm">← Önceki</button>
+        <button type="button" id="btnQuizNext" class="btn btn-primary btn-sm" style="flex:1;">Sonraki →</button>
+      </div>
     </div>
   </div>
 

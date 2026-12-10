@@ -4,10 +4,12 @@
   const C = window.CurrencyService;
   const A = window.AnalyticsService;
   const SK = window.SankeyRenderer;
+  const TM = window.TreemapRenderer;
+  const FC = window.FinanceCoach;
   const E = window.ExportService;
 
   const now = new Date();
-  let currentYm = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  let currentYm = A.getCurrentPeriodYm();
   let selectedDay = S.todayISO();
   let activeView = 'home';
   let homeSubTab = 'tx'; // 'tx' | 'cards'
@@ -19,6 +21,11 @@
   let authMode = 'login';
   let projectionMonths = 12;
   let freedomTab = 'periods';
+  let savingsSubTab = 'planner';
+  let catMgrType = 'expense';
+  let collapsedGroups = { unpaid: false, paid: false };
+  let quizStep = 0;
+  let quizAnswers = {};
 
   let chart12Instance = null;
   let chartCatInstance = null;
@@ -128,6 +135,10 @@
     document.documentElement.style.setProperty('--primary', hex);
   }
 
+  function applyCompactLayout(enabled) {
+    document.body.classList.toggle('compact-mode', Boolean(enabled));
+  }
+
   function applyPrivacyMode(enabled) {
     document.body.classList.toggle('privacy-masked', Boolean(enabled));
     const btn = $('btnTogglePrivacy');
@@ -168,7 +179,9 @@
     if (S.isRecoveryMode() || !S.getCloudState().connected) return;
     const activeGrp = S.getActiveGroup();
     $('lblActiveGroupName').textContent = `${activeGrp.name} ▾`;
-    $('lblCurrentMonth').textContent = A.formatMonthLabel(currentYm, false);
+    const pRange = A.getPeriodRange(currentYm);
+    $('lblCurrentMonth').textContent = pRange.shortLabel;
+    $('lblCurrentMonth').title = `${pRange.fullLabel} (Güncel döneme dönmek için tıkla)`;
     $('selQuickCurrency').value = C.getBaseCurrency();
     renderSyncStatus();
 
@@ -394,8 +407,51 @@
       });
       container.innerHTML = htmlParts.join('');
     } else {
-      filtered.sort((a, b) => Number(a.is_paid) - Number(b.is_paid) || a.due_date.localeCompare(b.due_date));
-      container.innerHTML = filtered.map((tx) => renderTxRowHtml(tx, base, today, cardsMap)).join('');
+      // Gelecek / Bekleyen ve Ödenen katlanabilir gruplar + kartla ödeme alt toplamı
+      const unpaidList = filtered.filter((t) => !t.is_paid).sort((a, b) => a.due_date.localeCompare(b.due_date));
+      const paidList = filtered.filter((t) => t.is_paid).sort((a, b) => a.due_date.localeCompare(b.due_date));
+
+      const buildGroupSection = (key, title, list) => {
+        if (!list.length) return '';
+        const isCollapsed = Boolean(collapsedGroups[key]);
+        const sumTotal = list.reduce((acc, t) => acc + C.convert(t.amount, t.currency, base), 0);
+        const cardTotal = list
+          .filter((t) => t.type === 'expense' && (t.payment_method === 'card' || Boolean(t.card_id)))
+          .reduce((acc, t) => acc + C.convert(t.amount, t.currency, base), 0);
+        const cardBadge = cardTotal > 0
+          ? `<span class="tx-group-card-badge num num-mask">+ ${C.formatCompact(cardTotal, base)} kartla</span>`
+          : '';
+        return `
+          <div class="tx-group-wrap">
+            <button type="button" class="tx-group-header" data-toggle-group="${key}">
+              <span class="tx-group-header-left">
+                <span>${isCollapsed ? '▸' : '▾'}</span>
+                <span>${title}</span>
+                <span class="pill">${list.length}</span>
+              </span>
+              <span class="tx-group-header-right">
+                ${cardBadge}
+                <strong class="num num-mask">${C.format(sumTotal, base)}</strong>
+              </span>
+            </button>
+            <div class="tx-group-body ${isCollapsed ? 'collapsed' : ''}">
+              ${list.map((tx) => renderTxRowHtml(tx, base, today, cardsMap)).join('')}
+            </div>
+          </div>
+        `;
+      };
+
+      container.innerHTML =
+        buildGroupSection('unpaid', 'Gelecek / Bekleyen', unpaidList) +
+        buildGroupSection('paid', 'Ödenen / Tamamlanan', paidList);
+
+      container.querySelectorAll('[data-toggle-group]').forEach((hdr) => {
+        hdr.addEventListener('click', () => {
+          const k = hdr.dataset.toggleGroup;
+          collapsedGroups[k] = !collapsedGroups[k];
+          renderHome();
+        });
+      });
     }
 
     bindTxRowEvents(container);
@@ -415,7 +471,9 @@
     let instHtml = '';
     if (tx.installment_total > 1) {
       const pct = Math.round((tx.installment_index / tx.installment_total) * 100);
-      instHtml = `<span class="pill pill-info">${tx.installment_index}/${tx.installment_total} Taksit <span class="installment-bar"><span style="width:${pct}%"></span></span></span>`;
+      const showBar = S.getSettings().showInstallmentProgress !== false;
+      const barSpan = showBar ? ` <span class="installment-bar"><span style="width:${pct}%"></span></span>` : '';
+      instHtml = `<span class="pill pill-info">${tx.installment_index}/${tx.installment_total} Taksit${barSpan}</span>`;
     } else if (tx.recurrence && tx.recurrence !== 'none') {
       const recMap = { monthly: 'Aylık', weekly: 'Haftalık', yearly: 'Yıllık' };
       instHtml = `<span class="pill">↻ ${recMap[tx.recurrence] || ''}</span>`;
@@ -728,12 +786,14 @@
   function renderAnalytics() {
     const txs = S.getLocalTransactions();
     const base = C.getBaseCurrency();
+    const excludeCard = Boolean(S.getSettings().excludeCardInAnalytics);
+    $('chkExcludeCardAnalytics').checked = excludeCard;
     const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
     const textColor = isDark ? '#cbd5e1' : '#334155';
     const gridColor = isDark ? 'rgba(148,163,184,0.12)' : 'rgba(15,23,42,0.08)';
 
-    // 1) 12 Aylık Projeksiyon
-    const proj = A.getProjection(txs, currentYm, projectionMonths, base);
+    // 1) 5 Yıla Kadar Projeksiyon
+    const proj = A.getProjection(txs, currentYm, projectionMonths, base, excludeCard);
     if (chart12Instance) chart12Instance.destroy();
     if (window.Chart) {
       chart12Instance = new window.Chart($('chart12Months'), {
@@ -759,11 +819,12 @@
     }
 
     // 2) Gerçek SVG Sankey Akış Diyagramı
-    const sankeyData = A.buildSankeyData(txs, currentYm, base);
+    const sankeyData = A.buildSankeyData(txs, currentYm, base, excludeCard);
     SK.render($('sankeyContainer'), sankeyData, base);
 
     // 3) Kategori & Alt Kategori Dağılımı
-    const breakdown = A.getCategoryBreakdown(txs, currentYm, 'expense', base);
+    const breakdown = A.getCategoryBreakdown(txs, currentYm, 'expense', base, excludeCard);
+    TM.render($('treemapContainer'), breakdown, base);
     if (chartCatInstance) chartCatInstance.destroy();
     if (window.Chart && breakdown.list.length) {
       chartCatInstance = new window.Chart($('chartCategories'), {
@@ -800,7 +861,7 @@
 
     // 4) Bugünün Parasıyla Alım Gücü
     const inf = parseFloat($('inpAnalysisInflation').value) || 0;
-    const ppRows = A.getPurchasingPowerAnalysis(txs, inf, base);
+    const ppRows = A.getPurchasingPowerAnalysis(txs, inf, base, excludeCard);
     $('tblPurchasingPower').innerHTML = ppRows.map((r) => `
       <tr>
         <td><strong>${r.label}</strong></td>
@@ -811,8 +872,22 @@
     `).join('');
   }
 
-  // ==================== 4. ENFLASYONLU BİRİKİM ====================
+  // ==================== 4. BİRİKİM, FİNANS TESTİ & YORGAN ====================
+  function syncSavingsSubTabs() {
+    document.querySelectorAll('#savingsSubTabControl .seg-btn').forEach((b) => {
+      b.classList.toggle('active', b.dataset.stab === savingsSubTab);
+    });
+    $('savingsPlannerPanel').style.display = savingsSubTab === 'planner' ? 'block' : 'none';
+    $('savingsCoachPanel').style.display = savingsSubTab === 'coach' ? 'block' : 'none';
+  }
+
   function renderSavings() {
+    syncSavingsSubTabs();
+    if (savingsSubTab === 'coach') {
+      renderFinanceCoachPanel();
+      return;
+    }
+
     const goals = S.getLocalGoals();
     const container = $('savingsGoalsContainer');
     Object.values(goalCharts).forEach((ch) => ch && ch.destroy());
@@ -828,78 +903,234 @@
         </div>
       `;
       $('btnEmptyGoal').onclick = () => openGoalModal();
-      return;
+    } else {
+      const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+      const textColor = isDark ? '#cbd5e1' : '#334155';
+
+      container.innerHTML = goals.map((g) => {
+        const plan = A.calculateSavingsPlan(g);
+        return `
+          <div class="card goal-card">
+            <div class="card-title">
+              <span>🎯 ${escapeHtml(g.title)}</span>
+              <button class="btn btn-secondary btn-sm" data-edit-goal="${g.id}">Düzenle</button>
+            </div>
+            <div class="goal-stats">
+              <div class="goal-stat">
+                <div class="g-lbl">Tahmini Hedef Tarihi</div>
+                <div class="g-val" style="color:var(--primary);">${plan.targetDateText}</div>
+              </div>
+              <div class="goal-stat">
+                <div class="g-lbl">Bugünkü Hedef / Enflasyonlu</div>
+                <div class="g-val num num-mask">${C.formatCompact(g.target_amount, g.currency)} → ${C.formatCompact(plan.finalNominalTarget, g.currency)}</div>
+              </div>
+              <div class="goal-stat">
+                <div class="g-lbl">Mevcut / Aylık Katkı</div>
+                <div class="g-val num num-mask">${C.formatCompact(g.current_amount, g.currency)} / +${C.formatCompact(g.monthly_contribution, g.currency)}</div>
+              </div>
+              <div class="goal-stat">
+                <div class="g-lbl">Enflasyon / Reel Getiri</div>
+                <div class="g-val num">%${g.annual_inflation} / ${plan.realRateAnnual >= 0 ? '+' : ''}%${plan.realRateAnnual.toFixed(1)}</div>
+              </div>
+            </div>
+            <div style="height:7px; background:var(--surface-2); border-radius:99px; overflow:hidden; margin-bottom:10px;">
+              <div style="height:100%; width:${plan.realProgressPct}%; background:var(--primary);"></div>
+            </div>
+            <div class="chart-wrap" style="height:170px;">
+              <canvas id="goalChart_${g.id}"></canvas>
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      goals.forEach((g) => {
+        const plan = A.calculateSavingsPlan(g);
+        const canvas = $(`goalChart_${g.id}`);
+        if (window.Chart && canvas) {
+          goalCharts[g.id] = new window.Chart(canvas, {
+            type: 'line',
+            data: {
+              labels: plan.seriesLabels,
+              datasets: [
+                { label: 'Reel Alım Gücü', data: plan.seriesRealBalance, borderColor: '#10b981', backgroundColor: 'rgba(16,185,129,0.12)', fill: true, tension: 0.25, borderWidth: 2.5 },
+                { label: 'Nominal Birikim', data: plan.seriesNominalBalance, borderColor: '#3b82f6', borderDash: [5, 4], tension: 0.25, borderWidth: 2 },
+                { label: 'Enflasyonlu Hedef', data: plan.seriesNominalTarget, borderColor: '#f59e0b', tension: 0.25, borderWidth: 1.8 }
+              ]
+            },
+            options: {
+              responsive: true,
+              maintainAspectRatio: false,
+              plugins: { legend: { labels: { color: textColor, boxWidth: 10, font: { size: 10 } } } },
+              scales: {
+                x: { ticks: { color: textColor, font: { size: 9 } }, grid: { display: false } },
+                y: { ticks: { color: textColor, font: { size: 9 } } }
+              }
+            }
+          });
+        }
+      });
+
+      container.querySelectorAll('[data-edit-goal]').forEach((btn) => {
+        btn.addEventListener('click', () => openGoalModal(btn.dataset.editGoal));
+      });
     }
 
-    const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
-    const textColor = isDark ? '#cbd5e1' : '#334155';
+    // Geçmiş Birikim Hesaplamaları
+    const hist = S.getSavingsHistory();
+    const histEl = $('savingsHistoryContainer');
+    if (!hist.length) {
+      histEl.innerHTML = `<div class="hint-text">Bir hedef kaydedip hesapladığınızda senaryo geçmişiniz burada saklanır.</div>`;
+    } else {
+      histEl.innerHTML = hist.map((h) => `
+        <div class="hist-row">
+          <div>
+            <strong>${escapeHtml(h.title)}</strong> → <span style="color:var(--primary); font-weight:700;">${escapeHtml(h.targetDateText)}</span>
+            <div class="hint-text" style="margin-top:2px;">
+              Hedef: <span class="num num-mask">${C.formatCompact(h.target_amount, h.currency)}</span> · Aylık: <span class="num num-mask">${C.formatCompact(h.monthly_contribution, h.currency)}</span> · Enf %${h.annual_inflation} / Getiri %${h.annual_return}
+            </div>
+          </div>
+          <div style="display:flex; gap:5px;">
+            <button type="button" class="btn btn-secondary btn-sm" data-reload-hist="${h.id}" title="Formda Aç">↺</button>
+            <button type="button" class="btn btn-danger btn-sm" data-del-hist="${h.id}" title="Sil">×</button>
+          </div>
+        </div>
+      `).join('');
 
-    container.innerHTML = goals.map((g) => {
-      const plan = A.calculateSavingsPlan(g);
+      histEl.querySelectorAll('[data-reload-hist]').forEach((b) => {
+        b.addEventListener('click', () => {
+          const item = hist.find((x) => x.id === b.dataset.reloadHist);
+          if (!item) return;
+          openGoalModal(null, item);
+        });
+      });
+      histEl.querySelectorAll('[data-del-hist]').forEach((b) => {
+        b.addEventListener('click', () => S.deleteSavingsHistory(b.dataset.delHist));
+      });
+    }
+  }
+
+  function renderFinanceCoachPanel() {
+    // 1) Kişisel Finans Testi Özeti
+    const latest = FC.getLatestTest();
+    const hist = FC.getTestHistory();
+    const box = $('financeTestSummaryBox');
+
+    if (!latest) {
+      $('btnStartFinanceTest').textContent = 'Testi Başlat';
+      box.innerHTML = `
+        <p class="hint-text" style="margin:0;">
+          16 soruluk değerlendirmeyle Bütçe, Borç, Acil Durum, Yatırım ve Emeklilik alanlarındaki mevcut finansal sağlık skorunuzu (1600 üzerinden) ve güçlü/geliştirilebilir yönlerinizi ölçün.
+        </p>
+      `;
+    } else {
+      $('btnStartFinanceTest').textContent = 'Testi Yenile';
+      const dtStr = new Date(latest.date).toLocaleDateString('tr-TR');
+      const barsHtml = latest.breakdown.map((b) => `
+        <div class="cat-row" style="padding:7px 0;">
+          <div class="cat-row-top" style="font-size:12.5px;">
+            <span><span style="color:${b.color}">●</span> ${escapeHtml(b.name)}</span>
+            <span><span class="pill ${b.pct >= 75 ? 'pill-primary' : b.pct >= 50 ? 'pill-warning' : 'pill-danger'}">${b.status} · %${b.pct}</span></span>
+          </div>
+          <div class="cat-bar-bg"><div class="cat-bar-fg" style="width:${b.pct}%; background:${b.color};"></div></div>
+        </div>
+      `).join('');
+
+      const prevNote = hist.length > 1
+        ? `<div class="hint-text" style="margin-top:6px;">Önceki skorunuz: <strong>${hist[1].totalScore}</strong> (${latest.totalScore - hist[1].totalScore >= 0 ? '+' : ''}${latest.totalScore - hist[1].totalScore} puan değişim)</div>`
+        : '';
+
+      box.innerHTML = `
+        <div class="score-hero">
+          <div class="score-circle" style="background:${latest.level.color};">
+            <span class="sc-num num">${latest.totalScore}</span>
+            <span class="sc-max">/ ${latest.maxScore}</span>
+          </div>
+          <div>
+            <div style="font-size:17px; font-weight:900; color:${latest.level.color};">${escapeHtml(latest.level.label)}</div>
+            <div style="font-size:12.5px; color:var(--text-muted); margin-top:2px;">${escapeHtml(latest.level.desc)}</div>
+            <div class="hint-text">Son test: ${dtStr}</div>
+          </div>
+        </div>
+        ${barsHtml}
+        ${prevNote}
+      `;
+    }
+
+    // 2) 5 Adımlı Yorgan Maddi Gelişim Programı
+    const yp = FC.getYorganProgress();
+    $('lblYorganOverallPill').textContent = `%${yp.overallPct} (${yp.doneTasks}/${yp.totalTasks})`;
+    $('barYorganOverall').style.width = `${yp.overallPct}%`;
+
+    const yEl = $('yorganStepsContainer');
+    yEl.innerHTML = yp.steps.map((s) => {
+      const badge = s.completed
+        ? `<span class="pill pill-primary">Tamamlandı ✓</span>`
+        : s.step === yp.activeStepNum
+          ? `<span class="pill pill-warning">Aktif Adım (${s.done}/${s.total})</span>`
+          : `<span class="pill">${s.done}/${s.total}</span>`;
       return `
-        <div class="card goal-card">
-          <div class="card-title">
-            <span>🎯 ${escapeHtml(g.title)}</span>
-            <button class="btn btn-secondary btn-sm" data-edit-goal="${g.id}">Düzenle</button>
+        <div class="yorgan-step-card" style="border-left-color:${s.color};">
+          <div class="card-title" style="margin-bottom:4px;">
+            <span>${s.icon} Adım ${s.step}: ${escapeHtml(s.title)}</span>
+            ${badge}
           </div>
-          <div class="goal-stats">
-            <div class="goal-stat">
-              <div class="g-lbl">Tahmini Hedef Tarihi</div>
-              <div class="g-val" style="color:var(--primary);">${plan.targetDateText}</div>
-            </div>
-            <div class="goal-stat">
-              <div class="g-lbl">Bugünkü Hedef / Enflasyonlu</div>
-              <div class="g-val num">${C.formatCompact(g.target_amount, g.currency)} → ${C.formatCompact(plan.finalNominalTarget, g.currency)}</div>
-            </div>
-            <div class="goal-stat">
-              <div class="g-lbl">Mevcut / Aylık Katkı</div>
-              <div class="g-val num">${C.formatCompact(g.current_amount, g.currency)} / +${C.formatCompact(g.monthly_contribution, g.currency)}</div>
-            </div>
-            <div class="goal-stat">
-              <div class="g-lbl">Enflasyon / Reel Getiri</div>
-              <div class="g-val num">%${g.annual_inflation} / ${plan.realRateAnnual >= 0 ? '+' : ''}%${plan.realRateAnnual.toFixed(1)}</div>
-            </div>
-          </div>
-          <div style="height:7px; background:var(--surface-2); border-radius:99px; overflow:hidden; margin-bottom:10px;">
-            <div style="height:100%; width:${plan.realProgressPct}%; background:var(--primary);"></div>
-          </div>
-          <div class="chart-wrap" style="height:170px;">
-            <canvas id="goalChart_${g.id}"></canvas>
+          <p class="hint-text" style="margin:0 0 8px;">${escapeHtml(s.summary)}</p>
+          <div>
+            ${s.tasks.map((t) => `
+              <label class="yorgan-task-row ${t.checked ? 'done' : ''}">
+                <input type="checkbox" data-yorgan-task="${t.id}" ${t.checked ? 'checked' : ''} />
+                <span>${escapeHtml(t.label)}</span>
+              </label>
+            `).join('')}
           </div>
         </div>
       `;
     }).join('');
 
-    goals.forEach((g) => {
-      const plan = A.calculateSavingsPlan(g);
-      const canvas = $(`goalChart_${g.id}`);
-      if (window.Chart && canvas) {
-        goalCharts[g.id] = new window.Chart(canvas, {
-          type: 'line',
-          data: {
-            labels: plan.seriesLabels,
-            datasets: [
-              { label: 'Reel Alım Gücü', data: plan.seriesRealBalance, borderColor: '#10b981', backgroundColor: 'rgba(16,185,129,0.12)', fill: true, tension: 0.25, borderWidth: 2.5 },
-              { label: 'Nominal Birikim', data: plan.seriesNominalBalance, borderColor: '#3b82f6', borderDash: [5, 4], tension: 0.25, borderWidth: 2 },
-              { label: 'Enflasyonlu Hedef', data: plan.seriesNominalTarget, borderColor: '#f59e0b', tension: 0.25, borderWidth: 1.8 }
-            ]
-          },
-          options: {
-            responsive: true,
-            maintainAspectRatio: false,
-            plugins: { legend: { labels: { color: textColor, boxWidth: 10, font: { size: 10 } } } },
-            scales: {
-              x: { ticks: { color: textColor, font: { size: 9 } }, grid: { display: false } },
-              y: { ticks: { color: textColor, font: { size: 9 } } }
-            }
-          }
-        });
-      }
+    yEl.querySelectorAll('[data-yorgan-task]').forEach((chk) => {
+      chk.addEventListener('change', () => {
+        FC.toggleYorganTask(chk.dataset.yorganTask);
+        renderFinanceCoachPanel();
+      });
+    });
+  }
+
+  function openFinanceTestModal() {
+    quizStep = 0;
+    quizAnswers = {};
+    renderQuizStep();
+    $('financeTestModal').classList.add('open');
+  }
+
+  function renderQuizStep() {
+    const total = FC.QUESTIONS.length;
+    const q = FC.QUESTIONS[quizStep];
+    const catMeta = FC.CATEGORIES.find((c) => c.id === q.cat) || { name: '', color: 'var(--primary)' };
+    $('lblQuizHeader').textContent = `Kişisel Finans Testi (${quizStep + 1}/${total})`;
+    $('quizProgressBar').style.width = `${Math.round(((quizStep + 1) / total) * 100)}%`;
+
+    const selectedPts = quizAnswers[q.id];
+    $('quizBody').innerHTML = `
+      <div style="margin-bottom:8px;"><span class="pill" style="border-color:${catMeta.color}; color:${catMeta.color};">${escapeHtml(catMeta.name)}</span></div>
+      <div style="font-size:15.5px; font-weight:800; margin-bottom:14px; line-height:1.4;">${escapeHtml(q.text)}</div>
+      <div>
+        ${q.options.map((opt) => `
+          <button type="button" class="quiz-option ${selectedPts === opt.pts ? 'selected' : ''}" data-qpts="${opt.pts}">
+            ${escapeHtml(opt.label)}
+          </button>
+        `).join('')}
+      </div>
+    `;
+
+    $('quizBody').querySelectorAll('[data-qpts]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        quizAnswers[q.id] = Number(btn.dataset.qpts);
+        renderQuizStep();
+      });
     });
 
-    container.querySelectorAll('[data-edit-goal]').forEach((btn) => {
-      btn.addEventListener('click', () => openGoalModal(btn.dataset.editGoal));
-    });
+    $('btnQuizPrev').style.visibility = quizStep === 0 ? 'hidden' : 'visible';
+    $('btnQuizNext').textContent = quizStep === total - 1 ? 'Sonucu Hesapla ✓' : 'Sonraki →';
   }
 
   // ==================== 5. AYARLAR ====================
@@ -932,9 +1163,10 @@
     const settings = S.getSettings();
     $('selTheme').value = settings.theme || 'system';
     const curAccent = settings.accentColor || '#059669';
+    $('inpCustomAccent').value = curAccent;
     const swEl = $('accentColorSwatches');
     swEl.innerHTML = window.ACCENT_THEMES.map((t) =>
-      `<button type="button" class="swatch ${t.color === curAccent ? 'active' : ''}" style="background:${t.color}" title="${t.name}" data-accent="${t.color}"></button>`
+      `<button type="button" class="swatch ${t.color.toLowerCase() === curAccent.toLowerCase() ? 'active' : ''}" style="background:${t.color}" title="${t.name}" data-accent="${t.color}"></button>`
     ).join('');
     swEl.querySelectorAll('[data-accent]').forEach((b) => {
       b.addEventListener('click', () => {
@@ -944,6 +1176,18 @@
         showToast('Vurgu rengi güncellendi');
       });
     });
+
+    const pSel = $('selPeriodStartDay');
+    if (!pSel.options.length) {
+      let opts = '';
+      for (let d = 1; d <= 28; d++) {
+        opts += `<option value="${d}">Ayın ${d}. günü${d === 1 ? ' (Takvim Ayı)' : ''}</option>`;
+      }
+      pSel.innerHTML = opts;
+    }
+    pSel.value = String(settings.periodStartDay || 1);
+    $('chkShowInstallmentBar').checked = settings.showInstallmentProgress !== false;
+    $('chkCompactLayout').checked = Boolean(settings.compactLayout);
   }
 
   function renderCurrencyRatesList() {
@@ -1228,7 +1472,7 @@
     $('groupModal').classList.add('open');
   }
 
-  function openGoalModal(id = null) {
+  function openGoalModal(id = null, preset = null) {
     $('goalForm').reset();
     if (id) {
       const g = S.getLocalGoals().find((x) => x.id === id);
@@ -1244,6 +1488,18 @@
       $('goalReturn').value = g.annual_return;
       $('goalStartDate').value = g.start_date || S.todayISO();
       $('btnDeleteGoal').style.display = 'inline-flex';
+    } else if (preset) {
+      $('goalModalTitle').textContent = 'Geçmiş Senaryoyu Yeniden Hesapla';
+      $('goalId').value = '';
+      $('goalTitle').value = preset.title || '';
+      $('goalTarget').value = preset.target_amount || '';
+      $('goalCurrency').value = preset.currency || C.getBaseCurrency();
+      $('goalCurrent').value = preset.current_amount || 0;
+      $('goalMonthly').value = preset.monthly_contribution || '';
+      $('goalInflation').value = preset.annual_inflation ?? 32;
+      $('goalReturn').value = preset.annual_return ?? 40;
+      $('goalStartDate').value = preset.start_date || S.todayISO();
+      $('btnDeleteGoal').style.display = 'none';
     } else {
       $('goalModalTitle').textContent = 'Yeni Birikim Hedefi';
       $('goalId').value = '';
@@ -1254,6 +1510,72 @@
       $('btnDeleteGoal').style.display = 'none';
     }
     $('goalModal').classList.add('open');
+  }
+
+  function resetCatMgrForm() {
+    $('catMgrEditId').value = '';
+    $('catMgrEditIsCustom').value = '';
+    $('catMgrName').value = '';
+    $('catMgrSubs').value = '';
+    $('catMgrColor').value = '#10b981';
+    $('lblCatMgrFormTitle').textContent = 'Yeni Kategori Adı';
+    $('btnCatMgrSave').textContent = '+ Kategori Ekle';
+    $('btnCatMgrCancelEdit').style.display = 'none';
+  }
+
+  function openCategoryManagerModal() {
+    resetCatMgrForm();
+    renderCategoryManagerList();
+    $('categoryManagerModal').classList.add('open');
+  }
+
+  function renderCategoryManagerList() {
+    document.querySelectorAll('#catMgrTypeControl .seg-btn').forEach((b) => {
+      b.classList.toggle('active', b.dataset.cmtype === catMgrType);
+    });
+    const list = S.getAllCategories(catMgrType);
+    const el = $('catMgrListContainer');
+    el.innerHTML = list.map((c) => `
+      <div class="cat-mgr-row">
+        <div style="display:flex; align-items:center; gap:9px; min-width:0; flex:1;">
+          <span class="cat-mgr-dot" style="background:${c.color};"></span>
+          <div style="min-width:0;">
+            <div style="font-weight:700; font-size:13.5px;">${escapeHtml(c.name)}</div>
+            <div class="hint-text" style="margin:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${(c.subs && c.subs.length) ? escapeHtml(c.subs.join(', ')) : 'Alt kategori yok'}</div>
+          </div>
+        </div>
+        <div style="display:flex; gap:5px;">
+          <button type="button" class="btn btn-secondary btn-sm" data-cm-edit="${escapeHtml(c.id)}" data-cm-custom="${c.isCustom ? '1' : '0'}">Düzenle</button>
+          <button type="button" class="btn btn-danger btn-sm" data-cm-del="${escapeHtml(c.id)}" data-cm-custom="${c.isCustom ? '1' : '0'}">Sil</button>
+        </div>
+      </div>
+    `).join('');
+
+    el.querySelectorAll('[data-cm-edit]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const item = list.find((x) => x.id === b.dataset.cmEdit);
+        if (!item) return;
+        $('catMgrEditId').value = item.id;
+        $('catMgrEditIsCustom').value = item.isCustom ? '1' : '0';
+        $('catMgrName').value = item.name;
+        $('catMgrColor').value = item.color || '#10b981';
+        $('catMgrSubs').value = (item.subs || []).join(', ');
+        $('lblCatMgrFormTitle').textContent = 'Kategoriyi Düzenle';
+        $('btnCatMgrSave').textContent = 'Değişiklikleri Kaydet';
+        $('btnCatMgrCancelEdit').style.display = 'inline-flex';
+        $('catMgrName').focus();
+      });
+    });
+
+    el.querySelectorAll('[data-cm-del]').forEach((b) => {
+      b.addEventListener('click', async () => {
+        const item = list.find((x) => x.id === b.dataset.cmDel);
+        if (!confirm(`"${item ? item.name : 'Bu'}" kategorisi listeden silinsin mi?`)) return;
+        await S.deleteCategory(catMgrType, b.dataset.cmDel, b.dataset.cmCustom === '1');
+        renderCategoryManagerList();
+        showToast('Kategori silindi');
+      });
+    });
   }
 
   function syncHomeSubTabs() {
@@ -1307,10 +1629,9 @@
     $('btnPrevMonth').addEventListener('click', () => { currentYm = A.shiftMonthKey(currentYm, -1); renderAll(); });
     $('btnNextMonth').addEventListener('click', () => { currentYm = A.shiftMonthKey(currentYm, 1); renderAll(); });
     $('lblCurrentMonth').addEventListener('click', () => {
-      const n = new Date();
-      currentYm = `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}`;
+      currentYm = A.getCurrentPeriodYm();
       renderAll();
-      showToast('Güncel aya dönüldü');
+      showToast('Güncel döneme dönüldü');
     });
 
     $('btnSyncBadge').addEventListener('click', () => {
@@ -1449,9 +1770,22 @@
 
     // Birikim hedefi formu
     $('btnOpenGoalModal').addEventListener('click', () => openGoalModal());
+    $('btnGoalMaxMonthly').addEventListener('click', () => {
+      const base = C.getBaseCurrency();
+      const targetCur = $('goalCurrency').value || base;
+      const sum = A.summarizeMonth(S.getLocalTransactions(), currentYm, base);
+      if (sum.remainingIncome <= 0) {
+        showToast('Bu dönem için artı kalan gelir bulunmuyor.');
+        return;
+      }
+      const converted = C.convert(sum.remainingIncome, base, targetCur);
+      $('goalMonthly').value = Math.floor(converted);
+      showToast(`Dönem kalan geliri (${C.format(converted, targetCur)}) aktarıldı`);
+    });
+
     $('goalForm').addEventListener('submit', async (e) => {
       e.preventDefault();
-      await S.saveGoal({
+      const saved = await S.saveGoal({
         id: $('goalId').value || null,
         title: $('goalTitle').value,
         target_amount: $('goalTarget').value,
@@ -1462,8 +1796,20 @@
         annual_return: $('goalReturn').value,
         start_date: $('goalStartDate').value
       });
+      const plan = A.calculateSavingsPlan(saved);
+      S.addSavingsHistory({
+        title: saved.title,
+        target_amount: saved.target_amount,
+        current_amount: saved.current_amount,
+        monthly_contribution: saved.monthly_contribution,
+        currency: saved.currency,
+        annual_inflation: saved.annual_inflation,
+        annual_return: saved.annual_return,
+        start_date: saved.start_date,
+        targetDateText: plan.targetDateText
+      });
       $('goalModal').classList.remove('open');
-      showToast('Birikim planı kaydedildi');
+      showToast(`Birikim planı kaydedildi (${plan.targetDateText})`);
     });
     $('btnDeleteGoal').addEventListener('click', async () => {
       const id = $('goalId').value;
@@ -1628,16 +1974,126 @@
     $('txEndDate').addEventListener('change', recalcInstallmentsFromDates);
     $('txRecurrence').addEventListener('change', recalcInstallmentsFromDates);
 
-    // Özel kategori
-    $('btnAddCategory').addEventListener('click', async () => {
-      const name = $('inpNewCatName').value.trim();
-      if (!name) return showToast('Kategori adı girin');
-      const subs = $('inpNewCatSubs').value.split(',').map((s) => s.trim()).filter(Boolean);
-      await S.addCustomCategory($('inpNewCatType').value, name, subs);
-      $('inpNewCatName').value = '';
-      $('inpNewCatSubs').value = '';
-      showToast(`"${name}" kategorisi eklendi`);
+    // Analizde Kart Hariç Filtresi
+    $('chkExcludeCardAnalytics').addEventListener('change', (e) => {
+      S.saveSettings({ excludeCardInAnalytics: e.target.checked });
+      renderAnalytics();
+      showToast(e.target.checked ? 'Kredi kartı harcamaları analizden hariç tutuldu' : 'Tüm harcamalar analize dahil edildi');
     });
+
+    // Birikim / Finansal Gelişim Alt Sekmeleri & 16 Soruluk Test
+    document.querySelectorAll('#savingsSubTabControl .seg-btn').forEach((b) => {
+      b.addEventListener('click', () => {
+        savingsSubTab = b.dataset.stab;
+        renderSavings();
+      });
+    });
+
+    $('btnStartFinanceTest').addEventListener('click', openFinanceTestModal);
+    $('btnQuizPrev').addEventListener('click', () => {
+      if (quizStep > 0) { quizStep--; renderQuizStep(); }
+    });
+    $('btnQuizNext').addEventListener('click', () => {
+      const q = FC.QUESTIONS[quizStep];
+      if (quizAnswers[q.id] === undefined) {
+        showToast('Lütfen bir seçenek işaretleyin');
+        return;
+      }
+      if (quizStep < FC.QUESTIONS.length - 1) {
+        quizStep++;
+        renderQuizStep();
+      } else {
+        const res = FC.evaluateAnswers(quizAnswers);
+        $('financeTestModal').classList.remove('open');
+        renderFinanceCoachPanel();
+        showToast(`Finans Skorunuz: ${res.totalScore} (${res.level.label})`);
+      }
+    });
+
+    // Kategori Yönetimi Modalı
+    $('btnOpenCategoryManager').addEventListener('click', openCategoryManagerModal);
+    document.querySelectorAll('#catMgrTypeControl .seg-btn').forEach((b) => {
+      b.addEventListener('click', () => {
+        catMgrType = b.dataset.cmtype;
+        resetCatMgrForm();
+        renderCategoryManagerList();
+      });
+    });
+    $('btnCatMgrCancelEdit').addEventListener('click', resetCatMgrForm);
+    $('catMgrForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const editId = $('catMgrEditId').value;
+      const isCustom = $('catMgrEditIsCustom').value === '1';
+      const name = $('catMgrName').value.trim();
+      if (!name) return;
+      const subs = $('catMgrSubs').value.split(',').map((s) => s.trim()).filter(Boolean);
+      const color = $('catMgrColor').value || '#10b981';
+
+      if (editId) {
+        await S.updateCategory(catMgrType, editId, isCustom, { name, subs, color });
+        showToast(`"${name}" kategorisi güncellendi`);
+      } else {
+        await S.addCustomCategory(catMgrType, name, subs, color);
+        showToast(`"${name}" kategorisi eklendi`);
+      }
+      resetCatMgrForm();
+      renderCategoryManagerList();
+    });
+    $('btnResetDefaultCats').addEventListener('click', () => {
+      if (!confirm('Varsayılan gelir/gider kategorileri ilk haline sıfırlansın mı?')) return;
+      S.resetDefaultCategories();
+      renderCategoryManagerList();
+      showToast('Varsayılan kategoriler geri yüklendi');
+    });
+
+    // Özel Renk Seçici, Maaş Günü (Dönem Başlangıcı) & Liste Görünüm Anahtarları
+    $('inpCustomAccent').addEventListener('input', (e) => {
+      S.saveSettings({ accentColor: e.target.value });
+      applyAccentColor(e.target.value);
+    });
+    $('inpCustomAccent').addEventListener('change', () => {
+      renderSettings();
+      showToast('Özel vurgu rengi kaydedildi');
+    });
+
+    $('selPeriodStartDay').addEventListener('change', (e) => {
+      const day = parseInt(e.target.value, 10) || 1;
+      S.saveSettings({ periodStartDay: day });
+      currentYm = A.getCurrentPeriodYm();
+      renderAll();
+      showToast(day === 1 ? 'Takvim ayı görünümüne geçildi' : `Bütçe dönemi ayın ${day}. gününe ayarlandı`);
+    });
+
+    $('chkShowInstallmentBar').addEventListener('change', (e) => {
+      S.saveSettings({ showInstallmentProgress: e.target.checked });
+      renderAll();
+    });
+
+    $('chkCompactLayout').addEventListener('change', (e) => {
+      S.saveSettings({ compactLayout: e.target.checked });
+      applyCompactLayout(e.target.checked);
+    });
+
+    // Dönemler Arası Yatay Kaydırma (Swipe)
+    let touchStartX = 0, touchStartY = 0, touchIgnore = false;
+    const shellEl = $('appMainShell');
+    shellEl.addEventListener('touchstart', (e) => {
+      if (!e.touches || e.touches.length !== 1) return;
+      touchIgnore = Boolean(e.target.closest('.filter-bar, input, select, textarea, canvas, svg'));
+      touchStartX = e.touches[0].clientX;
+      touchStartY = e.touches[0].clientY;
+    }, { passive: true });
+    shellEl.addEventListener('touchend', (e) => {
+      if (touchIgnore || !e.changedTouches || !e.changedTouches.length) return;
+      if (activeView !== 'home' && activeView !== 'calendar') return;
+      const dx = e.changedTouches[0].clientX - touchStartX;
+      const dy = e.changedTouches[0].clientY - touchStartY;
+      if (Math.abs(dx) > 68 && Math.abs(dx) > Math.abs(dy) * 1.45) {
+        currentYm = A.shiftMonthKey(currentYm, dx < 0 ? 1 : -1);
+        renderAll();
+        showToast(A.getPeriodRange(currentYm).shortLabel);
+      }
+    }, { passive: true });
 
     // Tema & Export / Import
     $('selTheme').addEventListener('change', (e) => {
@@ -1690,6 +2146,7 @@
     applyTheme(initSettings.theme || 'system');
     applyAccentColor(initSettings.accentColor || '#059669');
     applyPrivacyMode(Boolean(initSettings.privacyMode));
+    applyCompactLayout(Boolean(initSettings.compactLayout));
     populateAllCurrencySelects();
     registerSW();
     bindEvents();

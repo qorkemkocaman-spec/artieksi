@@ -1,4 +1,4 @@
-const CACHE_NAME = 'artieksi-pwa-v3.0.0';
+const CACHE_NAME = 'artieksi-pwa-v3.1.0';
 const APP_SHELL = [
   './',
   './index.html',
@@ -9,6 +9,8 @@ const APP_SHELL = [
   './js/storage.js',
   './js/analytics.js',
   './js/sankey.js',
+  './js/treemap.js',
+  './js/finance_coach.js',
   './js/exports.js',
   './js/app.js',
   './icons/icon-180.png',

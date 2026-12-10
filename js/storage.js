@@ -7,6 +7,8 @@ window.StorageService = (() => {
     CARDS: 'artieksi_cards_v2',
     GOALS: 'artieksi_goals_v1',
     CATS: 'artieksi_custom_cats_v1',
+    CAT_OVERRIDES: 'artieksi_cat_overrides_v3',
+    SAVINGS_HIST: 'artieksi_savings_history_v3',
     SUPA: 'artieksi_supabase_cfg_v1',
     SETTINGS: 'artieksi_settings_v1'
   };
@@ -62,16 +64,20 @@ window.StorageService = (() => {
   }
 
   function getSettings() {
+    const defaults = {
+      theme: 'system',
+      accentColor: '#059669',
+      privacyMode: false,
+      periodStartDay: 1,
+      showInstallmentProgress: true,
+      compactLayout: false,
+      excludeCardInAnalytics: false,
+      defaultInflation: window.ARTIEKSI_CONFIG.DEFAULT_ANNUAL_INFLATION || 32
+    };
     try {
-      return {
-        theme: 'system',
-        accentColor: '#059669',
-        privacyMode: false,
-        defaultInflation: window.ARTIEKSI_CONFIG.DEFAULT_ANNUAL_INFLATION || 32,
-        ...JSON.parse(localStorage.getItem(KEYS.SETTINGS) || '{}')
-      };
+      return { ...defaults, ...JSON.parse(localStorage.getItem(KEYS.SETTINGS) || '{}') };
     } catch (e) {
-      return { theme: 'system', accentColor: '#059669', privacyMode: false, defaultInflation: 32 };
+      return defaults;
     }
   }
 
@@ -267,9 +273,35 @@ window.StorageService = (() => {
     saveAllRaw(KEYS.CATS, [...others, ...groupRows.map((r) => ({ ...r, group_id: gid }))]);
   }
 
+  function getCategoryOverrides() {
+    try { return JSON.parse(localStorage.getItem(KEYS.CAT_OVERRIDES) || '{}'); } catch (e) { return {}; }
+  }
+  function saveCategoryOverrides(obj) {
+    localStorage.setItem(KEYS.CAT_OVERRIDES, JSON.stringify(obj));
+  }
+
   function getAllCategories(type) {
-    const defaults = (window.DEFAULT_CATEGORIES[type] || []).map((c) => ({ ...c, isCustom: false }));
-    const customs = getCustomCategories().filter((c) => c.type === type).map((c) => ({ ...c, isCustom: true }));
+    const ov = getCategoryOverrides();
+    const defaults = (window.DEFAULT_CATEGORIES[type] || [])
+      .map((c) => {
+        const key = `${type}::${c.name}`;
+        const mod = ov[key];
+        if (mod && mod.hidden) return null;
+        return {
+          id: key,
+          originalName: c.name,
+          name: (mod && mod.name) || c.name,
+          color: (mod && mod.color) || c.color,
+          subs: (mod && Array.isArray(mod.subs)) ? mod.subs : (c.subs || []),
+          isCustom: false
+        };
+      })
+      .filter(Boolean);
+
+    const customs = getCustomCategories()
+      .filter((c) => c.type === type)
+      .map((c) => ({ ...c, originalName: c.name, isCustom: true }));
+
     return [...defaults, ...customs];
   }
 
@@ -291,6 +323,102 @@ window.StorageService = (() => {
         color: item.color
       });
     }
+    notifyChange();
+  }
+
+  async function updateCategory(type, catId, isCustom, updates) {
+    const cleanName = (updates.name || '').trim();
+    if (!cleanName) return;
+    const subs = Array.isArray(updates.subs) ? updates.subs : [];
+    const color = updates.color || '#10b981';
+    let oldName = '';
+
+    if (isCustom) {
+      const all = migrateMissingGroupIds(KEYS.CATS);
+      const idx = all.findIndex((c) => c.id === catId);
+      if (idx >= 0) {
+        oldName = all[idx].name;
+        all[idx] = { ...all[idx], name: cleanName, subs, color };
+        saveAllRaw(KEYS.CATS, all);
+        if (cloudState.connected && cloudState.group && supabaseClient) {
+          await supabaseClient.from('custom_categories').upsert({
+            id: all[idx].id,
+            group_id: all[idx].group_id,
+            type: all[idx].type,
+            name: cleanName,
+            subcategories: subs,
+            color
+          });
+        }
+      }
+    } else {
+      const ov = getCategoryOverrides();
+      const existing = getAllCategories(type).find((c) => c.id === catId);
+      oldName = existing ? existing.name : '';
+      ov[catId] = { name: cleanName, subs, color, hidden: false };
+      saveCategoryOverrides(ov);
+    }
+
+    // Kategori adı değiştiyse mevcut işlemlerdeki kategori adını da güncelle
+    if (oldName && oldName !== cleanName) {
+      const gid = getActiveGroupId();
+      const allTx = migrateMissingGroupIds(KEYS.TX);
+      const changedRows = [];
+      for (let i = 0; i < allTx.length; i++) {
+        if (allTx[i].group_id === gid && allTx[i].type === type && allTx[i].category === oldName) {
+          allTx[i] = { ...allTx[i], category: cleanName, updated_at: new Date().toISOString() };
+          changedRows.push(allTx[i]);
+        }
+      }
+      if (changedRows.length) {
+        saveAllRaw(KEYS.TX, allTx);
+        if (cloudState.connected && cloudState.group && supabaseClient) {
+          await supabaseClient.from('transactions').upsert(changedRows);
+        }
+      }
+    }
+    notifyChange();
+  }
+
+  async function deleteCategory(type, catId, isCustom) {
+    if (isCustom) {
+      const remaining = migrateMissingGroupIds(KEYS.CATS).filter((c) => c.id !== catId);
+      saveAllRaw(KEYS.CATS, remaining);
+      if (cloudState.connected && cloudState.group && supabaseClient) {
+        await supabaseClient.from('custom_categories').delete().eq('id', catId);
+      }
+    } else {
+      const ov = getCategoryOverrides();
+      ov[catId] = { ...(ov[catId] || {}), hidden: true };
+      saveCategoryOverrides(ov);
+    }
+    notifyChange();
+  }
+
+  function resetDefaultCategories() {
+    localStorage.removeItem(KEYS.CAT_OVERRIDES);
+    notifyChange();
+  }
+
+  // ==================== BİRİKİM HESAPLAMA GEÇMİŞİ ====================
+  function getSavingsHistory() {
+    try { return JSON.parse(localStorage.getItem(KEYS.SAVINGS_HIST) || '[]'); } catch (e) { return []; }
+  }
+
+  function addSavingsHistory(entry) {
+    const list = getSavingsHistory();
+    list.unshift({
+      id: uuid(),
+      savedAt: new Date().toISOString(),
+      ...entry
+    });
+    localStorage.setItem(KEYS.SAVINGS_HIST, JSON.stringify(list.slice(0, 15)));
+    notifyChange();
+  }
+
+  function deleteSavingsHistory(id) {
+    const list = getSavingsHistory().filter((x) => x.id !== id);
+    localStorage.setItem(KEYS.SAVINGS_HIST, JSON.stringify(list));
     notifyChange();
   }
 
@@ -1149,6 +1277,12 @@ window.StorageService = (() => {
     replaceGroupGoals,
     getAllCategories,
     addCustomCategory,
+    updateCategory,
+    deleteCategory,
+    resetDefaultCategories,
+    getSavingsHistory,
+    addSavingsHistory,
+    deleteSavingsHistory,
     saveCard,
     deleteCard,
     markCardCyclePaid,

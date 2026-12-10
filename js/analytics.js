@@ -24,6 +24,66 @@ window.AnalyticsService = (() => {
     return `${year}-${String(monthIndex + 1).padStart(2, '0')}-${String(safeD).padStart(2, '0')}`;
   }
 
+
+  function getPeriodStartDay() {
+    try {
+      const d = Number(window.StorageService.getSettings().periodStartDay || 1);
+      return Math.min(28, Math.max(1, isNaN(d) ? 1 : d));
+    } catch (e) {
+      return 1;
+    }
+  }
+
+  // Bugünkü tarih hangi bütçe dönemine (YYYY-MM) düşüyor?
+  function getCurrentPeriodYm(refIso = null, startDay = null) {
+    const sDay = startDay || getPeriodStartDay();
+    const iso = refIso || window.StorageService.todayISO();
+    const [y, m, d] = iso.split('-').map(Number);
+    const baseYm = `${y}-${String(m).padStart(2, '0')}`;
+    if (sDay <= 1) return baseYm;
+    return d < sDay ? shiftMonthKey(baseYm, -1) : baseYm;
+  }
+
+  // Seçili dönem (ym) için başlangıç-bitiş ISO tarihleri ve etiket
+  function getPeriodRange(ym, startDay = null) {
+    const sDay = startDay || getPeriodStartDay();
+    const [y, m] = ym.split('-').map(Number);
+    if (sDay <= 1) {
+      const start = `${ym}-01`;
+      const end = clampDate(y, m - 1, 31);
+      return {
+        ym,
+        startDay: 1,
+        start,
+        end,
+        shortLabel: formatMonthLabel(ym, false),
+        fullLabel: formatMonthLabel(ym, true)
+      };
+    }
+    const start = clampDate(y, m - 1, sDay);
+    const nextYm = shiftMonthKey(ym, 1);
+    const [ny, nm] = nextYm.split('-').map(Number);
+    const end = clampDate(ny, nm - 1, sDay - 1);
+    const shortLabel = `${sDay} ${MONTH_NAMES[m - 1]}–${sDay - 1} ${MONTH_NAMES[nm - 1]}`;
+    const fullLabel = `${sDay} ${FULL_MONTH_NAMES[m - 1]} ${y} – ${sDay - 1} ${FULL_MONTH_NAMES[nm - 1]} ${ny}`;
+    return { ym, startDay: sDay, start, end, shortLabel, fullLabel };
+  }
+
+  function filterByPeriod(transactions, ym, startDay = null) {
+    if (ym === 'ALL') return transactions.slice();
+    const range = getPeriodRange(ym, startDay);
+    return transactions.filter((t) => t.due_date >= range.start && t.due_date <= range.end);
+  }
+
+  // Analizde "Kart Hariç" filtresi (kredi kartıyla yapılan gider harcamalarını çıkarır)
+  function filterForAnalytics(transactions, excludeCard = false) {
+    if (!excludeCard) return transactions;
+    return transactions.filter((t) => {
+      if (t.type !== 'expense') return true;
+      return !(t.payment_method === 'card' || Boolean(t.card_id));
+    });
+  }
+
   function summarizeList(items, baseCurrency) {
     const conv = (tx) => window.CurrencyService.convert(tx.amount, tx.currency, baseCurrency);
     let totalIncome = 0, receivedIncome = 0, totalExpense = 0, paidExpense = 0, unpaidExpense = 0;
@@ -61,9 +121,10 @@ window.AnalyticsService = (() => {
     };
   }
 
-  function summarizeMonth(transactions, ym, baseCurrency) {
-    const monthTxs = transactions.filter((t) => getMonthKey(t.due_date) === ym);
-    return { ym, ...summarizeList(monthTxs, baseCurrency) };
+  function summarizeMonth(transactions, ym, baseCurrency, excludeCard = false) {
+    const src = filterForAnalytics(transactions, excludeCard);
+    const monthTxs = filterByPeriod(src, ym);
+    return { ym, range: getPeriodRange(ym), ...summarizeList(monthTxs, baseCurrency) };
   }
 
   function summarizeAllTime(transactions, baseCurrency) {
@@ -161,14 +222,14 @@ window.AnalyticsService = (() => {
     return (y2 - y1) * 12 + (m2 - m1);
   }
 
-  function getProjection(transactions, startYm, monthsCount = 12, baseCurrency) {
+  function getProjection(transactions, startYm, monthsCount = 12, baseCurrency, excludeCard = false) {
     const count = Math.min(60, Math.max(1, parseInt(monthsCount, 10) || 12));
     const labels = [], incomes = [], expenses = [], nets = [], cumulative = [];
     let runningNet = 0;
 
     for (let i = 0; i < count; i++) {
       const ym = shiftMonthKey(startYm, i);
-      const sum = summarizeMonth(transactions, ym, baseCurrency);
+      const sum = summarizeMonth(transactions, ym, baseCurrency, excludeCard);
       labels.push(formatMonthLabel(ym, false));
       incomes.push(Number(sum.totalIncome.toFixed(2)));
       expenses.push(Number(sum.totalExpense.toFixed(2)));
@@ -317,10 +378,9 @@ window.AnalyticsService = (() => {
     return { labels, incomes, expenses, nets, cumulative };
   }
 
-  function getCategoryBreakdown(transactions, ym, type = 'expense', baseCurrency) {
-    const monthTxs = ym === 'ALL'
-      ? transactions.filter((t) => t.type === type)
-      : transactions.filter((t) => getMonthKey(t.due_date) === ym && t.type === type);
+  function getCategoryBreakdown(transactions, ym, type = 'expense', baseCurrency, excludeCard = false) {
+    const src = filterForAnalytics(transactions, excludeCard);
+    const monthTxs = filterByPeriod(src, ym).filter((t) => t.type === type);
 
     const catDefs = window.StorageService.getAllCategories(type);
     const colorMap = {};
@@ -360,9 +420,9 @@ window.AnalyticsService = (() => {
   }
 
   // Gerçek Sankey Akış Diyagramı Veri Hazırlayıcı
-  function buildSankeyData(transactions, ym, baseCurrency) {
-    const incBreak = getCategoryBreakdown(transactions, ym, 'income', baseCurrency);
-    const expBreak = getCategoryBreakdown(transactions, ym, 'expense', baseCurrency);
+  function buildSankeyData(transactions, ym, baseCurrency, excludeCard = false) {
+    const incBreak = getCategoryBreakdown(transactions, ym, 'income', baseCurrency, excludeCard);
+    const expBreak = getCategoryBreakdown(transactions, ym, 'expense', baseCurrency, excludeCard);
 
     const sources = incBreak.list.slice(0, 5).map((c) => ({
       name: c.name,
@@ -402,17 +462,16 @@ window.AnalyticsService = (() => {
     };
   }
 
-  function getPurchasingPowerAnalysis(transactions, annualInflationPct, baseCurrency) {
-    const now = new Date();
-    const currentYm = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  function getPurchasingPowerAnalysis(transactions, annualInflationPct, baseCurrency, excludeCard = false) {
+    const curPeriodYm = getCurrentPeriodYm();
     const monthlyRate = Math.pow(1 + Math.max(0, annualInflationPct) / 100, 1 / 12) - 1;
 
     const rows = [];
     for (let i = -5; i <= 0; i++) {
-      const ym = shiftMonthKey(currentYm, i);
+      const ym = shiftMonthKey(curPeriodYm, i);
       const monthsAgo = Math.abs(i);
       const factor = Math.pow(1 + monthlyRate, monthsAgo);
-      const sum = summarizeMonth(transactions, ym, baseCurrency);
+      const sum = summarizeMonth(transactions, ym, baseCurrency, excludeCard);
 
       rows.push({
         ym,
@@ -500,6 +559,11 @@ window.AnalyticsService = (() => {
     getMonthKey,
     formatMonthLabel,
     shiftMonthKey,
+    getPeriodStartDay,
+    getCurrentPeriodYm,
+    getPeriodRange,
+    filterByPeriod,
+    filterForAnalytics,
     summarizeList,
     summarizeMonth,
     summarizeAllTime,

@@ -1,0 +1,372 @@
+// Kişisel Finans Testi (16 Soru / 1600 Puan) ve 5 Adımlı Maddi Gelişim Programı (Yorgan)
+window.FinanceCoach = (() => {
+  const TEST_KEY = 'artieksi_finance_test_v3';
+  const YORGAN_KEY = 'artieksi_yorgan_progress_v3';
+
+  const CATEGORIES = [
+    { id: 'budget',     name: 'Bütçe Yönetimi',       color: '#10b981' },
+    { id: 'debt',       name: 'Borç & Kredi',         color: '#ef4444' },
+    { id: 'safety',     name: 'Acil Durum & Sigorta', color: '#3b82f6' },
+    { id: 'invest',     name: 'Tasarruf & Yatırım',   color: '#f59e0b' },
+    { id: 'retirement', name: 'Emeklilik & Uzun Vade', color: '#8b5cf6' }
+  ];
+
+  // 16 soru × max 100 puan = 1600 puan
+  const QUESTIONS = [
+    // Bütçe (4 soru)
+    {
+      id: 1, cat: 'budget',
+      text: 'Aylık tüm gelir ve giderlerinizi düzenli olarak takip ediyor musunuz?',
+      options: [
+        { label: 'Hiç takip etmiyorum, ay sonunda ne kaldığına bakarım', pts: 0 },
+        { label: 'Sadece büyük faturaları ve kredileri aklımda tutuyorum', pts: 35 },
+        { label: 'Çoğu harcamamı kaydediyorum ama düzensiz oluyor', pts: 70 },
+        { label: 'Tüm gelir, gider ve taksitlerimi düzenli kaydedip inceliyorum', pts: 100 }
+      ]
+    },
+    {
+      id: 2, cat: 'budget',
+      text: 'Ay sonunda geliriniz giderlerinizi ne sıklıkla karşılıyor?',
+      options: [
+        { label: 'Hemen her ay eksiye düşüyor veya borçlanıyorum', pts: 0 },
+        { label: 'Bazı aylar eksiye düşüyor, ucu ucuna yetiyor', pts: 35 },
+        { label: 'Genellikle başa baş ya da az bir artıyla kapatıyorum', pts: 70 },
+        { label: 'Düzenli olarak artı bakiye bırakıp kenara ayırıyorum', pts: 100 }
+      ]
+    },
+    {
+      id: 3, cat: 'budget',
+      text: 'Gereksiz abonelikleri ve sabit giderlerinizi yılda en az bir kez gözden geçiriyor musunuz?',
+      options: [
+        { label: 'Ne kadar aboneliğim olduğunu tam bilmiyorum', pts: 0 },
+        { label: 'Bazen ekstrede görünce fark ediyorum', pts: 35 },
+        { label: 'Arada kontrol edip kullanmadıklarımı iptal ediyorum', pts: 70 },
+        { label: 'Tüm sabit gider ve aboneliklerimi düzenli optimize ediyorum', pts: 100 }
+      ]
+    },
+    {
+      id: 4, cat: 'budget',
+      text: 'Büyük bir harcama yapmadan önce bütçe planı yapıyor musunuz?',
+      options: [
+        { label: 'Genellikle anlık karar verip kredi kartına bölüyorum', pts: 0 },
+        { label: 'Sadece çok büyük harcamalarda biraz düşünüyorum', pts: 35 },
+        { label: 'Çoğu zaman taksitlerin gelecek aylara etkisine bakıyorum', pts: 70 },
+        { label: 'Önceden bütçeliyor, nakit akışımı bozmadan planlıyorum', pts: 100 }
+      ]
+    },
+
+    // Borç & Kredi (3 soru)
+    {
+      id: 5, cat: 'debt',
+      text: 'Kredi kartı ekstrelerinizi nasıl ödüyorsunuz?',
+      options: [
+        { label: 'Sık sık asgari tutarı ödüyor veya geciktiriyorum', pts: 0 },
+        { label: 'Bazen asgari, bazen ekstre borcunun bir kısmını ödüyorum', pts: 35 },
+        { label: 'Çoğunlukla dönem borcunun tamamını zamanında ödüyorum', pts: 70 },
+        { label: 'Her zaman ekstre borcunun tamamını faiz ödemeden kapatıyorum', pts: 100 }
+      ]
+    },
+    {
+      id: 6, cat: 'debt',
+      text: 'Aylık toplam kredi ve taksit ödemeleriniz net gelirinizin yüzde kaçı?',
+      options: [
+        { label: '%50’nin üzerinde, nefes almakta zorlanıyorum', pts: 0 },
+        { label: '%35 – %50 arasında', pts: 35 },
+        { label: '%15 – %35 arasında, yönetilebilir düzeyde', pts: 70 },
+        { label: '%15’in altında veya hiç borcum yok', pts: 100 }
+      ]
+    },
+    {
+      id: 7, cat: 'debt',
+      text: 'Tüm borçlarınızın ne zaman biteceğini net bir planla biliyor musunuz?',
+      options: [
+        { label: 'Hayır, toplam kalan borcumu hesaplamadım', pts: 0 },
+        { label: 'Kabaca biliyorum ama tarih planım yok', pts: 35 },
+        { label: 'Kredilerimin bitiş aylarını takip ediyorum', pts: 70 },
+        { label: 'Tüm borç bitiş takvimim ve ödeme gücü artış planım net', pts: 100 }
+      ]
+    },
+
+    // Acil Durum & Sigorta (3 soru)
+    {
+      id: 8, cat: 'safety',
+      text: 'Geliriniz aniden kesilse temel giderlerinizi karşılayacak acil durum fonunuz kaç aylık?',
+      options: [
+        { label: 'Hiç acil durum birikimim yok', pts: 0 },
+        { label: '1 aydan az', pts: 35 },
+        { label: '1 – 3 ay arası', pts: 70 },
+        { label: '3 – 6 ay veya daha fazla likit yedek fonum var', pts: 100 }
+      ]
+    },
+    {
+      id: 9, cat: 'safety',
+      text: 'Beklenmedik büyük bir masrafta (araç arızası, sağlık, ev tamiri) nasıl ödeme yaparsınız?',
+      options: [
+        { label: 'Mecbur kredi çeker veya ek hesap/borç kullanırım', pts: 0 },
+        { label: 'Kredi kartına taksit yapar, sonraki ayları sıkıştırırım', pts: 35 },
+        { label: 'Bir kısmını birikimimden, kalanını kartla dengelerim', pts: 70 },
+        { label: 'Acil durum fonumdan borçlanmadan karşılarım', pts: 100 }
+      ]
+    },
+    {
+      id: 10, cat: 'safety',
+      text: 'Konut (DASK/konut), araç (kasko) ve sağlık/hayat sigortalarınız güncel mi?',
+      options: [
+        { label: 'Zorunlular dışında hiçbir güvencem yok', pts: 0 },
+        { label: 'Sadece en temel zorunlu sigortalarım var', pts: 35 },
+        { label: 'Önemli varlıklarım için sigortalarım mevcut', pts: 70 },
+        { label: 'Kendim, ailem ve varlıklarım için kapsamlı sigorta planım var', pts: 100 }
+      ]
+    },
+
+    // Tasarruf & Yatırım (3 soru)
+    {
+      id: 11, cat: 'invest',
+      text: 'Aylık net gelirinizin ortalama yüzde kaçını düzenli olarak biriktirebiliyorsunuz?',
+      options: [
+        { label: '%0 — Kenara para ayıramıyorum', pts: 0 },
+        { label: '%1 – %9 arası', pts: 35 },
+        { label: '%10 – %19 arası', pts: 70 },
+        { label: '%20 ve üzeri düzenli tasarruf yapıyorum', pts: 100 }
+      ]
+    },
+    {
+      id: 12, cat: 'invest',
+      text: 'Birikimlerinizi enflasyona karşı korumak için nasıl değerlendiriyorsunuz?',
+      options: [
+        { label: 'Vadesiz hesapta veya nakit TL olarak bekliyor', pts: 0 },
+        { label: 'Sadece tek bir araçta (ör. sadece vadeli veya tek döviz)', pts: 35 },
+        { label: 'Enflasyonu takip ederek birkaç araç arasında dağıtıyorum', pts: 70 },
+        { label: 'Risk dağılımlı (altın, fon, hisse/faiz vb.) dengeli portföy yönetiyorum', pts: 100 }
+      ]
+    },
+    {
+      id: 13, cat: 'invest',
+      text: 'Birikim hedeflerinizde enflasyon etkisini ve hedef tarihini hesaplıyor musunuz?',
+      options: [
+        { label: 'Sadece kafamda bir rakam var, hesap yapmıyorum', pts: 0 },
+        { label: 'Hedef tutarım belli ama enflasyonu katmıyorum', pts: 35 },
+        { label: 'Ara sıra enflasyona göre hedefimi güncelliyorum', pts: 70 },
+        { label: 'Enflasyon ve reel getiri hesabıyla düzenli takip ediyorum', pts: 100 }
+      ]
+    },
+
+    // Emeklilik & Uzun Vade (3 soru)
+    {
+      id: 14, cat: 'retirement',
+      text: 'Emeklilik döneminiz için ek bir gelir veya BES/yatırım planınız var mı?',
+      options: [
+        { label: 'Hiç düşünmedim, sadece SGK emekliliğine güveniyorum', pts: 0 },
+        { label: 'Otomatik BES var ama fon dağılımını hiç kontrol etmedim', pts: 35 },
+        { label: 'BES veya uzun vadeli düzenli yatırım yapıyorum', pts: 70 },
+        { label: 'Devlet katkısı/fon optimizasyonu dahil aktif emeklilik planım var', pts: 100 }
+      ]
+    },
+    {
+      id: 15, cat: 'retirement',
+      text: '5–10 yıl sonrası için yazılı ve ölçülebilir finansal hedefleriniz bulunuyor mu?',
+      options: [
+        { label: 'Hayır, sadece günümü kurtarmaya odaklanıyorum', pts: 0 },
+        { label: 'Aklımda bazı hayaller var ama somut rakam yok', pts: 35 },
+        { label: '1–2 ana hedefim ve kabaca planım var', pts: 70 },
+        { label: 'Kısa, orta ve uzun vadeli tüm finansal hedeflerim net ve yazılı', pts: 100 }
+      ]
+    },
+    {
+      id: 16, cat: 'retirement',
+      text: 'Aile içinde (veya kendi bütçenizde) finansal kararlar ne kadar şeffaf ve planlı?',
+      options: [
+        { label: 'Finansal konuları pek konuşmuyor, kriz çıkınca bakıyoruz', pts: 0 },
+        { label: 'Sadece büyük sorunlarda veya borç birikince değerlendiriyoruz', pts: 35 },
+        { label: 'Önemli harcamalarda ortak karar alıyoruz', pts: 70 },
+        { label: 'Ortak bütçe ve hedeflerle düzenli olarak şeffaf takip yapıyoruz', pts: 100 }
+      ]
+    }
+  ];
+
+  // 5 Adımlı Maddi Gelişim Programı (Yorgan)
+  const YORGAN_STEPS = [
+    {
+      step: 1,
+      title: 'Gerçekle Yüzleş',
+      icon: '🔍',
+      color: '#3b82f6',
+      summary: 'Paranın nereye gittiğini görmeden kontrol edemezsin. İlk adım tüm resmi şeffafça ortaya koymak.',
+      tasks: [
+        { id: 'y1_1', label: 'Tüm düzenli gelirlerini ve maaş gününü ArtıEksi’ye kaydet' },
+        { id: 'y1_2', label: 'Kredi, fatura, abonelik ve kart harcamalarının tamamını gir' },
+        { id: 'y1_3', label: 'Para Haritası ve Sankey akışıyla en büyük 3 gider kalemini tespit et' },
+        { id: 'y1_4', label: '16 soruluk Kişisel Finans Testini çözerek başlangıç skorunu kaydet' }
+      ]
+    },
+    {
+      step: 2,
+      title: 'Borçlardan Kurtul',
+      icon: '⛓️‍💥',
+      color: '#ef4444',
+      summary: 'Ödeme Gücü Değişimi ekranıyla borç bitiş tarihini netleştir, gereksiz faiz ve abonelikleri sıfırla.',
+      tasks: [
+        { id: 'y2_1', label: 'Kredi kartı ekstrelerini asgari yerine dönem borcunun tamamıyla öde' },
+        { id: 'y2_2', label: 'Kullanmadığın en az 1 dijital abonelik veya sabit gideri iptal et' },
+        { id: 'y2_3', label: 'Ödeme Gücü Değişimi’nde yüksek faizli borçları önceliklendir' },
+        { id: 'y2_4', label: 'Biten her taksitten doğan "Artı Güç" tutarını yeni harcama yerine borca/birikime aktar' }
+      ]
+    },
+    {
+      step: 3,
+      title: 'Zor Günlere Hazırlan',
+      icon: '🛡️',
+      color: '#f59e0b',
+      summary: 'Beklenmedik olaylarda yeniden borçlanmamak için güçlü bir güvenlik yastığı kur.',
+      tasks: [
+        { id: 'y3_1', label: 'Aylık zorunlu temel gider tutarını net olarak hesapla' },
+        { id: 'y3_2', label: 'Enflasyonlu Birikim Planlayıcı’da "Acil Durum Fonu" hedefi oluştur (en az 3–6 aylık gider)' },
+        { id: 'y3_3', label: 'Acil durum fonunu hızlı ulaşılabilir ve enflasyona dirençli araçta tut' },
+        { id: 'y3_4', label: 'Konut, araç ve sağlık/hayat sigortalarının güncelliğini doğrula' }
+      ]
+    },
+    {
+      step: 4,
+      title: 'Emekliliğe Doğru',
+      icon: '🌱',
+      color: '#10b981',
+      summary: 'Borç yükü hafifleyip güvencen hazır olduğunda parayı senin yerine çalışır hale getir.',
+      tasks: [
+        { id: 'y4_1', label: 'Gelirinin en az %15’ini her ay otomatik olarak uzun vadeli yatırıma ayır' },
+        { id: 'y4_2', label: 'BES fon dağılımını veya yatırım sepetini enflasyon üzeri reel getiriye göre düzenle' },
+        { id: 'y4_3', label: 'Yatırımlarını tek bir enstrüman yerine (altın, fon, döviz/hisse) çeşitlendir' },
+        { id: 'y4_4', label: '6 ayda bir "Bugünün Parasıyla Analiz" ile reel alım gücündeki artışı ölç' }
+      ]
+    },
+    {
+      step: 5,
+      title: 'Paylaş ve Büyüt',
+      icon: '🕊️',
+      color: '#8b5cf6',
+      summary: 'Finansal özgürlük aşaması: pasif gelir üret, sevdiklerinin geleceğini güvenceye al ve paylaş.',
+      tasks: [
+        { id: 'y5_1', label: 'Pasif gelir (kira, temettü, fon getirisi vb.) hedefi belirle ve takip et' },
+        { id: 'y5_2', label: 'Çocukların eğitimi veya aile geleceği için ayrı bir uzun vadeli fon kur' },
+        { id: 'y5_3', label: 'Gelirinin belirlediğin bir oranını düzenli sosyal fayda/paylaşım için ayır' },
+        { id: 'y5_4', label: 'Yıllık finansal değerlendirme ile Finans Testi skorunu 1400+ seviyesine taşı' }
+      ]
+    }
+  ];
+
+  function getLevelMeta(score) {
+    if (score >= 1400) return { label: 'Mükemmel', color: '#10b981', desc: 'Finansal disiplin ve uzun vadeli planlamada örnek düzeydesiniz.' };
+    if (score >= 1200) return { label: 'Çok İyi', color: '#059669', desc: 'Güçlü bir finansal temeliniz var; ince optimizasyonlarla zirveye çıkabilirsiniz.' };
+    if (score >= 900)  return { label: 'İyi', color: '#3b82f6', desc: 'Doğru yoldasınız; zayıf kalan 1–2 alanı güçlendirerek ciddi fark yaratabilirsiniz.' };
+    if (score >= 600)  return { label: 'Gelişmekte', color: '#f59e0b', desc: 'Temel farkındalık oluşmuş, düzenli bütçe ve borç planına odaklanma zamanı.' };
+    return { label: 'Başlangıç', color: '#ef4444', desc: 'Hiç sorun değil — 5 Adımlı Yorgan programında 1. adımdan başlayarak hızla toparlayabilirsiniz.' };
+  }
+
+  function evaluateAnswers(answersMap) {
+    let totalScore = 0;
+    const catTotals = {};
+    const catMax = {};
+    CATEGORIES.forEach((c) => { catTotals[c.id] = 0; catMax[c.id] = 0; });
+
+    QUESTIONS.forEach((q) => {
+      const pts = Number(answersMap[q.id] ?? 0);
+      totalScore += pts;
+      catTotals[q.cat] += pts;
+      catMax[q.cat] += 100;
+    });
+
+    const breakdown = CATEGORIES.map((c) => {
+      const pct = catMax[c.id] > 0 ? Math.round((catTotals[c.id] / catMax[c.id]) * 100) : 0;
+      return {
+        ...c,
+        score: catTotals[c.id],
+        max: catMax[c.id],
+        pct,
+        status: pct >= 75 ? 'Güçlü' : pct >= 50 ? 'Orta' : 'Geliştirilebilir'
+      };
+    });
+
+    const level = getLevelMeta(totalScore);
+    const result = {
+      id: Date.now().toString(36),
+      date: new Date().toISOString(),
+      totalScore,
+      maxScore: QUESTIONS.length * 100,
+      level,
+      breakdown
+    };
+
+    const history = getTestHistory();
+    history.unshift(result);
+    localStorage.setItem(TEST_KEY, JSON.stringify(history.slice(0, 12)));
+    return result;
+  }
+
+  function getTestHistory() {
+    try { return JSON.parse(localStorage.getItem(TEST_KEY) || '[]'); } catch (e) { return []; }
+  }
+
+  function getLatestTest() {
+    const h = getTestHistory();
+    return h.length ? h[0] : null;
+  }
+
+  function getYorganState() {
+    try { return JSON.parse(localStorage.getItem(YORGAN_KEY) || '{}'); } catch (e) { return {}; }
+  }
+
+  function toggleYorganTask(taskId) {
+    const st = getYorganState();
+    st[taskId] = !st[taskId];
+    localStorage.setItem(YORGAN_KEY, JSON.stringify(st));
+    return st;
+  }
+
+  function getYorganProgress() {
+    const st = getYorganState();
+    let totalTasks = 0;
+    let doneTasks = 0;
+    let activeStepNum = 1;
+    let foundIncomplete = false;
+
+    const steps = YORGAN_STEPS.map((s) => {
+      const done = s.tasks.filter((t) => Boolean(st[t.id])).length;
+      const total = s.tasks.length;
+      totalTasks += total;
+      doneTasks += done;
+      const completed = done === total;
+      if (!completed && !foundIncomplete) {
+        activeStepNum = s.step;
+        foundIncomplete = true;
+      }
+      return {
+        ...s,
+        done,
+        total,
+        pct: Math.round((done / total) * 100),
+        completed,
+        tasks: s.tasks.map((t) => ({ ...t, checked: Boolean(st[t.id]) }))
+      };
+    });
+
+    if (!foundIncomplete) activeStepNum = 5;
+
+    return {
+      totalTasks,
+      doneTasks,
+      overallPct: totalTasks > 0 ? Math.round((doneTasks / totalTasks) * 100) : 0,
+      activeStepNum,
+      steps
+    };
+  }
+
+  return {
+    CATEGORIES,
+    QUESTIONS,
+    YORGAN_STEPS,
+    evaluateAnswers,
+    getTestHistory,
+    getLatestTest,
+    toggleYorganTask,
+    getYorganProgress
+  };
+})();
