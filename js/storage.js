@@ -65,14 +65,13 @@ window.StorageService = (() => {
     try {
       return {
         theme: 'system',
-        notificationsEnabled: false,
-        reminderDaysBefore: 1,
-        reminderHour: 9,
+        accentColor: '#059669',
+        privacyMode: false,
         defaultInflation: window.ARTIEKSI_CONFIG.DEFAULT_ANNUAL_INFLATION || 32,
         ...JSON.parse(localStorage.getItem(KEYS.SETTINGS) || '{}')
       };
     } catch (e) {
-      return { theme: 'system', notificationsEnabled: false, reminderDaysBefore: 1, reminderHour: 9, defaultInflation: 32 };
+      return { theme: 'system', accentColor: '#059669', privacyMode: false, defaultInflation: 32 };
     }
   }
 

@@ -29,7 +29,6 @@
   <script defer src="./js/storage.js"></script>
   <script defer src="./js/analytics.js"></script>
   <script defer src="./js/sankey.js"></script>
-  <script defer src="./js/push.js"></script>
   <script defer src="./js/exports.js"></script>
   <script defer src="./js/app.js"></script>
 </head>
@@ -97,10 +96,13 @@
         <button id="btnNextMonth" aria-label="Sonraki Ay">›</button>
       </div>
 
-      <button id="btnSyncBadge" class="sync-badge" title="Bulut Durumu">
-        <span class="sync-dot"></span>
-        <span id="lblSyncStatus">Yerel</span>
-      </button>
+      <div style="display:flex; align-items:center; gap:5px;">
+        <button id="btnTogglePrivacy" class="icon-pill-btn" title="Gizlilik Modu (Tutarları Gizle)">👁️</button>
+        <button id="btnSyncBadge" class="sync-badge" title="Bulut Durumu">
+          <span class="sync-dot"></span>
+          <span id="lblSyncStatus">Yerel</span>
+        </button>
+      </div>
     </div>
   </header>
 
@@ -109,13 +111,14 @@
     <section id="view-home" class="view-section active">
       <div id="sampleBannerSlot"></div>
       <div id="homeAlertSlot"></div>
+      <div id="rolloverBannerSlot"></div>
 
-      <div class="card hero-card">
+      <div id="heroCard" class="card hero-card hero-green">
         <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
           <span id="heroLabelText" class="hero-label">Aylık Kalan Gelir</span>
           <select id="selQuickCurrency" class="form-control" style="width:auto; max-width:128px; padding:4px 8px; font-size:12px; background:rgba(255,255,255,0.2); color:#fff; border:none; font-weight:700;"></select>
         </div>
-        <div id="heroRemaining" class="hero-amount num">0,00 ₺</div>
+        <div id="heroRemaining" class="hero-amount num num-mask">0,00 ₺</div>
         <div class="progress-track"><div id="heroProgress" class="progress-fill" style="width:0%"></div></div>
         <div class="hero-meta">
           <span id="heroPaidPct">%0 ödendi</span>
@@ -125,18 +128,21 @@
         <div class="kpi-grid">
           <div class="kpi-box">
             <div class="k-lbl">Gelir</div>
-            <div id="kpiIncome" class="k-val num">0 ₺</div>
+            <div id="kpiIncome" class="k-val num num-mask">0 ₺</div>
           </div>
           <div class="kpi-box">
             <div class="k-lbl">Ödenen</div>
-            <div id="kpiPaid" class="k-val num">0 ₺</div>
+            <div id="kpiPaid" class="k-val num num-mask">0 ₺</div>
           </div>
           <div class="kpi-box">
             <div class="k-lbl">Kalan Borç</div>
-            <div id="kpiUnpaid" class="k-val num">0 ₺</div>
+            <div id="kpiUnpaid" class="k-val num num-mask">0 ₺</div>
           </div>
         </div>
       </div>
+
+      <!-- Özgürlüğe Kalan Süre & Ödeme Gücü Değişimi -->
+      <div id="freedomStripSlot"></div>
 
       <!-- Alt Görünüm Geçişi: Ödemeler vs Kredi Kartları & Ekstre -->
       <div class="seg-control" id="homeSubTabControl">
@@ -221,8 +227,14 @@
     <section id="view-analytics" class="view-section">
       <div class="card">
         <div class="card-title">
-          <span>Gelecek 12 Aylık Projeksiyon</span>
-          <div style="display:flex; gap:6px;">
+          <span>Gelecek Projeksiyonu (5 Yıla Kadar)</span>
+          <div style="display:flex; gap:6px; align-items:center;">
+            <select id="selProjectionHorizon" class="form-control" style="width:auto; padding:5px 8px; font-size:12px; font-weight:700;">
+              <option value="12">12 Ay (1 Yıl)</option>
+              <option value="24">24 Ay (2 Yıl)</option>
+              <option value="36">36 Ay (3 Yıl)</option>
+              <option value="60">60 Ay (5 Yıl)</option>
+            </select>
             <button id="btnExportPdfTop" class="btn btn-secondary btn-sm">PDF</button>
             <button id="btnExportCsvTop" class="btn btn-secondary btn-sm">CSV</button>
           </div>
@@ -347,51 +359,6 @@
         <button id="btnSaveManualRates" class="btn btn-secondary btn-sm btn-block">Düzenlenen Kurları Kaydet</button>
       </div>
 
-      <!-- Arka Plan iOS Web Push & Hatırlatmalar -->
-      <div class="card">
-        <div class="card-title">
-          <span>🔔 Arka Plan iOS Push & Hatırlatmalar</span>
-          <span id="lblPushStatusPill" class="pill">Kapalı</span>
-        </div>
-
-        
-
-        <div class="form-row">
-          <div class="form-group">
-            <label>Kaç Gün Önce Hatırlat?</label>
-            <select id="selReminderDays" class="form-control">
-              <option value="0">Ödeme Günü</option>
-              <option value="1">1 Gün Önce</option>
-              <option value="2">2 Gün Önce</option>
-              <option value="3">3 Gün Önce</option>
-            </select>
-          </div>
-          <div class="form-group">
-            <label>Bildirim Saati (TR)</label>
-            <select id="selReminderHour" class="form-control">
-              <option value="8">08:00</option>
-              <option value="9">09:00</option>
-              <option value="10">10:00</option>
-              <option value="12">12:00</option>
-              <option value="18">18:00</option>
-              <option value="20">20:00</option>
-            </select>
-          </div>
-        </div>
-
-        <div class="form-row" style="margin-bottom:8px;">
-          <button id="btnEnableNotif" class="btn btn-primary btn-sm">🔔 Bildirimleri Aç</button>
-          <button id="btnTestPush" class="btn btn-secondary btn-sm">🧪 Test Bildirimi</button>
-        </div>
-        <div class="form-row">
-          <button id="btnDisablePush" class="btn btn-danger btn-sm">Aboneliği Kapat</button>
-          <button id="btnExportICS" class="btn btn-secondary btn-sm">📅 iPhone Takvim (.ics)</button>
-        </div>
-        <p class="hint-text" style="margin-top:8px;">
-          iOS 16.4+ üzerinde uygulamayı <strong>Ana Ekrana Ekle</strong> yaptıktan sonra Web Push açıldığında uygulama kapalıyken bile kilit ekranına ödeme hatırlatması düşer.
-        </p>
-      </div>
-
       <!-- Özel Kategori Ekleme -->
       <div class="card">
         <div class="card-title"><span>🏷️ Özel Kategori / Alt Kategori</span></div>
@@ -425,6 +392,10 @@
             <option value="light">Açık Tema</option>
             <option value="dark">Koyu Tema (OLED)</option>
           </select>
+        </div>
+        <div class="form-group">
+          <label>Vurgu Rengi</label>
+          <div id="accentColorSwatches" class="swatch-row"></div>
         </div>
 
         <div class="form-row" style="margin-bottom:8px;">
@@ -520,7 +491,7 @@
 
         <div class="form-row">
           <div class="form-group">
-            <label>Son Ödeme / İşlem Tarihi</label>
+            <label>Başlangıç / İlk Ödeme Tarihi</label>
             <input id="txDate" type="date" class="form-control" required />
           </div>
           <div class="form-group">
@@ -540,19 +511,30 @@
           <select id="txCardId" class="form-control"></select>
         </div>
 
-        <div id="txRecurrenceBox" class="form-row">
-          <div class="form-group">
-            <label>Tekrar Durumu</label>
-            <select id="txRecurrence" class="form-control">
-              <option value="none">Tek Seferlik</option>
-              <option value="monthly">Her Ay (12 Ay)</option>
-              <option value="weekly">Her Hafta (12 Hafta)</option>
-              <option value="yearly">Her Yıl (3 Yıl)</option>
-            </select>
+        <div id="txRecurrenceBox">
+          <div class="form-row">
+            <div class="form-group">
+              <label>Tekrar Durumu</label>
+              <select id="txRecurrence" class="form-control">
+                <option value="none">Tek Seferlik</option>
+                <option value="monthly">Her Ay</option>
+                <option value="weekly">Her Hafta</option>
+                <option value="yearly">Her Yıl</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label>Bitiş Tarihi (Otomatik Taksit)</label>
+              <input id="txEndDate" type="date" class="form-control" />
+            </div>
           </div>
-          <div class="form-group">
-            <label>Taksit Sayısı (İsteğe Bağlı)</label>
-            <input id="txInstallments" type="number" min="1" max="60" value="1" class="form-control num" />
+          <div class="form-row">
+            <div class="form-group">
+              <label>Taksit / Tekrar Sayısı</label>
+              <input id="txInstallments" type="number" min="1" max="120" value="1" class="form-control num" />
+            </div>
+            <div class="form-group" style="display:flex; align-items:flex-end;">
+              <div id="lblAutoInstallmentInfo" class="hint-text" style="padding-bottom:10px;">Bitiş tarihi girerseniz taksit sayısı otomatik hesaplanır.</div>
+            </div>
           </div>
         </div>
 
@@ -730,6 +712,27 @@
           <button type="button" id="btnDeleteGoal" class="btn btn-danger" style="display:none;">Sil</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- MODAL 5: ÖDEME GÜCÜ DEĞİŞİMİ & ÖZGÜRLÜĞE KALAN SÜRE -->
+  <div id="freedomModal" class="modal-backdrop">
+    <div class="modal-sheet">
+      <div class="sheet-handle"></div>
+      <div class="modal-header">
+        <h3>🕊️ Ödeme Gücü Değişimi</h3>
+        <button class="icon-close" data-close="freedomModal">×</button>
+      </div>
+
+      <div id="freedomModalSummary" style="margin-bottom:12px;"></div>
+
+      <div class="seg-control" id="freedomTabControl">
+        <button type="button" class="seg-btn active" data-ftab="periods">📈 Dönemsel Artı Güç</button>
+        <button type="button" class="seg-btn" data-ftab="debts">📋 Aktif Taksit &amp; Borçlar</button>
+      </div>
+
+      <div id="freedomPeriodsPanel"></div>
+      <div id="freedomDebtsPanel" style="display:none;"></div>
     </div>
   </div>
 

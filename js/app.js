@@ -4,7 +4,6 @@
   const C = window.CurrencyService;
   const A = window.AnalyticsService;
   const SK = window.SankeyRenderer;
-  const P = window.PushService;
   const E = window.ExportService;
 
   const now = new Date();
@@ -18,6 +17,8 @@
   let currencySearchQuery = '';
   let modalTxType = 'expense';
   let authMode = 'login';
+  let projectionMonths = 12;
+  let freedomTab = 'periods';
 
   let chart12Instance = null;
   let chartCatInstance = null;
@@ -121,33 +122,24 @@
     document.documentElement.setAttribute('data-theme', target);
   }
 
+
+  function applyAccentColor(hex) {
+    if (!hex) return;
+    document.documentElement.style.setProperty('--primary', hex);
+  }
+
+  function applyPrivacyMode(enabled) {
+    document.body.classList.toggle('privacy-masked', Boolean(enabled));
+    const btn = $('btnTogglePrivacy');
+    if (btn) btn.textContent = enabled ? '🙈' : '👁️';
+  }
+
   function registerSW() {
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.register('./sw.js').catch((err) => console.warn('SW kayıt hatası:', err));
     }
   }
 
-  function checkLocalDueReminders() {
-    const settings = S.getSettings();
-    if (!settings.notificationsEnabled || !('Notification' in window) || Notification.permission !== 'granted') return;
-    const today = S.todayISO();
-    const txs = S.getLocalTransactions().filter((t) => t.type === 'expense' && !t.is_paid);
-    const dueTodayOrSoon = txs.filter((t) => {
-      const diffDays = Math.round((new Date(t.due_date + 'T00:00:00') - new Date(today + 'T00:00:00')) / 86400000);
-      return diffDays >= 0 && diffDays <= (settings.reminderDaysBefore ?? 1);
-    });
-    const notifiedKey = `artieksi_notified_${today}`;
-    if (dueTodayOrSoon.length && !localStorage.getItem(notifiedKey)) {
-      const body = dueTodayOrSoon.slice(0, 3).map((t) => `${t.title} (${C.format(t.amount, t.currency)})`).join(', ');
-      try {
-        new Notification(`ArtıEksi: ${dueTodayOrSoon.length} yaklaşan ödemeniz var`, {
-          body,
-          icon: './icons/icon-192.png'
-        });
-        localStorage.setItem(notifiedKey, '1');
-      } catch (e) {}
-    }
-  }
 
   function populateAllCurrencySelects() {
     const base = C.getBaseCurrency();
@@ -266,6 +258,71 @@
     $('heroPaidPct').textContent = `%${sum.paidRatio} gider ödendi`;
     $('heroCountInfo').textContent = `${sum.items.length} işlem`;
 
+    // Dinamik Üst Kart Rengi: Artıda Yeşil, Sınıra Yakınsa Sarı, Ekside Kırmızı
+    const heroEl = $('heroCard');
+    heroEl.classList.remove('hero-green', 'hero-amber', 'hero-red');
+    if (sum.remainingIncome < 0) {
+      heroEl.classList.add('hero-red');
+    } else if (sum.totalIncome > 0 && (sum.remainingIncome / sum.totalIncome) < 0.15 && sum.totalExpense > 0) {
+      heroEl.classList.add('hero-amber');
+    } else {
+      heroEl.classList.add('hero-green');
+    }
+
+    // Ay Sonu Devir Bandı (Seçili ayın tüm giderleri ödendiyse ve kalan bakiye varsa)
+    const rolloverSlot = $('rolloverBannerSlot');
+    const nextYm = A.shiftMonthKey(currentYm, 1);
+    const rolloverTag = `[Devir:${currentYm}]`;
+    const alreadyRolled = txs.some((t) => String(t.notes || '').includes(rolloverTag));
+    const hasExpensesThisMonth = !isAllScope && sum.items.some((t) => t.type === 'expense');
+    if (!isAllScope && hasExpensesThisMonth && sum.unpaidExpense === 0 && Math.abs(sum.remainingIncome) >= 1 && !alreadyRolled) {
+      const isNeg = sum.remainingIncome < 0;
+      const amtTxt = C.format(Math.abs(sum.remainingIncome), base);
+      rolloverSlot.innerHTML = `
+        <div class="rollover-banner ${isNeg ? 'negative' : ''}">
+          <span>${isNeg ? '📉' : '🎉'} Bu ayın tüm ödemeleri tamamlandı! <strong>${isNeg ? '-' + amtTxt + ' eksi bakiyeyi' : '+' + amtTxt + ' kalan parayı'}</strong> ${A.formatMonthLabel(nextYm, true)} ayına devredeyim mi?</span>
+          <button type="button" id="btnRolloverNextMonth" class="btn ${isNeg ? 'btn-danger' : 'btn-primary'} btn-sm">${isNeg ? 'Eksi Bakiyeyi Devret' : 'Sonraki Aya Devret'}</button>
+        </div>
+      `;
+      $('btnRolloverNextMonth').onclick = async () => {
+        const isNegVal = sum.remainingIncome < 0;
+        await S.addTransaction({
+          type: isNegVal ? 'expense' : 'income',
+          title: isNegVal ? `${A.formatMonthLabel(currentYm, false)} Devreden Eksi Bakiye` : `${A.formatMonthLabel(currentYm, false)} Devreden Bakiye`,
+          amount: Number(Math.abs(sum.remainingIncome).toFixed(2)),
+          currency: base,
+          category: isNegVal ? 'Diğer Gider' : 'Diğer Gelir',
+          subcategory: '',
+          due_date: `${nextYm}-01`,
+          payment_method: 'bank',
+          recurrence: 'none',
+          installment_total: 1,
+          notes: `${rolloverTag} Otomatik ay sonu devri`,
+          is_paid: !isNegVal
+        });
+        showToast(`${A.formatMonthLabel(nextYm, true)} ayına devredildi!`);
+      };
+    } else {
+      rolloverSlot.innerHTML = '';
+    }
+
+    // Özgürlüğe Kalan Süre & Kalan Borç Özeti Kartı
+    const freedom = A.getDebtFreedomSummary(txs, currentYm, base);
+    const freedomSlot = $('freedomStripSlot');
+    freedomSlot.innerHTML = `
+      <div class="freedom-strip" id="btnOpenFreedomModal">
+        <div class="freedom-left">
+          <span class="freedom-title">🕊️ Özgürlüğe</span>
+          <span class="freedom-sub">Kalan Borç: <strong class="num num-mask">${C.formatCompact(freedom.remainingDebt, base)}</strong> (%${freedom.remainingDebtPct}) · Ödeme Gücü Değişimi</span>
+        </div>
+        <div class="freedom-right">
+          <span>${freedom.freedomLabel}</span>
+          <span style="color:var(--text-muted); font-size:18px;">›</span>
+        </div>
+      </div>
+    `;
+    $('btnOpenFreedomModal').onclick = openFreedomModal;
+
     $('kpiIncome').textContent = C.formatCompact(sum.totalIncome, base);
     $('kpiPaid').textContent = C.formatCompact(sum.paidExpense, base);
     $('kpiUnpaid').textContent = C.formatCompact(sum.unpaidExpense, base);
@@ -369,12 +426,12 @@
       : '';
 
     const convertedNote = tx.currency !== base
-      ? `<div class="tx-sub-amount num">≈ ${C.format(C.convert(tx.amount, tx.currency, base), base)}</div>`
+      ? `<div class="tx-sub-amount num num-mask">≈ ${C.format(C.convert(tx.amount, tx.currency, base), base)}</div>`
       : '';
 
     return `
       <div class="tx-card ${tx.is_paid ? 'paid' : ''}" data-id="${tx.id}">
-        <button type="button" class="tx-check ${tx.is_paid ? 'checked' : ''} ${tx.type === 'income' ? 'income-check' : ''}" data-toggle="${tx.id}" title="Ödendi / Bekliyor">✓</button>
+        <button type="button" class="tx-check ${tx.is_paid ? 'checked' : ''} ${tx.type === 'income' ? 'income-check' : ''}" data-toggle="${tx.id}" title="Ödendi / Bekliyor">${tx.is_paid ? '✓' : '−'}</button>
         <div class="tx-info">
           <div class="tx-title">${escapeHtml(tx.title)}</div>
           <div class="tx-meta">
@@ -385,7 +442,7 @@
           </div>
         </div>
         <div class="tx-right">
-          <div class="tx-amount num ${tx.type}">${tx.type === 'income' ? '+' : '-'}${C.format(tx.amount, tx.currency)}</div>
+          <div class="tx-amount num num-mask ${tx.type}">${tx.type === 'income' ? '+' : '-'}${C.format(tx.amount, tx.currency)}</div>
           ${convertedNote}
         </div>
       </div>
@@ -496,6 +553,94 @@
     });
   }
 
+
+  function openFreedomModal() {
+    const txs = S.getLocalTransactions();
+    const base = C.getBaseCurrency();
+    const f = A.getDebtFreedomSummary(txs, currentYm, base);
+
+    $('freedomModalSummary').innerHTML = `
+      <div class="goal-stats" style="margin:0;">
+        <div class="goal-stat">
+          <div class="g-lbl">Özgürlüğe Kalan Süre</div>
+          <div class="g-val" style="color:var(--primary);">${f.freedomLabel}</div>
+        </div>
+        <div class="goal-stat">
+          <div class="g-lbl">Kalan Borç (%${f.remainingDebtPct})</div>
+          <div class="g-val num num-mask" style="color:var(--danger);">${C.formatCompact(f.remainingDebt, base)}</div>
+        </div>
+        <div class="goal-stat">
+          <div class="g-lbl">Toplam Borç</div>
+          <div class="g-val num num-mask">${C.formatCompact(f.totalDebt, base)}</div>
+        </div>
+        <div class="goal-stat">
+          <div class="g-lbl">Ödenen Borç</div>
+          <div class="g-val num num-mask" style="color:var(--primary);">${C.formatCompact(f.paidDebt, base)}</div>
+        </div>
+      </div>
+    `;
+
+    const periodsEl = $('freedomPeriodsPanel');
+    if (!f.periods.length) {
+      periodsEl.innerHTML = `<div class="empty-state" style="padding:18px;">Gelecek dönemler için planlanmış taksit veya düzenli gider bulunamadı.</div>`;
+    } else {
+      periodsEl.innerHTML = f.periods.map((p) => `
+        <div class="power-card">
+          <div class="power-card-top">
+            <span>${p.periodLabel}</span>
+            <span style="font-size:12.5px; color:var(--text-muted);">${p.whenLabel}</span>
+          </div>
+          <div class="power-card-bottom">
+            <span><b style="color:var(--danger);">↘</b> Gider: <strong class="num num-mask">${C.format(p.expense, base)}</strong></span>
+            ${p.powerGain > 0 ? `<span><b style="color:var(--primary);">↗</b> Artı Güç: <strong class="num num-mask" style="color:var(--primary);">+${C.format(p.powerGain, base)}</strong></span>` : `<span style="color:var(--primary); font-weight:700;">🎉 Borçlar bitiyor</span>`}
+          </div>
+        </div>
+      `).join('');
+    }
+
+    const debtsEl = $('freedomDebtsPanel');
+    if (!f.activeDebts.length) {
+      debtsEl.innerHTML = `<div class="empty-state" style="padding:18px;">Aktif taksit veya tekrarlayan borç serisi bulunamadı.</div>`;
+    } else {
+      debtsEl.innerHTML = f.activeDebts.map((d) => `
+        <div class="debt-item-card" data-jump-debt="${d.sampleTxId}">
+          <div class="debt-item-top">
+            <div>
+              <strong>${escapeHtml(d.title)}</strong>
+              <span style="font-size:12px; color:var(--text-muted); margin-left:6px;">${d.remainingLabel}</span>
+            </div>
+            <strong class="num num-mask">${C.format(d.monthlyAmount, base)}</strong>
+          </div>
+          <div class="debt-bar-bg">
+            <div class="debt-bar-fg" style="width:${Math.max(6, d.progressPct)}%; background:${d.color};"></div>
+          </div>
+          <div style="display:flex; justify-content:space-between; font-size:11px; color:var(--text-muted); margin-top:4px;">
+            <span>${d.paidCount}/${d.totalCount} ödendi (%${d.progressPct})</span>
+            <span>Bitiş: ${A.formatMonthLabel(d.lastYm, false)}</span>
+          </div>
+        </div>
+      `).join('');
+
+      debtsEl.querySelectorAll('[data-jump-debt]').forEach((card) => {
+        card.addEventListener('click', () => {
+          $('freedomModal').classList.remove('open');
+          openEditTxModal(card.dataset.jumpDebt);
+        });
+      });
+    }
+
+    syncFreedomTabs();
+    $('freedomModal').classList.add('open');
+  }
+
+  function syncFreedomTabs() {
+    document.querySelectorAll('#freedomTabControl .seg-btn').forEach((b) => {
+      b.classList.toggle('active', b.dataset.ftab === freedomTab);
+    });
+    $('freedomPeriodsPanel').style.display = freedomTab === 'periods' ? 'block' : 'none';
+    $('freedomDebtsPanel').style.display = freedomTab === 'debts' ? 'block' : 'none';
+  }
+
   // ==================== 2. TAKVİM EKRANI ====================
   function renderCalendar() {
     const [y, m] = currentYm.split('-').map(Number);
@@ -588,7 +733,7 @@
     const gridColor = isDark ? 'rgba(148,163,184,0.12)' : 'rgba(15,23,42,0.08)';
 
     // 1) 12 Aylık Projeksiyon
-    const proj = A.get12MonthProjection(txs, currentYm, base);
+    const proj = A.getProjection(txs, currentYm, projectionMonths, base);
     if (chart12Instance) chart12Instance.destroy();
     if (window.Chart) {
       chart12Instance = new window.Chart($('chart12Months'), {
@@ -784,24 +929,21 @@
       ? `Son kur güncellemesi: ${new Date(upd).toLocaleString('tr-TR')}`
       : 'Varsayılan kurlar yüklü. Anlık kur çekmek için "Anlık Güncelle" butonuna basın.';
 
-    // Web Push durumu
     const settings = S.getSettings();
-    $('selReminderDays').value = String(settings.reminderDaysBefore ?? 1);
-    $('selReminderHour').value = String(settings.reminderHour ?? 9);
-    const activeSub = await P.getActiveSubscription();
-    const pushPill = $('lblPushStatusPill');
-    if (activeSub) {
-      pushPill.textContent = 'Web Push Aktif ✓';
-      pushPill.className = 'pill pill-primary';
-    } else if (settings.notificationsEnabled && 'Notification' in window && Notification.permission === 'granted') {
-      pushPill.textContent = 'Yerel Bildirim';
-      pushPill.className = 'pill pill-info';
-    } else {
-      pushPill.textContent = 'Kapalı';
-      pushPill.className = 'pill';
-    }
-
     $('selTheme').value = settings.theme || 'system';
+    const curAccent = settings.accentColor || '#059669';
+    const swEl = $('accentColorSwatches');
+    swEl.innerHTML = window.ACCENT_THEMES.map((t) =>
+      `<button type="button" class="swatch ${t.color === curAccent ? 'active' : ''}" style="background:${t.color}" title="${t.name}" data-accent="${t.color}"></button>`
+    ).join('');
+    swEl.querySelectorAll('[data-accent]').forEach((b) => {
+      b.addEventListener('click', () => {
+        S.saveSettings({ accentColor: b.dataset.accent });
+        applyAccentColor(b.dataset.accent);
+        renderSettings();
+        showToast('Vurgu rengi güncellendi');
+      });
+    });
   }
 
   function renderCurrencyRatesList() {
@@ -864,12 +1006,48 @@
     toggleCardPickerVisibility();
   }
 
+
+  function recalcInstallmentsFromDates() {
+    const startVal = $('txDate').value;
+    const endVal = $('txEndDate').value;
+    const infoEl = $('lblAutoInstallmentInfo');
+    if (!startVal || !endVal) {
+      infoEl.textContent = 'Bitiş tarihi girerseniz taksit sayısı otomatik hesaplanır.';
+      return;
+    }
+    if (endVal < startVal) {
+      infoEl.textContent = 'Bitiş tarihi başlangıçtan önce olamaz.';
+      return;
+    }
+    let rec = $('txRecurrence').value;
+    if (rec === 'none') {
+      rec = 'monthly';
+      $('txRecurrence').value = 'monthly';
+    }
+    const [y1, m1, d1] = startVal.split('-').map(Number);
+    const [y2, m2, d2] = endVal.split('-').map(Number);
+    let count = 1;
+    if (rec === 'weekly') {
+      const diffDays = Math.floor((new Date(y2, m2 - 1, d2) - new Date(y1, m1 - 1, d1)) / 86400000);
+      count = Math.max(1, Math.floor(diffDays / 7) + 1);
+    } else if (rec === 'yearly') {
+      count = Math.max(1, (y2 - y1) + 1);
+    } else {
+      count = Math.max(1, (y2 - y1) * 12 + (m2 - m1) + 1);
+    }
+    count = Math.min(120, count);
+    $('txInstallments').value = count;
+    infoEl.textContent = `Otomatik hesaplandı: ${count} taksit (${startVal} → ${endVal})`;
+  }
+
   function openAddTxModal(opts = {}) {
     $('txForm').reset();
     $('txId').value = '';
     $('txSeriesId').value = '';
     $('txModalTitle').textContent = opts.instant ? '⚡ Anlık Ödeme Ekle' : 'Yeni Gelir / Gider';
-    $('txRecurrenceBox').style.display = opts.instant ? 'none' : 'grid';
+    $('txRecurrenceBox').style.display = opts.instant ? 'none' : 'block';
+    $('txEndDate').value = '';
+    $('lblAutoInstallmentInfo').textContent = 'Bitiş tarihi girerseniz taksit sayısı otomatik hesaplanır.';
     $('txScopeBox').style.display = 'none';
     $('txSeriesHistoryBox').style.display = 'none';
     $('btnDeleteTx').style.display = 'none';
@@ -1422,43 +1600,33 @@
       showToast('Kurlar kaydedildi');
     });
 
-    // Arka Plan Web Push & Hatırlatmalar
-    $('btnEnableNotif').addEventListener('click', async () => {
-      try {
-        const days = parseInt($('selReminderDays').value, 10);
-        const hour = parseInt($('selReminderHour').value, 10);
-        const res = await P.subscribe(days, hour);
-        await renderSettings();
-        if (res.mode === 'web_push') {
-          showToast('Arka plan Web Push bildirimleri aktifleştirildi ✓');
-        } else {
-          showToast('Uygulama içi bildirimler açıldı (Arka plan için VAPID ekleyin)');
-          checkLocalDueReminders();
-        }
-      } catch (err) {
-        alert(err.message);
-      }
+
+    // Gizlilik Modu (Tutarları Maskele)
+    $('btnTogglePrivacy').addEventListener('click', () => {
+      const next = !S.getSettings().privacyMode;
+      S.saveSettings({ privacyMode: next });
+      applyPrivacyMode(next);
+      showToast(next ? 'Gizlilik modu açıldı' : 'Gizlilik modu kapatıldı');
     });
 
-    $('btnTestPush').addEventListener('click', async () => {
-      try {
-        const res = await P.sendTestPush();
-        showToast(res.mode === 'cloud' ? 'Sunucudan test Push gönderildi!' : 'Yerel test bildirimi gönderildi!');
-      } catch (err) {
-        alert('Test hatası: ' + err.message);
-      }
+    // Ödeme Gücü Değişimi modal sekmeleri
+    document.querySelectorAll('#freedomTabControl .seg-btn').forEach((b) => {
+      b.addEventListener('click', () => {
+        freedomTab = b.dataset.ftab;
+        syncFreedomTabs();
+      });
     });
 
-    $('btnDisablePush').addEventListener('click', async () => {
-      await P.unsubscribe();
-      await renderSettings();
-      showToast('Bildirim aboneliği kapatıldı');
+    // 5 Yıllık Projeksiyon seçici
+    $('selProjectionHorizon').addEventListener('change', (e) => {
+      projectionMonths = parseInt(e.target.value, 10) || 12;
+      renderAnalytics();
     });
 
-    $('btnExportICS').addEventListener('click', () => {
-      E.exportICS(S.getLocalTransactions());
-      showToast('iPhone Takvim (.ics) dosyası indirildi');
-    });
+    // Başlangıç + Bitiş tarihinden otomatik taksit hesaplama
+    $('txDate').addEventListener('change', recalcInstallmentsFromDates);
+    $('txEndDate').addEventListener('change', recalcInstallmentsFromDates);
+    $('txRecurrence').addEventListener('change', recalcInstallmentsFromDates);
 
     // Özel kategori
     $('btnAddCategory').addEventListener('click', async () => {
@@ -1518,7 +1686,10 @@
 
   // ==================== BAŞLATMA ====================
   async function boot() {
-    applyTheme(S.getSettings().theme || 'system');
+    const initSettings = S.getSettings();
+    applyTheme(initSettings.theme || 'system');
+    applyAccentColor(initSettings.accentColor || '#059669');
+    applyPrivacyMode(Boolean(initSettings.privacyMode));
     populateAllCurrencySelects();
     registerSW();
     bindEvents();
@@ -1527,7 +1698,6 @@
     C.fetchLiveRates().then(() => renderAll());
     await S.initSupabase();
     renderAll();
-    checkLocalDueReminders();
   }
 
   document.addEventListener('DOMContentLoaded', boot);

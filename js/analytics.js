@@ -144,6 +144,162 @@ window.AnalyticsService = (() => {
     };
   }
 
+
+  function formatDurationTR(totalMonths) {
+    const m = Math.max(0, Math.round(totalMonths));
+    if (m === 0) return 'Bu Ay';
+    const years = Math.floor(m / 12);
+    const rem = m % 12;
+    if (years > 0 && rem > 0) return `${years} yıl ${rem} ay`;
+    if (years > 0) return `${years} yıl`;
+    return `${rem} ay`;
+  }
+
+  function monthsBetweenYm(ymStart, ymEnd) {
+    const [y1, m1] = ymStart.split('-').map(Number);
+    const [y2, m2] = ymEnd.split('-').map(Number);
+    return (y2 - y1) * 12 + (m2 - m1);
+  }
+
+  function getProjection(transactions, startYm, monthsCount = 12, baseCurrency) {
+    const count = Math.min(60, Math.max(1, parseInt(monthsCount, 10) || 12));
+    const labels = [], incomes = [], expenses = [], nets = [], cumulative = [];
+    let runningNet = 0;
+
+    for (let i = 0; i < count; i++) {
+      const ym = shiftMonthKey(startYm, i);
+      const sum = summarizeMonth(transactions, ym, baseCurrency);
+      labels.push(formatMonthLabel(ym, false));
+      incomes.push(Number(sum.totalIncome.toFixed(2)));
+      expenses.push(Number(sum.totalExpense.toFixed(2)));
+      nets.push(Number(sum.remainingIncome.toFixed(2)));
+      runningNet += sum.remainingIncome;
+      cumulative.push(Number(runningNet.toFixed(2)));
+    }
+    return { count, labels, incomes, expenses, nets, cumulative };
+  }
+
+  // Özgürlüğe Kalan Süre, Kalan Borç Yüzdesi & Ödeme Gücü Değişimi (5 Yıla Kadar)
+  function getDebtFreedomSummary(transactions, currentYm, baseCurrency) {
+    const conv = (tx) => window.CurrencyService.convert(tx.amount, tx.currency, baseCurrency);
+    const catDefs = window.StorageService.getAllCategories('expense');
+    const colorMap = {};
+    catDefs.forEach((c) => { colorMap[c.name] = c.color; });
+
+    // Tüm giderler üzerinden toplam/ödenen/kalan borç
+    const allExpenses = transactions.filter((t) => t.type === 'expense');
+    let totalDebt = 0, paidDebt = 0, remainingDebt = 0;
+    allExpenses.forEach((t) => {
+      const val = conv(t);
+      totalDebt += val;
+      if (t.is_paid) paidDebt += val;
+      else remainingDebt += val;
+    });
+    const remainingDebtPct = totalDebt > 0 ? Math.round((remainingDebt / totalDebt) * 100) : 0;
+
+    // Seri bazlı taksit / borç / düzenli giderleri grupla
+    const seriesMap = {};
+    allExpenses.forEach((t) => {
+      const key = t.series_id || (t.installment_total > 1 ? `inst_${t.title}_${t.installment_total}` : null);
+      if (!key) return;
+      if (!seriesMap[key]) seriesMap[key] = [];
+      seriesMap[key].push(t);
+    });
+
+    const activeDebts = [];
+    let maxMonthsLeft = 0;
+
+    Object.entries(seriesMap).forEach(([key, list]) => {
+      list.sort((a, b) => a.due_date.localeCompare(b.due_date));
+      const futureOrCurrent = list.filter((t) => getMonthKey(t.due_date) >= currentYm && !t.is_paid);
+      if (!futureOrCurrent.length) return;
+
+      const lastTx = futureOrCurrent[futureOrCurrent.length - 1];
+      const lastYm = getMonthKey(lastTx.due_date);
+      const monthsLeft = Math.max(1, monthsBetweenYm(currentYm, lastYm) + 1);
+      if (monthsLeft > maxMonthsLeft) maxMonthsLeft = monthsLeft;
+
+      const totalCount = list.length;
+      const paidCount = list.filter((t) => t.is_paid).length;
+      const progressPct = totalCount > 0 ? Math.round((paidCount / totalCount) * 100) : 0;
+      const monthlyAmount = conv(futureOrCurrent[0]);
+
+      activeDebts.push({
+        key,
+        title: lastTx.title,
+        category: lastTx.category,
+        color: colorMap[lastTx.category] || '#3b82f6',
+        monthsLeft,
+        remainingLabel: `${formatDurationTR(monthsLeft)} kaldı`,
+        monthlyAmount,
+        paidCount,
+        totalCount,
+        progressPct,
+        lastYm,
+        sampleTxId: futureOrCurrent[0].id
+      });
+    });
+
+    // Kalan süreye göre en yakın bitenden en uzağa sırala
+    activeDebts.sort((a, b) => a.monthsLeft - b.monthsLeft || b.monthlyAmount - a.monthlyAmount);
+
+    // Ödeme Gücü Değişimi (60 aya kadar gelecek gider dönemleri)
+    const horizon = Math.min(60, Math.max(12, maxMonthsLeft + 1));
+    const monthlyTotals = [];
+    for (let i = 0; i < horizon; i++) {
+      const ym = shiftMonthKey(currentYm, i);
+      const exp = transactions
+        .filter((t) => t.type === 'expense' && getMonthKey(t.due_date) === ym)
+        .reduce((acc, t) => acc + conv(t), 0);
+      monthlyTotals.push({ ym, offset: i, expense: Number(exp.toFixed(2)) });
+    }
+
+    // Ardışık aynı giderli ayları tek dönemde birleştir (Ödedimmi "Ödeme Gücü Değişimi" mantığı)
+    const rawPeriods = [];
+    monthlyTotals.forEach((m) => {
+      if (m.expense <= 0 && rawPeriods.length > 0 && rawPeriods[rawPeriods.length - 1].expense <= 0) {
+        rawPeriods[rawPeriods.length - 1].endYm = m.ym;
+        return;
+      }
+      const prev = rawPeriods[rawPeriods.length - 1];
+      if (prev && Math.abs(prev.expense - m.expense) < 1) {
+        prev.endYm = m.ym;
+      } else {
+        rawPeriods.push({
+          startYm: m.ym,
+          endYm: m.ym,
+          startOffset: m.offset,
+          expense: m.expense
+        });
+      }
+    });
+
+    // Son sıfır gider dönemini (borçsuz dönem) temiz tut, her dönem için sonraki döneme göre Artı Güç hesapla
+    const periods = rawPeriods
+      .filter((p) => p.expense > 0)
+      .map((p, idx, arr) => {
+        const nextExp = idx + 1 < arr.length ? arr[idx + 1].expense : 0;
+        const powerGain = Math.max(0, p.expense - nextExp);
+        return {
+          ...p,
+          periodLabel: `${formatMonthLabel(p.startYm, false)} – ${formatMonthLabel(p.endYm, false)}`,
+          whenLabel: p.startOffset === 0 ? 'Bu Ay' : `${formatDurationTR(p.startOffset)} sonra`,
+          powerGain
+        };
+      });
+
+    return {
+      totalDebt,
+      paidDebt,
+      remainingDebt,
+      remainingDebtPct,
+      maxMonthsLeft,
+      freedomLabel: maxMonthsLeft > 0 ? formatDurationTR(maxMonthsLeft) : 'Borçsuz 🎉',
+      activeDebts,
+      periods
+    };
+  }
+
   function get12MonthProjection(transactions, startYm, baseCurrency) {
     const labels = [], incomes = [], expenses = [], nets = [], cumulative = [];
     let runningNet = 0;
@@ -348,6 +504,9 @@ window.AnalyticsService = (() => {
     summarizeMonth,
     summarizeAllTime,
     getCardCycleSummary,
+    formatDurationTR,
+    getProjection,
+    getDebtFreedomSummary,
     get12MonthProjection,
     getCategoryBreakdown,
     buildSankeyData,
