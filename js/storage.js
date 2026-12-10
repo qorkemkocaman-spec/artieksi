@@ -901,20 +901,6 @@ window.StorageService = (() => {
     return data;
   }
 
-  async function signInWithGoogle() {
-    const client = ensureClient();
-    const redirectUrl = window.location.origin + window.location.pathname;
-    const { data, error } = await client.auth.signInWithOAuth({
-      provider: 'google',
-      options: {
-        redirectTo: redirectUrl,
-        queryParams: { prompt: 'select_account' }
-      }
-    });
-    if (error) throw error;
-    return data;
-  }
-
   async function resetPassword(email) {
     const client = ensureClient();
     const redirectUrl = window.location.origin + window.location.pathname;
@@ -1184,7 +1170,6 @@ window.StorageService = (() => {
     initSupabase,
     signIn,
     signUp,
-    signInWithGoogle,
     resetPassword,
     updatePassword,
     isRecoveryMode,

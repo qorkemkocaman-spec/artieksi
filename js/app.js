@@ -95,7 +95,6 @@
     $('authPassConfirmGroup').style.display = isRecovery ? 'block' : 'none';
     $('authInputPassConfirm').required = isRecovery;
 
-    $('authGoogleSection').style.display = (isLogin || isSignup) ? 'block' : 'none';
     $('btnBackToLogin').style.display = (isReset || isRecovery) ? 'block' : 'none';
 
     if (isLogin) {
@@ -1296,7 +1295,7 @@
       showToast('Hedef silindi');
     });
 
-    // Tam Ekran Giriş, Kayıt, Google ile Giriş & Şifremi Unuttum
+    // Tam Ekran Giriş, Kayıt & Şifremi Unuttum
     document.querySelectorAll('#authModeControl .seg-btn').forEach((b) => {
       b.addEventListener('click', () => setAuthMode(b.dataset.authmode));
     });
@@ -1309,15 +1308,6 @@
     $('btnBackToLogin').addEventListener('click', () => {
       if (S.isRecoveryMode()) S.exitRecoveryMode();
       setAuthMode('login');
-    });
-
-    $('btnGoogleSignIn').addEventListener('click', async () => {
-      showAuthMsg('');
-      try {
-        await S.signInWithGoogle();
-      } catch (err) {
-        showAuthMsg(err.message || 'Google ile giriş başlatılamadı. Supabase Authentication > Providers > Google ayarının açık olduğundan emin olun.', 'error');
-      }
     });
 
     $('authScreenForm').addEventListener('submit', async (e) => {

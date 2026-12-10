@@ -1034,7 +1034,7 @@ html, body {
 }
 
 
-/* Google ile Giriş, Şifremi Unuttum ve Örnek Veri Bandı */
+/* Şifremi Unuttum ve Örnek Veri Bandı */
 .auth-pass-row {
   display: flex;
   justify-content: space-between;
@@ -1060,44 +1060,6 @@ html, body {
   text-decoration: underline;
 }
 
-.auth-divider {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin: 16px 0 12px;
-  color: var(--text-muted);
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.auth-divider::before,
-.auth-divider::after {
-  content: '';
-  flex: 1;
-  height: 1px;
-  background: var(--border);
-}
-
-.btn-google {
-  width: 100%;
-  background: var(--surface-2);
-  color: var(--text);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  padding: 11px 14px;
-  font-size: 14px;
-  font-weight: 700;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-  transition: background 0.15s ease, transform 0.1s ease;
-}
-
-.btn-google:active {
-  transform: scale(0.98);
-}
 
 .sample-banner {
   display: flex;
