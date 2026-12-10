@@ -1,7 +1,7 @@
 // İsterseniz Supabase ve Web Push VAPID bilgilerinizi buraya sabitleyebilirsiniz.
 // Boş bırakırsanız uygulama içindeki "Ayarlar" ekranından güvenle girip kaydedebilirsiniz (public repo için ideal).
 window.ARTIEKSI_CONFIG = {
-  SUPABASE_URL: 'https://hamqdvoujommbkjhphkt.supabase.co/rest/v1/',
+  SUPABASE_URL: 'https://hamqdvoujommbkjhphkt.supabase.co',
   SUPABASE_ANON_KEY: 'sb_publishable_Vp7mHGjdWbvDA9KYuGc8Yg_YB9RhgG1',
   VAPID_PUBLIC_KEY: '',
   DEFAULT_BASE_CURRENCY: 'TRY',
