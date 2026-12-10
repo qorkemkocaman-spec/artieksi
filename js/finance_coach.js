@@ -1,7 +1,7 @@
-// Kişisel Finans Testi (16 Soru / 1600 Puan) ve 5 Adımlı Maddi Gelişim Programı (Yorgan)
+// Kişisel Finans Testi (16 Soru / 1600 Puan) ve 5 Adımlı Finansal Denge Yolculuğu
 window.FinanceCoach = (() => {
   const TEST_KEY = 'artieksi_finance_test_v3';
-  const YORGAN_KEY = 'artieksi_yorgan_progress_v3';
+  const ROADMAP_KEY = 'artieksi_roadmap_progress_v3';
 
   const CATEGORIES = [
     { id: 'budget',     name: 'Bütçe Yönetimi',       color: '#10b981' },
@@ -184,71 +184,71 @@ window.FinanceCoach = (() => {
     }
   ];
 
-  // 5 Adımlı Maddi Gelişim Programı (Yorgan)
-  const YORGAN_STEPS = [
+  // 5 Adımlı ArtıEksi Finansal Denge Yolculuğu
+  const ROADMAP_STEPS = [
     {
       step: 1,
-      title: 'Gerçekle Yüzleş',
+      title: 'Mevcut Durumu Netleştir',
       icon: '🔍',
       color: '#3b82f6',
-      summary: 'Paranın nereye gittiğini görmeden kontrol edemezsin. İlk adım tüm resmi şeffafça ortaya koymak.',
+      summary: 'Gelir ve gider tablonu netleştirmeden denge kurulamaz. İlk adım tüm nakit akışını görünür kılmak.',
       tasks: [
-        { id: 'y1_1', label: 'Tüm düzenli gelirlerini ve maaş gününü ArtıEksi’ye kaydet' },
-        { id: 'y1_2', label: 'Kredi, fatura, abonelik ve kart harcamalarının tamamını gir' },
-        { id: 'y1_3', label: 'Para Haritası ve Sankey akışıyla en büyük 3 gider kalemini tespit et' },
-        { id: 'y1_4', label: '16 soruluk Kişisel Finans Testini çözerek başlangıç skorunu kaydet' }
+        { id: 'r1_1', label: 'Tüm düzenli gelirlerini ve maaş gününü ArtıEksi’ye kaydet' },
+        { id: 'r1_2', label: 'Kredi, fatura, abonelik ve kart harcamalarının tamamını gir' },
+        { id: 'r1_3', label: 'Para Haritası ve Sankey akışıyla en büyük 3 gider kalemini tespit et' },
+        { id: 'r1_4', label: '16 soruluk Kişisel Finans Testini çözerek başlangıç skorunu kaydet' }
       ]
     },
     {
       step: 2,
-      title: 'Borçlardan Kurtul',
-      icon: '⛓️‍💥',
+      title: 'Borç Yükünü Hafiflet',
+      icon: '📉',
       color: '#ef4444',
-      summary: 'Ödeme Gücü Değişimi ekranıyla borç bitiş tarihini netleştir, gereksiz faiz ve abonelikleri sıfırla.',
+      summary: 'Ödeme Gücü Değişimi ekranıyla taksit bitiş takvimini takip et, gereksiz faiz ve abonelikleri azalt.',
       tasks: [
-        { id: 'y2_1', label: 'Kredi kartı ekstrelerini asgari yerine dönem borcunun tamamıyla öde' },
-        { id: 'y2_2', label: 'Kullanmadığın en az 1 dijital abonelik veya sabit gideri iptal et' },
-        { id: 'y2_3', label: 'Ödeme Gücü Değişimi’nde yüksek faizli borçları önceliklendir' },
-        { id: 'y2_4', label: 'Biten her taksitten doğan "Artı Güç" tutarını yeni harcama yerine borca/birikime aktar' }
+        { id: 'r2_1', label: 'Kredi kartı ekstrelerini asgari yerine dönem borcunun tamamıyla öde' },
+        { id: 'r2_2', label: 'Kullanmadığın en az 1 dijital abonelik veya sabit gideri iptal et' },
+        { id: 'r2_3', label: 'Ödeme Gücü Değişimi’nde yüksek faizli borçları önceliklendir' },
+        { id: 'r2_4', label: 'Biten her taksitten doğan "Artı Güç" tutarını yeni harcama yerine borca/birikime aktar' }
       ]
     },
     {
       step: 3,
-      title: 'Zor Günlere Hazırlan',
+      title: 'Güvenlik Yastığı Kur',
       icon: '🛡️',
       color: '#f59e0b',
-      summary: 'Beklenmedik olaylarda yeniden borçlanmamak için güçlü bir güvenlik yastığı kur.',
+      summary: 'Beklenmedik harcamalarda yeniden borçlanmamak için erişilebilir bir acil durum güvencesi oluştur.',
       tasks: [
-        { id: 'y3_1', label: 'Aylık zorunlu temel gider tutarını net olarak hesapla' },
-        { id: 'y3_2', label: 'Enflasyonlu Birikim Planlayıcı’da "Acil Durum Fonu" hedefi oluştur (en az 3–6 aylık gider)' },
-        { id: 'y3_3', label: 'Acil durum fonunu hızlı ulaşılabilir ve enflasyona dirençli araçta tut' },
-        { id: 'y3_4', label: 'Konut, araç ve sağlık/hayat sigortalarının güncelliğini doğrula' }
+        { id: 'r3_1', label: 'Aylık zorunlu temel gider tutarını net olarak hesapla' },
+        { id: 'r3_2', label: 'Enflasyonlu Birikim Planlayıcı’da "Acil Durum Fonu" hedefi oluştur (en az 3–6 aylık gider)' },
+        { id: 'r3_3', label: 'Acil durum fonunu hızlı ulaşılabilir ve enflasyona dirençli araçta tut' },
+        { id: 'r3_4', label: 'Konut, araç ve sağlık/hayat sigortalarının güncelliğini doğrula' }
       ]
     },
     {
       step: 4,
-      title: 'Emekliliğe Doğru',
+      title: 'Birikimi Büyüt ve Yatır',
       icon: '🌱',
       color: '#10b981',
-      summary: 'Borç yükü hafifleyip güvencen hazır olduğunda parayı senin yerine çalışır hale getir.',
+      summary: 'Borç yükü hafifleyip güvencen hazır olduğunda düzenli tasarrufu enflasyon üstü getiriyle büyüt.',
       tasks: [
-        { id: 'y4_1', label: 'Gelirinin en az %15’ini her ay otomatik olarak uzun vadeli yatırıma ayır' },
-        { id: 'y4_2', label: 'BES fon dağılımını veya yatırım sepetini enflasyon üzeri reel getiriye göre düzenle' },
-        { id: 'y4_3', label: 'Yatırımlarını tek bir enstrüman yerine (altın, fon, döviz/hisse) çeşitlendir' },
-        { id: 'y4_4', label: '6 ayda bir "Bugünün Parasıyla Analiz" ile reel alım gücündeki artışı ölç' }
+        { id: 'r4_1', label: 'Gelirinin en az %15’ini her ay düzenli olarak uzun vadeli yatırıma ayır' },
+        { id: 'r4_2', label: 'BES fon dağılımını veya yatırım sepetini enflasyon üzeri reel getiriye göre düzenle' },
+        { id: 'r4_3', label: 'Yatırımlarını tek bir enstrüman yerine (altın, fon, döviz/hisse) çeşitlendir' },
+        { id: 'r4_4', label: '6 ayda bir "Bugünün Parasıyla Analiz" ile reel alım gücündeki artışı ölç' }
       ]
     },
     {
       step: 5,
-      title: 'Paylaş ve Büyüt',
+      title: 'Finansal Özgürlük ve Denge',
       icon: '🕊️',
       color: '#8b5cf6',
-      summary: 'Finansal özgürlük aşaması: pasif gelir üret, sevdiklerinin geleceğini güvenceye al ve paylaş.',
+      summary: 'Uzun vadeli rahatlık aşaması: pasif gelir üret, aile geleceğini güvenceye al ve artıda kal.',
       tasks: [
-        { id: 'y5_1', label: 'Pasif gelir (kira, temettü, fon getirisi vb.) hedefi belirle ve takip et' },
-        { id: 'y5_2', label: 'Çocukların eğitimi veya aile geleceği için ayrı bir uzun vadeli fon kur' },
-        { id: 'y5_3', label: 'Gelirinin belirlediğin bir oranını düzenli sosyal fayda/paylaşım için ayır' },
-        { id: 'y5_4', label: 'Yıllık finansal değerlendirme ile Finans Testi skorunu 1400+ seviyesine taşı' }
+        { id: 'r5_1', label: 'Pasif gelir (kira, temettü, fon getirisi vb.) hedefi belirle ve takip et' },
+        { id: 'r5_2', label: 'Eğitim veya uzun vadeli aile hedefleri için ayrı bir birikim planı kur' },
+        { id: 'r5_3', label: 'Gelirinin belirlediğin bir oranını düzenli sosyal fayda ve paylaşım için ayır' },
+        { id: 'r5_4', label: 'Yıllık değerlendirmeyle Finans Testi skorunu 1400+ seviyesine taşı' }
       ]
     }
   ];
@@ -258,7 +258,7 @@ window.FinanceCoach = (() => {
     if (score >= 1200) return { label: 'Çok İyi', color: '#059669', desc: 'Güçlü bir finansal temeliniz var; ince optimizasyonlarla zirveye çıkabilirsiniz.' };
     if (score >= 900)  return { label: 'İyi', color: '#3b82f6', desc: 'Doğru yoldasınız; zayıf kalan 1–2 alanı güçlendirerek ciddi fark yaratabilirsiniz.' };
     if (score >= 600)  return { label: 'Gelişmekte', color: '#f59e0b', desc: 'Temel farkındalık oluşmuş, düzenli bütçe ve borç planına odaklanma zamanı.' };
-    return { label: 'Başlangıç', color: '#ef4444', desc: 'Hiç sorun değil — 5 Adımlı Yorgan programında 1. adımdan başlayarak hızla toparlayabilirsiniz.' };
+    return { label: 'Başlangıç', color: '#ef4444', desc: 'Hiç sorun değil — 5 Adımlı Finansal Denge Yolculuğunda 1. adımdan başlayarak hızla toparlayabilirsiniz.' };
   }
 
   function evaluateAnswers(answersMap) {
@@ -310,25 +310,25 @@ window.FinanceCoach = (() => {
     return h.length ? h[0] : null;
   }
 
-  function getYorganState() {
-    try { return JSON.parse(localStorage.getItem(YORGAN_KEY) || '{}'); } catch (e) { return {}; }
+  function getRoadmapState() {
+    try { return JSON.parse(localStorage.getItem(ROADMAP_KEY) || '{}'); } catch (e) { return {}; }
   }
 
-  function toggleYorganTask(taskId) {
-    const st = getYorganState();
+  function toggleRoadmapTask(taskId) {
+    const st = getRoadmapState();
     st[taskId] = !st[taskId];
-    localStorage.setItem(YORGAN_KEY, JSON.stringify(st));
+    localStorage.setItem(ROADMAP_KEY, JSON.stringify(st));
     return st;
   }
 
-  function getYorganProgress() {
-    const st = getYorganState();
+  function getRoadmapProgress() {
+    const st = getRoadmapState();
     let totalTasks = 0;
     let doneTasks = 0;
     let activeStepNum = 1;
     let foundIncomplete = false;
 
-    const steps = YORGAN_STEPS.map((s) => {
+    const steps = ROADMAP_STEPS.map((s) => {
       const done = s.tasks.filter((t) => Boolean(st[t.id])).length;
       const total = s.tasks.length;
       totalTasks += total;
@@ -362,11 +362,11 @@ window.FinanceCoach = (() => {
   return {
     CATEGORIES,
     QUESTIONS,
-    YORGAN_STEPS,
+    ROADMAP_STEPS,
     evaluateAnswers,
     getTestHistory,
     getLatestTest,
-    toggleYorganTask,
-    getYorganProgress
+    toggleRoadmapTask,
+    getRoadmapProgress
   };
 })();

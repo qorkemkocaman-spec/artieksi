@@ -315,7 +315,7 @@ window.AnalyticsService = (() => {
       monthlyTotals.push({ ym, offset: i, expense: Number(exp.toFixed(2)) });
     }
 
-    // Ardışık aynı giderli ayları tek dönemde birleştir (Ödedimmi "Ödeme Gücü Değişimi" mantığı)
+    // Ardışık aynı giderli ayları tek dönemde birleştir (Dönemsel Ödeme Gücü Değişimi)
     const rawPeriods = [];
     monthlyTotals.forEach((m) => {
       if (m.expense <= 0 && rawPeriods.length > 0 && rawPeriods[rawPeriods.length - 1].expense <= 0) {

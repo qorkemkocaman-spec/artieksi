@@ -872,7 +872,7 @@
     `).join('');
   }
 
-  // ==================== 4. BİRİKİM, FİNANS TESTİ & YORGAN ====================
+  // ==================== 4. BİRİKİM, FİNANS TESTİ & DENGE YOLCULUĞU ====================
   function syncSavingsSubTabs() {
     document.querySelectorAll('#savingsSubTabControl .seg-btn').forEach((b) => {
       b.classList.toggle('active', b.dataset.stab === savingsSubTab);
@@ -1056,12 +1056,12 @@
       `;
     }
 
-    // 2) 5 Adımlı Yorgan Maddi Gelişim Programı
-    const yp = FC.getYorganProgress();
-    $('lblYorganOverallPill').textContent = `%${yp.overallPct} (${yp.doneTasks}/${yp.totalTasks})`;
-    $('barYorganOverall').style.width = `${yp.overallPct}%`;
+    // 2) 5 Adımlı Finansal Denge Yolculuğu
+    const yp = FC.getRoadmapProgress();
+    $('lblRoadmapOverallPill').textContent = `%${yp.overallPct} (${yp.doneTasks}/${yp.totalTasks})`;
+    $('barRoadmapOverall').style.width = `${yp.overallPct}%`;
 
-    const yEl = $('yorganStepsContainer');
+    const yEl = $('roadmapStepsContainer');
     yEl.innerHTML = yp.steps.map((s) => {
       const badge = s.completed
         ? `<span class="pill pill-primary">Tamamlandı ✓</span>`
@@ -1069,7 +1069,7 @@
           ? `<span class="pill pill-warning">Aktif Adım (${s.done}/${s.total})</span>`
           : `<span class="pill">${s.done}/${s.total}</span>`;
       return `
-        <div class="yorgan-step-card" style="border-left-color:${s.color};">
+        <div class="roadmap-step-card" style="border-left-color:${s.color};">
           <div class="card-title" style="margin-bottom:4px;">
             <span>${s.icon} Adım ${s.step}: ${escapeHtml(s.title)}</span>
             ${badge}
@@ -1077,8 +1077,8 @@
           <p class="hint-text" style="margin:0 0 8px;">${escapeHtml(s.summary)}</p>
           <div>
             ${s.tasks.map((t) => `
-              <label class="yorgan-task-row ${t.checked ? 'done' : ''}">
-                <input type="checkbox" data-yorgan-task="${t.id}" ${t.checked ? 'checked' : ''} />
+              <label class="roadmap-task-row ${t.checked ? 'done' : ''}">
+                <input type="checkbox" data-roadmap-task="${t.id}" ${t.checked ? 'checked' : ''} />
                 <span>${escapeHtml(t.label)}</span>
               </label>
             `).join('')}
@@ -1087,9 +1087,9 @@
       `;
     }).join('');
 
-    yEl.querySelectorAll('[data-yorgan-task]').forEach((chk) => {
+    yEl.querySelectorAll('[data-roadmap-task]').forEach((chk) => {
       chk.addEventListener('change', () => {
-        FC.toggleYorganTask(chk.dataset.yorganTask);
+        FC.toggleRoadmapTask(chk.dataset.roadmapTask);
         renderFinanceCoachPanel();
       });
     });
