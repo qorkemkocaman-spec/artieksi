@@ -5,7 +5,7 @@
 // ============================================================
 window.ARTIEKSI_CONFIG = {
   SUPABASE_URL: 'https://hamqdvoujommbkjhphkt.supabase.co',
-  SUPABASE_ANON_KEY: 'BURAYA_SUPABASE_ANON_KEY_YAPISTIR',
+  SUPABASE_ANON_KEY: 'sb_publishable_Vp7mHGjdWbvDA9KYuGc8Yg_YB9RhgG1',
   VAPID_PUBLIC_KEY: '',
   DEFAULT_BASE_CURRENCY: 'TRY',
   DEFAULT_ANNUAL_INFLATION: 32
