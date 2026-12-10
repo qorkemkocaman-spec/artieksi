@@ -2,6 +2,10 @@
 window.FinanceCoach = (() => {
   const TEST_KEY = 'artieksi_finance_test_v3';
   const ROADMAP_KEY = 'artieksi_roadmap_progress_v3';
+  const UPDATED_AT_KEY = 'artieksi_coach_updated_at_v3';
+  const OWNER_UID_KEY = 'artieksi_coach_uid_v3';
+
+  let syncStatus = { state: 'local', message: '' };
 
   const CATEGORIES = [
     { id: 'budget',     name: 'Bütçe Yönetimi',       color: '#10b981' },
@@ -297,7 +301,15 @@ window.FinanceCoach = (() => {
 
     const history = getTestHistory();
     history.unshift(result);
-    localStorage.setItem(TEST_KEY, JSON.stringify(history.slice(0, 12)));
+    const trimmed = history.slice(0, 12);
+    const nowIso = new Date().toISOString();
+    localStorage.setItem(TEST_KEY, JSON.stringify(trimmed));
+    localStorage.setItem(UPDATED_AT_KEY, nowIso);
+    const cs = window.StorageService ? window.StorageService.getCloudState() : null;
+    if (cs && cs.user) localStorage.setItem(OWNER_UID_KEY, cs.user.id);
+    if (window.StorageService && window.StorageService.pushCoachToCloud) {
+      window.StorageService.pushCoachToCloud(getRawState());
+    }
     return result;
   }
 
@@ -317,8 +329,57 @@ window.FinanceCoach = (() => {
   function toggleRoadmapTask(taskId) {
     const st = getRoadmapState();
     st[taskId] = !st[taskId];
+    const nowIso = new Date().toISOString();
     localStorage.setItem(ROADMAP_KEY, JSON.stringify(st));
+    localStorage.setItem(UPDATED_AT_KEY, nowIso);
+    const cs = window.StorageService ? window.StorageService.getCloudState() : null;
+    if (cs && cs.user) localStorage.setItem(OWNER_UID_KEY, cs.user.id);
+    if (window.StorageService && window.StorageService.pushCoachToCloud) {
+      window.StorageService.pushCoachToCloud(getRawState());
+    }
     return st;
+  }
+
+  function getRawState() {
+    return {
+      test_history: getTestHistory(),
+      roadmap_state: getRoadmapState(),
+      updated_at: localStorage.getItem(UPDATED_AT_KEY) || null,
+      owner_uid: localStorage.getItem(OWNER_UID_KEY) || null
+    };
+  }
+
+  function setRawState(testHistory, roadmapState, updatedAt = null, ownerUid = null) {
+    localStorage.setItem(TEST_KEY, JSON.stringify(Array.isArray(testHistory) ? testHistory.slice(0, 12) : []));
+    localStorage.setItem(ROADMAP_KEY, JSON.stringify(roadmapState && typeof roadmapState === 'object' ? roadmapState : {}));
+    if (updatedAt) localStorage.setItem(UPDATED_AT_KEY, updatedAt);
+    else localStorage.removeItem(UPDATED_AT_KEY);
+    if (ownerUid) localStorage.setItem(OWNER_UID_KEY, ownerUid);
+  }
+
+  function hasLocalData() {
+    const h = getTestHistory();
+    if (h.length > 0) return true;
+    const r = getRoadmapState();
+    return Object.values(r).some(Boolean);
+  }
+
+  function resetForUserSwitch(newUid) {
+    const prevUid = localStorage.getItem(OWNER_UID_KEY);
+    if (prevUid && newUid && prevUid !== newUid) {
+      localStorage.removeItem(TEST_KEY);
+      localStorage.removeItem(ROADMAP_KEY);
+      localStorage.removeItem(UPDATED_AT_KEY);
+    }
+    if (newUid) localStorage.setItem(OWNER_UID_KEY, newUid);
+  }
+
+  function setSyncStatus(state, message = '') {
+    syncStatus = { state, message };
+  }
+
+  function getSyncStatus() {
+    return { ...syncStatus };
   }
 
   function getRoadmapProgress() {
@@ -367,6 +428,12 @@ window.FinanceCoach = (() => {
     getTestHistory,
     getLatestTest,
     toggleRoadmapTask,
-    getRoadmapProgress
+    getRoadmapProgress,
+    getRawState,
+    setRawState,
+    hasLocalData,
+    resetForUserSwitch,
+    setSyncStatus,
+    getSyncStatus
   };
 })();

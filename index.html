@@ -337,10 +337,14 @@
 
       <!-- 4B. KİŞİSEL FİNANS TESTİ (16 SORU) & 5 ADIMLI FİNANSAL DENGE YOLCULUĞU -->
       <div id="savingsCoachPanel" style="display:none;">
+        <div id="coachSyncNoticeSlot"></div>
         <div class="card">
           <div class="card-title">
             <span>📊 Kişisel Finans Testi (16 Soru)</span>
-            <button id="btnStartFinanceTest" class="btn btn-primary btn-sm">Testi Başlat</button>
+            <div style="display:flex; align-items:center; gap:6px;">
+              <span id="lblCoachSyncPill" class="pill pill-primary" style="font-size:10.5px;">☁️ Bulut Senkron</span>
+              <button id="btnStartFinanceTest" class="btn btn-primary btn-sm">Testi Başlat</button>
+            </div>
           </div>
           <div id="financeTestSummaryBox"></div>
         </div>

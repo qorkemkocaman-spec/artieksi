@@ -15,6 +15,7 @@ window.StorageService = (() => {
 
   let supabaseClient = null;
   let realtimeChannel = null;
+  let coachRealtimeChannel = null;
   let authSubRegistered = false;
   let recoveryMode = false;
   let cloudState = {
@@ -1057,6 +1058,10 @@ window.StorageService = (() => {
       supabaseClient.removeChannel(realtimeChannel);
       realtimeChannel = null;
     }
+    if (coachRealtimeChannel && supabaseClient) {
+      supabaseClient.removeChannel(coachRealtimeChannel);
+      coachRealtimeChannel = null;
+    }
     recoveryMode = false;
     if (supabaseClient) await supabaseClient.auth.signOut();
     cloudState = { connected: false, user: null, groups: [], group: null, members: [] };
@@ -1116,6 +1121,7 @@ window.StorageService = (() => {
       await refreshGroupMembers(cloudState.group.id);
       await pullFromCloud();
       subscribeRealtime(cloudState.group.id);
+      subscribeCoachRealtime(cloudState.user.id);
     }
   }
 
@@ -1148,6 +1154,7 @@ window.StorageService = (() => {
     if (Array.isArray(cats)) {
       replaceGroupCategories(gid, cats.map((c) => ({ id: c.id, group_id: gid, type: c.type, name: c.name, subs: c.subcategories || [], color: c.color })));
     }
+    await pullCoachFromCloud(false, false);
     notifyChange();
   }
 
@@ -1253,6 +1260,123 @@ window.StorageService = (() => {
       .subscribe();
   }
 
+
+  // ==================== FİNANS TESTİ & DENGE YOLCULUĞU BULUT SENKRONU ====================
+  function isMissingCoachTableError(err) {
+    if (!err) return false;
+    const msg = String(err.message || err.details || '').toLowerCase();
+    const code = String(err.code || '');
+    return code === '42P01' || code === 'PGRST205' || msg.includes('finance_coach_state') && (msg.includes('does not exist') || msg.includes('not find'));
+  }
+
+  async function pullCoachFromCloud(forceCloud = false, shouldNotify = true) {
+    const FC = window.FinanceCoach;
+    if (!supabaseClient || !cloudState.user || !FC) return { ok: false };
+
+    const uid = cloudState.user.id;
+    FC.resetForUserSwitch(uid);
+
+    try {
+      const { data, error } = await supabaseClient
+        .from('finance_coach_state')
+        .select('test_history, roadmap_state, updated_at')
+        .eq('user_id', uid)
+        .maybeSingle();
+
+      if (error) {
+        if (isMissingCoachTableError(error)) {
+          FC.setSyncStatus('table_missing', 'Supabase SQL tablosu (finance_coach_state) henüz oluşturulmamış.');
+        } else {
+          FC.setSyncStatus('error', error.message || 'Senkronizasyon hatası');
+        }
+        if (shouldNotify) notifyChange();
+        return { ok: false, error };
+      }
+
+      const local = FC.getRawState();
+      if (data) {
+        const cloudMs = data.updated_at ? new Date(data.updated_at).getTime() : 0;
+        const localMs = local.updated_at ? new Date(local.updated_at).getTime() : 0;
+
+        if (forceCloud || !local.updated_at || cloudMs >= localMs) {
+          FC.setRawState(data.test_history || [], data.roadmap_state || {}, data.updated_at, uid);
+          FC.setSyncStatus('synced', '');
+        } else {
+          // Çevrimdışıyken yapılan daha yeni yerel değişiklikleri buluta gönder
+          await pushCoachToCloud(local, false);
+        }
+      } else if (FC.hasLocalData()) {
+        // Bulutta kayıt yok ama cihazda mevcut test/yolculuk verisi var -> buluta taşı
+        await pushCoachToCloud(local, false);
+      } else {
+        FC.setSyncStatus('synced', '');
+      }
+
+      if (shouldNotify) notifyChange();
+      return { ok: true };
+    } catch (err) {
+      FC.setSyncStatus('error', err.message || 'Bağlantı hatası');
+      if (shouldNotify) notifyChange();
+      return { ok: false, error: err };
+    }
+  }
+
+  async function pushCoachToCloud(rawState = null, shouldNotify = true) {
+    const FC = window.FinanceCoach;
+    if (!FC) return { ok: false };
+    if (!supabaseClient || !cloudState.user) {
+      FC.setSyncStatus('local', '');
+      return { ok: false, offline: true };
+    }
+
+    const payload = rawState || FC.getRawState();
+    const uid = cloudState.user.id;
+    const updatedAt = payload.updated_at || new Date().toISOString();
+    FC.setSyncStatus('syncing', '');
+
+    try {
+      const { error } = await supabaseClient
+        .from('finance_coach_state')
+        .upsert({
+          user_id: uid,
+          test_history: Array.isArray(payload.test_history) ? payload.test_history : [],
+          roadmap_state: payload.roadmap_state && typeof payload.roadmap_state === 'object' ? payload.roadmap_state : {},
+          updated_at: updatedAt
+        }, { onConflict: 'user_id' });
+
+      if (error) {
+        if (isMissingCoachTableError(error)) {
+          FC.setSyncStatus('table_missing', 'Supabase SQL tablosu (finance_coach_state) henüz oluşturulmamış.');
+        } else {
+          FC.setSyncStatus('error', error.message || 'Kaydedilemedi');
+        }
+        if (shouldNotify) notifyChange();
+        return { ok: false, error };
+      }
+
+      FC.setSyncStatus('synced', '');
+      if (shouldNotify) notifyChange();
+      return { ok: true };
+    } catch (err) {
+      FC.setSyncStatus('error', err.message || 'Bağlantı hatası');
+      if (shouldNotify) notifyChange();
+      return { ok: false, error: err };
+    }
+  }
+
+  function subscribeCoachRealtime(userId) {
+    if (!supabaseClient || !userId) return;
+    if (coachRealtimeChannel) supabaseClient.removeChannel(coachRealtimeChannel);
+    coachRealtimeChannel = supabaseClient
+      .channel(`artieksi-coach-${userId}`)
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'finance_coach_state', filter: `user_id=eq.${userId}` },
+        () => pullCoachFromCloud(true, true)
+      )
+      .subscribe();
+  }
+
   function getCloudState() {
     return cloudState;
   }
@@ -1309,6 +1433,8 @@ window.StorageService = (() => {
     exitRecoveryMode,
     signOut,
     pullFromCloud,
+    pullCoachFromCloud,
+    pushCoachToCloud,
     uploadLocalToCloud,
     joinSharedGroup,
     getCloudState,

@@ -1010,6 +1010,32 @@
   }
 
   function renderFinanceCoachPanel() {
+    // Bulut senkronizasyon durumu göstergesi
+    const st = FC.getSyncStatus();
+    const syncPill = $('lblCoachSyncPill');
+    const noticeSlot = $('coachSyncNoticeSlot');
+    if (st.state === 'synced') {
+      syncPill.textContent = '☁️ Bulut Senkron';
+      syncPill.className = 'pill pill-primary';
+      noticeSlot.innerHTML = '';
+    } else if (st.state === 'syncing') {
+      syncPill.textContent = '⏳ Eşitleniyor...';
+      syncPill.className = 'pill pill-info';
+      noticeSlot.innerHTML = '';
+    } else if (st.state === 'table_missing') {
+      syncPill.textContent = '⚠️ SQL Eksik';
+      syncPill.className = 'pill pill-warning';
+      noticeSlot.innerHTML = `<div class="alert-banner"><span>⚠️ Cihazlar arası test ve yolculuk senkronu için Supabase SQL Editor’de <strong>finance_coach_state</strong> tablosunu oluşturun. Şimdilik veriler cihazınızda güvenle saklanır.</span></div>`;
+    } else if (st.state === 'error') {
+      syncPill.textContent = '⚠️ Senkron Hatası';
+      syncPill.className = 'pill pill-danger';
+      noticeSlot.innerHTML = '';
+    } else {
+      syncPill.textContent = 'Yerel';
+      syncPill.className = 'pill';
+      noticeSlot.innerHTML = '';
+    }
+
     // 1) Kişisel Finans Testi Özeti
     const latest = FC.getLatestTest();
     const hist = FC.getTestHistory();

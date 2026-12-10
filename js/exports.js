@@ -207,6 +207,8 @@ window.ExportService = (() => {
       transactions: window.StorageService.getLocalTransactions(),
       cards: window.StorageService.getLocalCards(),
       goals: window.StorageService.getLocalGoals(),
+      financeTestHistory: window.FinanceCoach ? window.FinanceCoach.getTestHistory() : [],
+      roadmapState: window.FinanceCoach ? window.FinanceCoach.getRoadmapState() : {},
       rates: window.CurrencyService.getRates(),
       baseCurrency: window.CurrencyService.getBaseCurrency()
     };
@@ -224,6 +226,17 @@ window.ExportService = (() => {
           window.StorageService.replaceGroupTransactions(gid, parsed.transactions);
           if (Array.isArray(parsed.cards)) window.StorageService.replaceGroupCards(gid, parsed.cards);
           if (Array.isArray(parsed.goals)) window.StorageService.replaceGroupGoals(gid, parsed.goals);
+          if (window.FinanceCoach && (Array.isArray(parsed.financeTestHistory) || parsed.roadmapState)) {
+            const nowIso = new Date().toISOString();
+            const cs = window.StorageService.getCloudState();
+            window.FinanceCoach.setRawState(
+              Array.isArray(parsed.financeTestHistory) ? parsed.financeTestHistory : window.FinanceCoach.getTestHistory(),
+              parsed.roadmapState || window.FinanceCoach.getRoadmapState(),
+              nowIso,
+              cs && cs.user ? cs.user.id : null
+            );
+            window.StorageService.pushCoachToCloud(window.FinanceCoach.getRawState());
+          }
           resolve(parsed.transactions.length);
         } catch (err) {
           reject(err);
