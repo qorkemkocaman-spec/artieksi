@@ -62,7 +62,19 @@
     const cs = S.getCloudState();
     const inRecovery = S.isRecoveryMode();
     const loggedIn = !inRecovery && Boolean(cs.connected && cs.user && cs.group);
+    const splashEl = $('bootSplash');
 
+    // Henüz oturum kontrolü bitmediyse ve önbellekte kayıtlı oturum yoksa giriş ekranını parlatma
+    if (!loggedIn && !inRecovery && !S.isAuthChecked()) {
+      if (splashEl) splashEl.classList.remove('app-hidden');
+      $('authScreen').classList.add('app-hidden');
+      $('appTopBar').classList.add('app-hidden');
+      $('appMainShell').classList.add('app-hidden');
+      $('appBottomNav').classList.add('app-hidden');
+      return;
+    }
+
+    if (splashEl) splashEl.classList.add('app-hidden');
     $('authScreen').classList.toggle('app-hidden', loggedIn);
     $('appTopBar').classList.toggle('app-hidden', !loggedIn);
     $('appMainShell').classList.toggle('app-hidden', !loggedIn);
@@ -101,6 +113,7 @@
     $('authInputPass').setAttribute('autocomplete', (isSignup || isRecovery) ? 'new-password' : 'current-password');
 
     $('authPassConfirmGroup').style.display = isRecovery ? 'block' : 'none';
+    $('authRememberGroup').style.display = (isLogin || isSignup) ? 'flex' : 'none';
     $('authInputPassConfirm').required = isRecovery;
 
     $('btnBackToLogin').style.display = (isReset || isRecovery) ? 'block' : 'none';
@@ -197,7 +210,12 @@
     const badge = $('btnSyncBadge');
     const lbl = $('lblSyncStatus');
     const pill = $('settingsCloudPill');
-    if (cs.connected && cs.group) {
+    if (cs.connected && cs.group && cs.offlineCached) {
+      badge.classList.remove('online');
+      lbl.textContent = 'Çevrimdışı';
+      pill.textContent = 'Çevrimdışı Önbellek';
+      pill.className = 'pill pill-warning';
+    } else if (cs.connected && cs.group) {
       badge.classList.add('online');
       lbl.textContent = cs.members.length > 1 ? `Ortak (${cs.members.length})` : 'Bulut';
       pill.textContent = 'Bulut Bağlı • Canlı';
@@ -1906,7 +1924,8 @@
 
       try {
         if (authMode === 'signup') {
-          const res = await S.signUp(email, pass, name);
+          const remember = Boolean($('chkRememberMe').checked);
+          const res = await S.signUp(email, pass, name, remember);
           if (res.session) {
             showToast('Hesap oluşturuldu, hoş geldiniz!');
           } else {
@@ -1923,7 +1942,8 @@
           setAuthMode('login');
           showToast('Şifreniz başarıyla güncellendi!');
         } else {
-          await S.signIn(email, pass);
+          const remember = Boolean($('chkRememberMe').checked);
+          await S.signIn(email, pass, remember);
           showToast('Hoş geldiniz!');
         }
       } catch (err) {
@@ -2198,11 +2218,23 @@
     populateAllCurrencySelects();
     registerSW();
     bindEvents();
+
+    // Beni Hatırla & kayıtlı e-posta tercihini forma uygula
+    $('chkRememberMe').checked = S.getRememberMe();
+    const savedEmail = S.getRememberedEmail();
+    if (savedEmail) $('authInputEmail').value = savedEmail;
+
     S.onChange(() => renderAll());
+
+    // Kayıtlı oturum varsa 0 ms içinde doğrudan uygulamayı aç (giriş ekranı gösterme)
+    const restoredInstantly = S.restoreCachedSessionSync();
+    renderAll();
 
     C.fetchLiveRates().then(() => renderAll());
     await S.initSupabase();
-    renderAll();
+    if (!restoredInstantly || !S.getCloudState().connected) {
+      renderAll();
+    }
   }
 
   document.addEventListener('DOMContentLoaded', boot);

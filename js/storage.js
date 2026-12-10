@@ -10,16 +10,24 @@ window.StorageService = (() => {
     CAT_OVERRIDES: 'artieksi_cat_overrides_v3',
     SAVINGS_HIST: 'artieksi_savings_history_v3',
     SUPA: 'artieksi_supabase_cfg_v1',
-    SETTINGS: 'artieksi_settings_v1'
+    SETTINGS: 'artieksi_settings_v1',
+    REMEMBER_ME: 'artieksi_remember_me_v1',
+    REMEMBER_EMAIL: 'artieksi_remember_email_v1',
+    CACHED_CLOUD: 'artieksi_cached_cloud_v1',
+    AUTH_TOKEN_KEY: 'artieksi-auth-session-v1'
   };
 
   let supabaseClient = null;
   let realtimeChannel = null;
   let coachRealtimeChannel = null;
   let authSubRegistered = false;
+  let lifecycleRegistered = false;
   let recoveryMode = false;
+  let authChecked = false;
+  let syncInProgress = false;
   let cloudState = {
     connected: false,
+    offlineCached: false,
     user: null,
     groups: [],
     group: null,
@@ -910,13 +918,241 @@ window.StorageService = (() => {
     return supabaseClient;
   }
 
-  function ensureClient() {
+  // ==================== BENİ HATIRLA & iOS KALICI OTURUM YEDEĞİ ====================
+  const IDB_NAME = 'artieksi_auth_backup_db';
+  const IDB_STORE = 'kv';
+
+  function idbOpen() {
+    return new Promise((resolve, reject) => {
+      if (!window.indexedDB) return resolve(null);
+      try {
+        const req = window.indexedDB.open(IDB_NAME, 1);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains(IDB_STORE)) db.createObjectStore(IDB_STORE);
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => resolve(null);
+      } catch (e) {
+        resolve(null);
+      }
+    });
+  }
+
+  async function idbGet(key) {
+    try {
+      const db = await idbOpen();
+      if (!db) return null;
+      return await new Promise((resolve) => {
+        const tx = db.transaction(IDB_STORE, 'readonly');
+        const req = tx.objectStore(IDB_STORE).get(key);
+        req.onsuccess = () => resolve(req.result ?? null);
+        req.onerror = () => resolve(null);
+      });
+    } catch (e) {
+      return null;
+    }
+  }
+
+  async function idbSet(key, value) {
+    try {
+      const db = await idbOpen();
+      if (!db) return;
+      await new Promise((resolve) => {
+        const tx = db.transaction(IDB_STORE, 'readwrite');
+        tx.objectStore(IDB_STORE).put(value, key);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+      });
+    } catch (e) {}
+  }
+
+  async function idbDel(key) {
+    try {
+      const db = await idbOpen();
+      if (!db) return;
+      await new Promise((resolve) => {
+        const tx = db.transaction(IDB_STORE, 'readwrite');
+        tx.objectStore(IDB_STORE).delete(key);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+      });
+    } catch (e) {}
+  }
+
+  function getRememberMe() {
+    try {
+      const val = localStorage.getItem(KEYS.REMEMBER_ME);
+      return val === null ? true : val === '1';
+    } catch (e) {
+      return true;
+    }
+  }
+
+  function setRememberMe(flag) {
+    const on = Boolean(flag);
+    try {
+      localStorage.setItem(KEYS.REMEMBER_ME, on ? '1' : '0');
+    } catch (e) {}
+    if (!on) {
+      clearCachedCloudSnapshot();
+    }
+  }
+
+  function getRememberedEmail() {
+    try { return localStorage.getItem(KEYS.REMEMBER_EMAIL) || ''; } catch (e) { return ''; }
+  }
+
+  function setRememberedEmail(email) {
+    try {
+      if (email && getRememberMe()) localStorage.setItem(KEYS.REMEMBER_EMAIL, email.trim());
+      else localStorage.removeItem(KEYS.REMEMBER_EMAIL);
+    } catch (e) {}
+  }
+
+  function saveCachedCloudSnapshot() {
+    if (!getRememberMe()) return;
+    if (!cloudState.user || !cloudState.group) return;
+    const snap = {
+      user: {
+        id: cloudState.user.id,
+        email: cloudState.user.email,
+        user_metadata: cloudState.user.user_metadata || {}
+      },
+      groups: cloudState.groups || [],
+      group: cloudState.group,
+      members: cloudState.members || [],
+      savedAt: new Date().toISOString()
+    };
+    const raw = JSON.stringify(snap);
+    try { localStorage.setItem(KEYS.CACHED_CLOUD, raw); } catch (e) {}
+    idbSet(KEYS.CACHED_CLOUD, raw);
+  }
+
+  function clearCachedCloudSnapshot() {
+    try { localStorage.removeItem(KEYS.CACHED_CLOUD); } catch (e) {}
+    idbDel(KEYS.CACHED_CLOUD);
+    idbDel(KEYS.AUTH_TOKEN_KEY);
+  }
+
+  function hasStoredAuthToken() {
+    try {
+      const primary = getRememberMe() ? localStorage : sessionStorage;
+      if (primary.getItem(KEYS.AUTH_TOKEN_KEY)) return true;
+      // Önceki sürümlerde (v3.4 ve öncesi) Supabase varsayılan sb-*-auth-token anahtarını da kontrol et
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith('sb-') && k.endsWith('-auth-token') && localStorage.getItem(k)) return true;
+      }
+    } catch (e) {}
+    return false;
+  }
+
+  // Önceki sürümlerdeki sb-*-auth-token anahtarını yeni kalıcı anahtara bir kez taşı
+  function migrateLegacySupabaseToken() {
+    try {
+      if (localStorage.getItem(KEYS.AUTH_TOKEN_KEY)) return;
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith('sb-') && k.endsWith('-auth-token')) {
+          const val = localStorage.getItem(k);
+          if (val) {
+            localStorage.setItem(KEYS.AUTH_TOKEN_KEY, val);
+            idbSet(KEYS.AUTH_TOKEN_KEY, val);
+            break;
+          }
+        }
+      }
+    } catch (e) {}
+  }
+
+  // Açılışta 0 ms gecikmeyle kayıtlı oturumu geri yükle (giriş ekranı parlamasını önler)
+  function restoreCachedSessionSync() {
+    if (window.location.hash.includes('type=recovery')) {
+      recoveryMode = true;
+      return false;
+    }
+    migrateLegacySupabaseToken();
+    if (!getRememberMe()) return false;
+    if (!hasStoredAuthToken()) return false;
+    try {
+      const raw = localStorage.getItem(KEYS.CACHED_CLOUD);
+      if (!raw) return false;
+      const snap = JSON.parse(raw);
+      if (snap && snap.user && snap.group) {
+        cloudState = {
+          connected: true,
+          offlineCached: !navigator.onLine,
+          user: snap.user,
+          groups: Array.isArray(snap.groups) && snap.groups.length ? snap.groups : [snap.group],
+          group: snap.group,
+          members: Array.isArray(snap.members) ? snap.members : []
+        };
+        localStorage.setItem(KEYS.ACTIVE_GROUP, snap.group.id);
+        return true;
+      }
+    } catch (e) {}
+    return false;
+  }
+
+  // Beni Hatırla açıkken localStorage + IndexedDB, kapalıyken sadece sessionStorage kullanan adaptör
+  function createAuthStorageAdapter() {
+    return {
+      getItem: (key) => {
+        try {
+          if (getRememberMe()) {
+            return localStorage.getItem(key) ?? sessionStorage.getItem(key);
+          }
+          return sessionStorage.getItem(key);
+        } catch (e) {
+          return null;
+        }
+      },
+      setItem: (key, value) => {
+        try {
+          if (getRememberMe()) {
+            localStorage.setItem(key, value);
+            sessionStorage.removeItem(key);
+            if (key === KEYS.AUTH_TOKEN_KEY) idbSet(KEYS.AUTH_TOKEN_KEY, value);
+          } else {
+            sessionStorage.setItem(key, value);
+            localStorage.removeItem(key);
+            if (key === KEYS.AUTH_TOKEN_KEY) idbDel(KEYS.AUTH_TOKEN_KEY);
+          }
+        } catch (e) {}
+      },
+      removeItem: (key) => {
+        try {
+          localStorage.removeItem(key);
+          sessionStorage.removeItem(key);
+          if (key === KEYS.AUTH_TOKEN_KEY) idbDel(KEYS.AUTH_TOKEN_KEY);
+        } catch (e) {}
+      }
+    };
+  }
+
+  function createSupabaseInstance(cfg) {
+    return window.supabase.createClient(cfg.url, cfg.anonKey, {
+      auth: {
+        persistSession: true,
+        autoRefreshToken: true,
+        detectSessionInUrl: true,
+        storageKey: KEYS.AUTH_TOKEN_KEY,
+        storage: createAuthStorageAdapter()
+      }
+    });
+  }
+
+  function ensureClient(forceRecreate = false) {
     const cfg = getSupabaseConfig();
     if (!cfg.url || !cfg.anonKey) {
       throw new Error('Sunucu bağlantısı henüz tamamlanmamış. js/config.js içine SUPABASE_ANON_KEY değerini ekleyin.');
     }
     if (!window.supabase) throw new Error('Supabase istemcisi yüklenemedi. İnternet bağlantınızı kontrol edin.');
-    if (!supabaseClient) supabaseClient = window.supabase.createClient(cfg.url, cfg.anonKey);
+    if (!supabaseClient || forceRecreate) {
+      supabaseClient = createSupabaseInstance(cfg);
+      authSubRegistered = false;
+    }
     return supabaseClient;
   }
 
@@ -932,87 +1168,182 @@ window.StorageService = (() => {
     return recoveryMode;
   }
 
+  function isAuthChecked() {
+    return authChecked;
+  }
+
   function exitRecoveryMode() {
     recoveryMode = false;
     cleanAuthUrl();
     notifyChange();
   }
 
+  function registerAuthSubscription() {
+    if (!supabaseClient || authSubRegistered) return;
+    authSubRegistered = true;
+    supabaseClient.auth.onAuthStateChange((event, session) => {
+      if (event === 'PASSWORD_RECOVERY') {
+        recoveryMode = true;
+        cloudState.user = session ? session.user : null;
+        authChecked = true;
+        notifyChange();
+        return;
+      }
+      if ((event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED') && session && session.user && !recoveryMode) {
+        const alreadyLoaded = cloudState.connected && !cloudState.offlineCached && cloudState.user && cloudState.user.id === session.user.id && cloudState.group;
+        cloudState.user = session.user;
+        cloudState.connected = true;
+        cloudState.offlineCached = false;
+        cleanAuthUrl();
+        if (!alreadyLoaded && !syncInProgress) {
+          setTimeout(() => {
+            loadUserGroupsAndSync().then(() => notifyChange()).catch((e) => console.warn('Background sync retry:', e));
+          }, 0);
+        }
+      }
+      if (event === 'SIGNED_OUT') {
+        recoveryMode = false;
+        clearCachedCloudSnapshot();
+        cloudState = { connected: false, offlineCached: false, user: null, groups: [], group: null, members: [] };
+        authChecked = true;
+        notifyChange();
+      }
+    });
+  }
+
+  function registerLifecycleHandlers() {
+    if (lifecycleRegistered) return;
+    lifecycleRegistered = true;
+
+    const resumeSync = async () => {
+      if (!supabaseClient || recoveryMode) return;
+      try {
+        if (supabaseClient.auth.startAutoRefresh) supabaseClient.auth.startAutoRefresh();
+      } catch (e) {}
+      if (cloudState.user && navigator.onLine && !syncInProgress) {
+        try {
+          await loadUserGroupsAndSync();
+          cloudState.offlineCached = false;
+          notifyChange();
+        } catch (e) {
+          console.warn('Resume sync deferred:', e);
+        }
+      }
+    };
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        resumeSync();
+      }
+    });
+    window.addEventListener('online', resumeSync);
+  }
+
   async function initSupabase() {
     const cfg = getSupabaseConfig();
+    registerLifecycleHandlers();
+
+    if (window.location.hash.includes('type=recovery')) {
+      recoveryMode = true;
+    }
+
+    // iOS WebKit localStorage'ı temizlediyse IndexedDB yedeğinden oturumu geri yükle
+    if (getRememberMe()) {
+      migrateLegacySupabaseToken();
+      try {
+        if (!localStorage.getItem(KEYS.AUTH_TOKEN_KEY)) {
+          const idbToken = await idbGet(KEYS.AUTH_TOKEN_KEY);
+          if (idbToken) localStorage.setItem(KEYS.AUTH_TOKEN_KEY, idbToken);
+        }
+        if (!localStorage.getItem(KEYS.CACHED_CLOUD)) {
+          const idbSnap = await idbGet(KEYS.CACHED_CLOUD);
+          if (idbSnap) localStorage.setItem(KEYS.CACHED_CLOUD, idbSnap);
+        }
+      } catch (e) {}
+    }
+
+    const hadCached = Boolean(cloudState.connected && cloudState.user && cloudState.group) || restoreCachedSessionSync();
+
     if (!cfg.url || !cfg.anonKey || !window.supabase) {
-      cloudState = { connected: false, user: null, groups: [], group: null, members: [] };
+      if (!hadCached) {
+        cloudState = { connected: false, offlineCached: false, user: null, groups: [], group: null, members: [] };
+      } else {
+        cloudState.offlineCached = true;
+      }
+      authChecked = true;
+      notifyChange();
       return cloudState;
     }
 
     try {
-      if (window.location.hash.includes('type=recovery')) {
-        recoveryMode = true;
-      }
+      supabaseClient = createSupabaseInstance(cfg);
+      registerAuthSubscription();
 
-      supabaseClient = window.supabase.createClient(cfg.url, cfg.anonKey);
+      const { data: { session }, error: sessErr } = await supabaseClient.auth.getSession();
 
-      if (!authSubRegistered) {
-        authSubRegistered = true;
-        supabaseClient.auth.onAuthStateChange((event, session) => {
-          if (event === 'PASSWORD_RECOVERY') {
-            recoveryMode = true;
-            cloudState.user = session ? session.user : null;
-            notifyChange();
-            return;
-          }
-          if (event === 'SIGNED_IN' && session && session.user && !recoveryMode) {
-            const alreadyLoaded = cloudState.connected && cloudState.user && cloudState.user.id === session.user.id && cloudState.group;
-            cloudState.user = session.user;
-            cloudState.connected = true;
-            cleanAuthUrl();
-            if (!alreadyLoaded) {
-              setTimeout(() => {
-                loadUserGroupsAndSync().then(() => notifyChange()).catch((e) => console.error('OAuth sync error:', e));
-              }, 0);
-            }
-          }
-          if (event === 'SIGNED_OUT') {
-            recoveryMode = false;
-            cloudState = { connected: false, user: null, groups: [], group: null, members: [] };
-            notifyChange();
-          }
-        });
-      }
-
-      const { data: { session } } = await supabaseClient.auth.getSession();
       if (session && session.user) {
         cloudState.user = session.user;
         cloudState.connected = true;
+        cloudState.offlineCached = false;
         if (!recoveryMode) {
           cleanAuthUrl();
-          await loadUserGroupsAndSync();
+          try {
+            await loadUserGroupsAndSync();
+          } catch (syncErr) {
+            console.warn('Initial cloud sync failed, keeping cached session:', syncErr);
+            if (cloudState.group) {
+              cloudState.offlineCached = true;
+            } else {
+              throw syncErr;
+            }
+          }
         }
+      } else if (sessErr && hadCached && !navigator.onLine) {
+        // Çevrimdışıyken oturumu düşürme, yerel önbellekle devam et
+        cloudState.offlineCached = true;
       } else {
-        cloudState = { connected: false, user: null, groups: [], group: null, members: [] };
+        // Geçerli token gerçekten yok -> temiz çıkış
+        clearCachedCloudSnapshot();
+        cloudState = { connected: false, offlineCached: false, user: null, groups: [], group: null, members: [] };
       }
     } catch (err) {
       console.error('Supabase init error:', err);
-      cloudState = { connected: false, user: null, groups: [], group: null, members: [] };
+      if (hadCached && cloudState.user && cloudState.group) {
+        cloudState.connected = true;
+        cloudState.offlineCached = true;
+      } else {
+        cloudState = { connected: false, offlineCached: false, user: null, groups: [], group: null, members: [] };
+      }
     }
+
+    authChecked = true;
     notifyChange();
     return cloudState;
   }
 
-  async function signIn(email, password) {
-    const client = ensureClient();
+  async function signIn(email, password, rememberMe = true) {
+    setRememberMe(rememberMe);
+    setRememberedEmail(rememberMe ? email : '');
+    const client = ensureClient(true);
+    registerAuthSubscription();
     const { data, error } = await client.auth.signInWithPassword({ email, password });
     if (error) throw error;
     recoveryMode = false;
     cloudState.user = data.user;
     cloudState.connected = true;
+    cloudState.offlineCached = false;
     await loadUserGroupsAndSync();
+    saveCachedCloudSnapshot();
+    authChecked = true;
     notifyChange();
     return cloudState;
   }
 
-  async function signUp(email, password, displayName) {
-    const client = ensureClient();
+  async function signUp(email, password, displayName, rememberMe = true) {
+    setRememberMe(rememberMe);
+    setRememberedEmail(rememberMe ? email : '');
+    const client = ensureClient(true);
+    registerAuthSubscription();
     const { data, error } = await client.auth.signUp({
       email,
       password,
@@ -1023,7 +1354,10 @@ window.StorageService = (() => {
       recoveryMode = false;
       cloudState.user = data.user;
       cloudState.connected = true;
+      cloudState.offlineCached = false;
       await loadUserGroupsAndSync(displayName);
+      saveCachedCloudSnapshot();
+      authChecked = true;
       notifyChange();
     }
     return data;
@@ -1047,7 +1381,9 @@ window.StorageService = (() => {
     if (data && data.user) {
       cloudState.user = data.user;
       cloudState.connected = true;
+      cloudState.offlineCached = false;
       await loadUserGroupsAndSync();
+      saveCachedCloudSnapshot();
     }
     notifyChange();
     return data;
@@ -1063,65 +1399,87 @@ window.StorageService = (() => {
       coachRealtimeChannel = null;
     }
     recoveryMode = false;
-    if (supabaseClient) await supabaseClient.auth.signOut();
-    cloudState = { connected: false, user: null, groups: [], group: null, members: [] };
+    clearCachedCloudSnapshot();
+    try {
+      localStorage.removeItem(KEYS.AUTH_TOKEN_KEY);
+      sessionStorage.removeItem(KEYS.AUTH_TOKEN_KEY);
+    } catch (e) {}
+    if (supabaseClient) {
+      try { await supabaseClient.auth.signOut(); } catch (e) {}
+    }
+    cloudState = { connected: false, offlineCached: false, user: null, groups: [], group: null, members: [] };
+    authChecked = true;
     notifyChange();
   }
 
   async function refreshGroupMembers(groupId) {
     if (!supabaseClient) return;
-    const { data: membersData } = await supabaseClient.from('group_members').select('*').eq('group_id', groupId);
-    cloudState.members = membersData || [];
+    const { data: membersData, error } = await supabaseClient.from('group_members').select('*').eq('group_id', groupId);
+    if (!error && Array.isArray(membersData)) {
+      cloudState.members = membersData;
+    }
   }
 
   async function loadUserGroupsAndSync(preferredName = '') {
     if (!supabaseClient || !cloudState.user) return;
-    const { data: memberships } = await supabaseClient
-      .from('group_members')
-      .select('group_id, role, display_name')
-      .eq('user_id', cloudState.user.id);
+    if (syncInProgress) return;
+    syncInProgress = true;
+    try {
+      const { data: memberships, error: memErr } = await supabaseClient
+        .from('group_members')
+        .select('group_id, role, display_name')
+        .eq('user_id', cloudState.user.id);
 
-    const groupIds = (memberships || []).map((m) => m.group_id);
+      if (memErr) throw memErr;
 
-    if (!groupIds.length) {
-      const inviteCode = generateInviteCode();
-      const { data: newGroup, error: gErr } = await supabaseClient
+      const groupIds = (memberships || []).map((m) => m.group_id);
+
+      if (!groupIds.length) {
+        const inviteCode = generateInviteCode();
+        const { data: newGroup, error: gErr } = await supabaseClient
+          .from('budget_groups')
+          .insert({
+            name: 'Kişisel Bütçem',
+            invite_code: inviteCode,
+            base_currency: window.CurrencyService.getBaseCurrency(),
+            created_by: cloudState.user.id
+          })
+          .select()
+          .single();
+        if (gErr) throw gErr;
+        const { error: mInsErr } = await supabaseClient.from('group_members').insert({
+          group_id: newGroup.id,
+          user_id: cloudState.user.id,
+          display_name: preferredName || cloudState.user.user_metadata?.full_name || cloudState.user.user_metadata?.name || cloudState.user.user_metadata?.display_name || cloudState.user.email.split('@')[0],
+          role: 'owner'
+        });
+        if (mInsErr) throw mInsErr;
+        groupIds.push(newGroup.id);
+      }
+
+      const { data: groupsData, error: grpErr } = await supabaseClient
         .from('budget_groups')
-        .insert({
-          name: 'Kişisel Bütçem',
-          invite_code: inviteCode,
-          base_currency: window.CurrencyService.getBaseCurrency(),
-          created_by: cloudState.user.id
-        })
-        .select()
-        .single();
-      if (gErr) throw gErr;
-      await supabaseClient.from('group_members').insert({
-        group_id: newGroup.id,
-        user_id: cloudState.user.id,
-        display_name: preferredName || cloudState.user.user_metadata?.full_name || cloudState.user.user_metadata?.name || cloudState.user.user_metadata?.display_name || cloudState.user.email.split('@')[0],
-        role: 'owner'
-      });
-      groupIds.push(newGroup.id);
-    }
+        .select('*')
+        .in('id', groupIds)
+        .order('created_at', { ascending: true });
 
-    const { data: groupsData } = await supabaseClient
-      .from('budget_groups')
-      .select('*')
-      .in('id', groupIds)
-      .order('created_at', { ascending: true });
+      if (grpErr) throw grpErr;
 
-    cloudState.groups = (groupsData || []).map((g) => ({ ...g, is_cloud: true }));
-    const savedActive = localStorage.getItem(KEYS.ACTIVE_GROUP);
-    cloudState.group = cloudState.groups.find((g) => g.id === savedActive) || cloudState.groups[0];
+      cloudState.groups = (groupsData || []).map((g) => ({ ...g, is_cloud: true }));
+      const savedActive = localStorage.getItem(KEYS.ACTIVE_GROUP);
+      cloudState.group = cloudState.groups.find((g) => g.id === savedActive) || cloudState.groups[0];
 
-    if (cloudState.group) {
-      localStorage.setItem(KEYS.ACTIVE_GROUP, cloudState.group.id);
-      if (cloudState.group.base_currency) window.CurrencyService.setBaseCurrency(cloudState.group.base_currency);
-      await refreshGroupMembers(cloudState.group.id);
-      await pullFromCloud();
-      subscribeRealtime(cloudState.group.id);
-      subscribeCoachRealtime(cloudState.user.id);
+      if (cloudState.group) {
+        localStorage.setItem(KEYS.ACTIVE_GROUP, cloudState.group.id);
+        if (cloudState.group.base_currency) window.CurrencyService.setBaseCurrency(cloudState.group.base_currency);
+        await refreshGroupMembers(cloudState.group.id);
+        saveCachedCloudSnapshot();
+        await pullFromCloud();
+        subscribeRealtime(cloudState.group.id);
+        subscribeCoachRealtime(cloudState.user.id);
+      }
+    } finally {
+      syncInProgress = false;
     }
   }
 
@@ -1523,6 +1881,11 @@ window.StorageService = (() => {
     getSupabaseConfig,
     saveSupabaseConfig,
     getSupabaseClient,
+    getRememberMe,
+    setRememberMe,
+    getRememberedEmail,
+    restoreCachedSessionSync,
+    isAuthChecked,
     initSupabase,
     signIn,
     signUp,
