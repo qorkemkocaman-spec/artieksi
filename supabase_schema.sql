@@ -229,3 +229,14 @@ do $$ begin alter publication supabase_realtime add table public.transactions; e
 do $$ begin alter publication supabase_realtime add table public.savings_goals; exception when duplicate_object then null; end $$;
 do $$ begin alter publication supabase_realtime add table public.credit_cards; exception when duplicate_object then null; end $$;
 do $$ begin alter publication supabase_realtime add table public.custom_categories; exception when duplicate_object then null; end $$;
+
+-- ============================================================
+-- TABLO VE FONKSİYON ERİŞİM İZİNLERİ (GRANT)
+-- ("permission denied for table budget_groups" hatasını önler)
+-- ============================================================
+grant usage on schema public to anon, authenticated;
+grant select, insert, update, delete on all tables in schema public to authenticated;
+grant usage, select on all sequences in schema public to authenticated;
+grant execute on function public.is_group_member(uuid) to authenticated;
+grant execute on function public.join_group_by_code(text, text) to authenticated;
+alter default privileges in schema public grant select, insert, update, delete on tables to authenticated;

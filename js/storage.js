@@ -665,18 +665,10 @@ window.StorageService = (() => {
 
   // ==================== SUPABASE BULUT & ÇOKLU ORTAK BÜTÇE ====================
   function getSupabaseConfig() {
-    try {
-      const saved = JSON.parse(localStorage.getItem(KEYS.SUPA) || '{}');
-      return {
-        url: saved.url || window.ARTIEKSI_CONFIG.SUPABASE_URL || '',
-        anonKey: saved.anonKey || window.ARTIEKSI_CONFIG.SUPABASE_ANON_KEY || ''
-      };
-    } catch (e) {
-      return {
-        url: window.ARTIEKSI_CONFIG.SUPABASE_URL || '',
-        anonKey: window.ARTIEKSI_CONFIG.SUPABASE_ANON_KEY || ''
-      };
-    }
+    const rawUrl = (window.ARTIEKSI_CONFIG.SUPABASE_URL || '').trim().replace(/\/+$/, '');
+    const rawKey = (window.ARTIEKSI_CONFIG.SUPABASE_ANON_KEY || '').trim();
+    const validKey = rawKey && !rawKey.includes('BURAYA_') ? rawKey : '';
+    return { url: rawUrl, anonKey: validKey };
   }
 
   function saveSupabaseConfig(url, anonKey) {
@@ -714,7 +706,7 @@ window.StorageService = (() => {
 
   async function signIn(email, password) {
     const cfg = getSupabaseConfig();
-    if (!cfg.url || !cfg.anonKey) throw new Error('Önce Supabase URL ve Anon Key bilgilerini kaydedin.');
+    if (!cfg.url || !cfg.anonKey) throw new Error('Sunucu bağlantısı henüz tamamlanmamış. js/config.js içine SUPABASE_ANON_KEY değerini ekleyin.');
     if (!supabaseClient) supabaseClient = window.supabase.createClient(cfg.url, cfg.anonKey);
     const { data, error } = await supabaseClient.auth.signInWithPassword({ email, password });
     if (error) throw error;
@@ -727,7 +719,7 @@ window.StorageService = (() => {
 
   async function signUp(email, password, displayName) {
     const cfg = getSupabaseConfig();
-    if (!cfg.url || !cfg.anonKey) throw new Error('Önce Supabase URL ve Anon Key bilgilerini kaydedin.');
+    if (!cfg.url || !cfg.anonKey) throw new Error('Sunucu bağlantısı henüz tamamlanmamış. js/config.js içine SUPABASE_ANON_KEY değerini ekleyin.');
     if (!supabaseClient) supabaseClient = window.supabase.createClient(cfg.url, cfg.anonKey);
     const { data, error } = await supabaseClient.auth.signUp({
       email,

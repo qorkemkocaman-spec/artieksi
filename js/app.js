@@ -17,6 +17,7 @@
   let searchQuery = '';
   let currencySearchQuery = '';
   let modalTxType = 'expense';
+  let authMode = 'login';
 
   let chart12Instance = null;
   let chartCatInstance = null;
@@ -35,6 +36,46 @@
     el.classList.add('show');
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => el.classList.remove('show'), 2700);
+  }
+
+
+  function showAuthMsg(text, kind = 'error') {
+    const box = $('authMsgBox');
+    if (!text) {
+      box.className = 'auth-msg';
+      box.textContent = '';
+      return;
+    }
+    box.className = `auth-msg ${kind}`;
+    box.textContent = text;
+  }
+
+  function updateAuthVisibility() {
+    const cs = S.getCloudState();
+    const loggedIn = Boolean(cs.connected && cs.user && cs.group);
+    $('authScreen').classList.toggle('app-hidden', loggedIn);
+    $('appTopBar').classList.toggle('app-hidden', !loggedIn);
+    $('appMainShell').classList.toggle('app-hidden', !loggedIn);
+    $('appBottomNav').classList.toggle('app-hidden', !loggedIn);
+
+    if (!loggedIn) {
+      const cfg = S.getSupabaseConfig();
+      if (!cfg.url || !cfg.anonKey) {
+        showAuthMsg('Kurulum eksik: js/config.js dosyasındaki SUPABASE_ANON_KEY alanına proje anahtarınızı yapıştırıp yayınlayın.', 'error');
+      }
+    }
+  }
+
+  function setAuthMode(mode) {
+    authMode = mode;
+    document.querySelectorAll('#authModeControl .seg-btn').forEach((b) => {
+      b.classList.toggle('active', b.dataset.authmode === mode);
+    });
+    const isSignup = mode === 'signup';
+    $('authNameGroup').style.display = isSignup ? 'block' : 'none';
+    $('authInputPass').setAttribute('autocomplete', isSignup ? 'new-password' : 'current-password');
+    $('btnAuthSubmit').textContent = isSignup ? 'Hesap Oluştur' : 'Giriş Yap';
+    showAuthMsg('');
   }
 
   function applyTheme(mode) {
@@ -96,6 +137,8 @@
 
   // ==================== GENEL RENDER ====================
   function renderAll() {
+    updateAuthVisibility();
+    if (!S.getCloudState().connected) return;
     const activeGrp = S.getActiveGroup();
     $('lblActiveGroupName').textContent = `${activeGrp.name} ▾`;
     $('lblCurrentMonth').textContent = A.formatMonthLabel(currentYm, false);
@@ -203,8 +246,9 @@
         </div>
       `;
       if (noDataAtAll && $('btnEmptySample')) {
-        $('btnEmptySample').onclick = () => {
+        $('btnEmptySample').onclick = async () => {
           S.loadSampleData();
+          try { await S.uploadLocalToCloud(); } catch (e) {}
           showToast('Örnek ödemeler, kredi kartları ve birikim hedefi yüklendi.');
         };
       }
@@ -663,22 +707,13 @@
       <div class="hint-text">Üst soldaki <strong>${escapeHtml(activeGrp.name)} ▾</strong> butonundan her ekranda hızlıca geçiş yapabilirsiniz.</div>
     `;
 
-    // Supabase
-    const cfg = S.getSupabaseConfig();
-    $('inpSupaUrl').value = cfg.url;
-    $('inpSupaKey').value = cfg.anonKey;
-
+    // Hesap & Ortak Bütçe
     const cs = S.getCloudState();
     if (cs.connected && cs.user && cs.group) {
-      $('authLoggedOutBox').style.display = 'none';
-      $('authLoggedInBox').style.display = 'block';
       $('lblUserEmail').textContent = cs.user.email;
       $('lblGroupName').textContent = cs.group.name;
       $('lblInviteCode').textContent = cs.group.invite_code || '------';
       $('lblGroupMembers').textContent = `Grup Üyeleri (${cs.members.length}): ${cs.members.map((m) => m.display_name).join(', ')}`;
-    } else {
-      $('authLoggedOutBox').style.display = 'block';
-      $('authLoggedInBox').style.display = 'none';
     }
 
     // 20+ Kur Listesi
@@ -691,7 +726,6 @@
 
     // Web Push durumu
     const settings = S.getSettings();
-    $('inpVapidPub').value = P.getVapidPublicKey();
     $('selReminderDays').value = String(settings.reminderDaysBefore ?? 1);
     $('selReminderHour').value = String(settings.reminderHour ?? 9);
     const activeSub = await P.getActiveSubscription();
@@ -1201,32 +1235,43 @@
       showToast('Hedef silindi');
     });
 
-    // Supabase Ayarları & Ortak Bütçe
-    $('btnSaveSupaConfig').addEventListener('click', async () => {
-      S.saveSupabaseConfig($('inpSupaUrl').value, $('inpSupaKey').value);
-      await S.initSupabase();
-      showToast('Supabase bağlantı ayarları kaydedildi');
+    // Tam Ekran Giriş & Kayıt Ekranı
+    document.querySelectorAll('#authModeControl .seg-btn').forEach((b) => {
+      b.addEventListener('click', () => setAuthMode(b.dataset.authmode));
     });
 
-    $('btnSignIn').addEventListener('click', async () => {
+    $('authScreenForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const email = $('authInputEmail').value.trim();
+      const pass = $('authInputPass').value;
+      const name = $('authInputName').value.trim();
+      const btn = $('btnAuthSubmit');
+      showAuthMsg('');
+      btn.disabled = true;
+      btn.textContent = authMode === 'signup' ? 'Hesap oluşturuluyor...' : 'Giriş yapılıyor...';
+
       try {
-        await S.signIn($('inpAuthEmail').value.trim(), $('inpAuthPass').value);
-        showToast('Bulut hesabına giriş yapıldı!');
+        if (authMode === 'signup') {
+          const res = await S.signUp(email, pass, name);
+          if (res.session) {
+            showToast('Hesap oluşturuldu, hoş geldiniz!');
+          } else {
+            showAuthMsg('Kayıt başarılı! E-posta doğrulaması açıksa e-postanızı onaylayıp giriş yapın.', 'success');
+            setAuthMode('login');
+          }
+        } else {
+          await S.signIn(email, pass);
+          showToast('Hoş geldiniz!');
+        }
       } catch (err) {
-        alert('Giriş hatası: ' + err.message);
+        showAuthMsg(err.message || 'İşlem sırasında bir hata oluştu.', 'error');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = authMode === 'signup' ? 'Hesap Oluştur' : 'Giriş Yap';
       }
     });
 
-    $('btnSignUp').addEventListener('click', async () => {
-      try {
-        const res = await S.signUp($('inpAuthEmail').value.trim(), $('inpAuthPass').value, $('inpAuthName').value.trim());
-        if (res.session) showToast('Hesap oluşturuldu ve bağlandı!');
-        else alert('Kayıt başarılı! Supabase e-posta doğrulaması açıksa e-postanızı onaylayıp giriş yapın.');
-      } catch (err) {
-        alert('Kayıt hatası: ' + err.message);
-      }
-    });
-
+    // Hesap & Ortak Bütçe
     $('btnCopyInvite').addEventListener('click', () => {
       const code = $('lblInviteCode').textContent;
       if (navigator.clipboard) navigator.clipboard.writeText(code);
@@ -1237,7 +1282,9 @@
       const code = $('inpJoinCode').value.trim().toUpperCase();
       if (!code) return showToast('Lütfen davet kodu girin');
       try {
-        const grp = await S.joinSharedGroup(code, $('inpAuthName').value.trim());
+        const cs = S.getCloudState();
+        const displayName = cs.user?.user_metadata?.display_name || cs.user?.email?.split('@')[0] || 'Üye';
+        const grp = await S.joinSharedGroup(code, displayName);
         $('inpJoinCode').value = '';
         showToast(`"${grp.name}" ortak bütçesine katıldınız!`);
       } catch (err) {
@@ -1245,23 +1292,16 @@
       }
     });
 
-    $('btnUploadLocal').addEventListener('click', async () => {
-      try {
-        await S.uploadLocalToCloud();
-        showToast('Tüm yerel kayıtlar, kartlar ve hedefler buluta aktarıldı!');
-      } catch (err) {
-        alert('Aktarım hatası: ' + err.message);
-      }
-    });
-
     $('btnPullCloud').addEventListener('click', async () => {
       await S.pullFromCloud();
-      showToast('Bulut verileri yenilendi');
+      showToast('Veriler buluttan yenilendi');
     });
 
     $('btnSignOut').addEventListener('click', async () => {
       await S.signOut();
-      showToast('Çıkış yapıldı (Yerel mod aktif)');
+      $('authInputPass').value = '';
+      setAuthMode('login');
+      showToast('Oturum kapatıldı');
     });
 
     // 20+ Kur arama & kaydetme
@@ -1285,11 +1325,6 @@
     });
 
     // Arka Plan Web Push & Hatırlatmalar
-    $('btnSaveVapid').addEventListener('click', () => {
-      P.saveVapidPublicKey($('inpVapidPub').value);
-      showToast('VAPID Public Key kaydedildi');
-    });
-
     $('btnEnableNotif').addEventListener('click', async () => {
       try {
         const days = parseInt($('selReminderDays').value, 10);
@@ -1368,9 +1403,10 @@
       e.target.value = '';
     });
 
-    $('btnLoadSample').addEventListener('click', () => {
+    $('btnLoadSample').addEventListener('click', async () => {
       if (!confirm('Örnek veriler aktif bütçe grubunun üzerine yazılsın mı?')) return;
       S.loadSampleData();
+      try { await S.uploadLocalToCloud(); } catch (e) {}
       showToast('Örnek ödemeler, kredi kartları ve hedef yüklendi');
     });
 

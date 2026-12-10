@@ -1,8 +1,11 @@
-// İsterseniz Supabase ve Web Push VAPID bilgilerinizi buraya sabitleyebilirsiniz.
-// Boş bırakırsanız uygulama içindeki "Ayarlar" ekranından güvenle girip kaydedebilirsiniz (public repo için ideal).
+// ============================================================
+// ARTIEKSİ BAĞLANTI AYARLARI
+// Sadece aşağıdaki SUPABASE_ANON_KEY satırına Supabase -> Project Settings -> API Keys
+// bölümündeki "anon / public" (veya Publishable) anahtarınızı yapıştırın.
+// ============================================================
 window.ARTIEKSI_CONFIG = {
   SUPABASE_URL: 'https://hamqdvoujommbkjhphkt.supabase.co',
-  SUPABASE_ANON_KEY: 'sb_publishable_Vp7mHGjdWbvDA9KYuGc8Yg_YB9RhgG1',
+  SUPABASE_ANON_KEY: 'BURAYA_SUPABASE_ANON_KEY_YAPISTIR',
   VAPID_PUBLIC_KEY: '',
   DEFAULT_BASE_CURRENCY: 'TRY',
   DEFAULT_ANNUAL_INFLATION: 32
@@ -41,7 +44,6 @@ window.CARD_COLORS = [
   '#0f172a', '#059669', '#2563eb', '#7c3aed', '#db2777', '#dc2626', '#d97706', '#0891b2'
 ];
 
-// Genişletilmiş Dünya Para Birimleri + Değerli Madenler
 window.CURRENCY_META = {
   TRY: { symbol: '₺', name: 'Türk Lirası', flag: '🇹🇷', group: 'popular' },
   USD: { symbol: '$', name: 'ABD Doları', flag: '🇺🇸', group: 'popular' },

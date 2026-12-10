@@ -34,8 +34,42 @@
   <script defer src="./js/app.js"></script>
 </head>
 <body>
+  <!-- TAM EKRAN GİRİŞ & KAYIT EKRANI -->
+  <section id="authScreen" class="auth-screen">
+    <div class="auth-card">
+      <div class="auth-logo-wrap">
+        <div class="auth-logo-icon">±</div>
+        <h1 class="auth-title">ArtıEksi</h1>
+        <p class="auth-subtitle">Gelir, Gider, Kart Ekstresi &amp; Ortak Bütçe</p>
+      </div>
+
+      <div class="seg-control" id="authModeControl">
+        <button type="button" class="seg-btn active" data-authmode="login">Giriş Yap</button>
+        <button type="button" class="seg-btn" data-authmode="signup">Kayıt Ol</button>
+      </div>
+
+      <div id="authMsgBox" class="auth-msg"></div>
+
+      <form id="authScreenForm">
+        <div id="authNameGroup" class="form-group" style="display:none;">
+          <label>Adınız (Ortak bütçede görünecek ad)</label>
+          <input id="authInputName" type="text" class="form-control" autocomplete="name" placeholder="Örn: Görkem" />
+        </div>
+        <div class="form-group">
+          <label>E-posta</label>
+          <input id="authInputEmail" type="email" class="form-control" autocomplete="email" required placeholder="ornek@mail.com" />
+        </div>
+        <div class="form-group">
+          <label>Şifre</label>
+          <input id="authInputPass" type="password" class="form-control" autocomplete="current-password" minlength="6" required placeholder="En az 6 karakter" />
+        </div>
+        <button id="btnAuthSubmit" type="submit" class="btn btn-primary btn-block" style="margin-top:6px;">Giriş Yap</button>
+      </form>
+    </div>
+  </section>
+
   <!-- Üst Çubuk -->
-  <header class="top-bar">
+  <header id="appTopBar" class="top-bar app-hidden">
     <div class="top-bar-inner">
       <div class="brand-group-wrap">
         <span class="brand-dot">±</span>
@@ -58,7 +92,7 @@
     </div>
   </header>
 
-  <main class="app-shell">
+  <main id="appMainShell" class="app-shell app-hidden">
     <!-- 1. ÖZET / ÖDEMELER & KARTLAR -->
     <section id="view-home" class="view-section active">
       <div id="homeAlertSlot"></div>
@@ -253,73 +287,34 @@
         <div id="settingsGroupsSummary" style="font-size:13px;"></div>
       </div>
 
-      <!-- Bulut & Ortak Bütçe -->
+      <!-- Hesap & Ortak Bütçe -->
       <div class="card">
         <div class="card-title">
-          <span>☁️ Supabase Bulut & Ortak Bütçe</span>
-          <span id="settingsCloudPill" class="pill">Yerel Mod</span>
+          <span>👤 Hesap &amp; Ortak Bütçe</span>
+          <span id="settingsCloudPill" class="pill pill-primary">Canlı Senkron</span>
         </div>
 
-        <details id="supaConfigDetails" style="margin-bottom:12px;">
-          <summary style="cursor:pointer; font-size:13px; font-weight:700; color:var(--primary);">Supabase Proje Bağlantı Ayarları (URL & Key)</summary>
-          <div style="margin-top:10px;">
-            <div class="form-group">
-              <label>Supabase Project URL</label>
-              <input id="inpSupaUrl" type="url" class="form-control" placeholder="https://xxxxxx.supabase.co" />
-            </div>
-            <div class="form-group">
-              <label>Supabase Anon Public Key</label>
-              <input id="inpSupaKey" type="password" class="form-control" placeholder="eyJhbGciOi..." />
-            </div>
-            <button id="btnSaveSupaConfig" class="btn btn-secondary btn-sm btn-block">Bağlantı Bilgilerini Kaydet</button>
-          </div>
-        </details>
-
-        <div id="authLoggedOutBox">
-          <div class="form-row">
-            <div class="form-group">
-              <label>E-posta</label>
-              <input id="inpAuthEmail" type="email" class="form-control" placeholder="ornek@mail.com" />
-            </div>
-            <div class="form-group">
-              <label>Şifre</label>
-              <input id="inpAuthPass" type="password" class="form-control" placeholder="En az 6 karakter" />
-            </div>
-          </div>
-          <div class="form-group">
-            <label>Görünen Ad (Kayıt / Ortak Bütçe için)</label>
-            <input id="inpAuthName" type="text" class="form-control" placeholder="Örn: Görkem" />
-          </div>
-          <div class="form-row">
-            <button id="btnSignIn" class="btn btn-primary">Giriş Yap</button>
-            <button id="btnSignUp" class="btn btn-secondary">Kayıt Ol</button>
-          </div>
-          <p class="hint-text">Hesap açmadan da çoklu grupla yerel çalışabilirsiniz; giriş yapınca tüm kayıtlarınızı tek tıkla buluta aktarabilirsiniz.</p>
+        <div style="font-size:13px; margin-bottom:8px;">
+          Hesap: <strong id="lblUserEmail">-</strong> · Aktif Grup: <strong id="lblGroupName">-</strong>
         </div>
 
-        <div id="authLoggedInBox" style="display:none;">
-          <div style="font-size:13px; margin-bottom:8px;">
-            Hesap: <strong id="lblUserEmail">-</strong> · Aktif Grup: <strong id="lblGroupName">-</strong>
+        <div class="invite-box">
+          <div>
+            <div style="font-size:11px; color:var(--text-muted); font-weight:700;">AKTİF GRUP DAVET KODU</div>
+            <div id="lblInviteCode" class="invite-code">------</div>
           </div>
-          <div class="invite-box">
-            <div>
-              <div style="font-size:11px; color:var(--text-muted); font-weight:700;">AKTİF GRUP DAVET KODU</div>
-              <div id="lblInviteCode" class="invite-code">------</div>
-            </div>
-            <button id="btnCopyInvite" class="btn btn-primary btn-sm">Kopyala</button>
-          </div>
-          <div id="lblGroupMembers" class="hint-text" style="margin-bottom:10px;"></div>
+          <button id="btnCopyInvite" class="btn btn-primary btn-sm">Kopyala</button>
+        </div>
+        <div id="lblGroupMembers" class="hint-text" style="margin-bottom:10px;"></div>
 
-          <div class="form-row" style="margin-bottom:10px;">
-            <input id="inpJoinCode" type="text" class="form-control" placeholder="Davet kodu (Örn: A7K9M2)" style="text-transform:uppercase;" />
-            <button id="btnJoinGroup" class="btn btn-secondary">Gruba Katıl</button>
-          </div>
+        <div class="form-row" style="margin-bottom:10px;">
+          <input id="inpJoinCode" type="text" class="form-control" placeholder="Davet kodu (Örn: A7K9M2)" style="text-transform:uppercase;" />
+          <button id="btnJoinGroup" class="btn btn-secondary">Gruba Katıl</button>
+        </div>
 
-          <div class="form-row" style="margin-bottom:8px;">
-            <button id="btnUploadLocal" class="btn btn-primary btn-sm">Yereli Buluta Aktar</button>
-            <button id="btnPullCloud" class="btn btn-secondary btn-sm">Buluttan Yenile</button>
-          </div>
-          <button id="btnSignOut" class="btn btn-danger btn-sm btn-block">Çıkış Yap</button>
+        <div class="form-row">
+          <button id="btnPullCloud" class="btn btn-secondary btn-sm">🔄 Verileri Yenile</button>
+          <button id="btnSignOut" class="btn btn-danger btn-sm">🚪 Çıkış Yap</button>
         </div>
       </div>
 
@@ -346,17 +341,7 @@
           <span id="lblPushStatusPill" class="pill">Kapalı</span>
         </div>
 
-        <details style="margin-bottom:10px;">
-          <summary style="cursor:pointer; font-size:13px; font-weight:700; color:var(--primary);">Web Push VAPID Public Key Ayarı (Kapalıyken Bildirim)</summary>
-          <div style="margin-top:8px;">
-            <div class="form-group">
-              <label>VAPID Public Key</label>
-              <input id="inpVapidPub" type="text" class="form-control" placeholder="BEl62iUYgUivxIkv69yViEuiBIa-Ib9..." />
-            </div>
-            <button id="btnSaveVapid" class="btn btn-secondary btn-sm btn-block">VAPID Anahtarını Kaydet</button>
-            <p class="hint-text">Kurulum adımları paketteki <strong>PUSH_KURULUM.md</strong> dosyasında yer alır.</p>
-          </div>
-        </details>
+        
 
         <div class="form-row">
           <div class="form-group">
@@ -449,7 +434,7 @@
   </main>
 
   <!-- Alt Gezinme Çubuğu -->
-  <nav class="bottom-nav">
+  <nav id="appBottomNav" class="bottom-nav app-hidden">
     <div class="bottom-nav-inner">
       <button class="nav-item active" data-view="home">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V20h14V9.5"/></svg>
