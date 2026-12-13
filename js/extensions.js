@@ -599,7 +599,39 @@ window.ExtensionsService = (() => {
     };
   }
 
-  // ==================== 6. BANKA EKSTRESİ CSV / EXCEL AYRIŞTIRICI ====================
+  // ==================== 6. BANKA EKSTRESİ (PDF / EXCEL / CSV) AYRIŞTIRICI ====================
+  const loadedScripts = {};
+  function loadScriptOnce(url) {
+    if (loadedScripts[url]) return loadedScripts[url];
+    loadedScripts[url] = new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.src = url;
+      s.async = true;
+      s.onload = () => resolve();
+      s.onerror = () => {
+        delete loadedScripts[url];
+        reject(new Error('Gerekli kütüphane yüklenemedi. İnternet bağlantınızı kontrol edip tekrar deneyin.'));
+      };
+      document.head.appendChild(s);
+    });
+    return loadedScripts[url];
+  }
+
+  async function ensurePdfJs() {
+    if (window.pdfjsLib) return window.pdfjsLib;
+    await loadScriptOnce('https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js');
+    if (!window.pdfjsLib) throw new Error('PDF okuyucu başlatılamadı.');
+    window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js';
+    return window.pdfjsLib;
+  }
+
+  async function ensureSheetJs() {
+    if (window.XLSX) return window.XLSX;
+    await loadScriptOnce('https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js');
+    if (!window.XLSX) throw new Error('Excel okuyucu başlatılamadı.');
+    return window.XLSX;
+  }
+
   function detectDelimiter(sampleLines) {
     const candidates = [';', '\t', ','];
     let best = ';';
@@ -640,6 +672,56 @@ window.ExtensionsService = (() => {
     return out;
   }
 
+  function buildTabularResult(rows, sourceKind = 'csv') {
+    if (!rows || rows.length < 2) {
+      throw new Error('En az bir başlık satırı ve bir işlem satırı bulunmalıdır.');
+    }
+
+    // Banka Excel/CSV dosyalarındaki üst bilgi satırlarını atlayıp gerçek tablo başlığını bul
+    let headerIdx = 0;
+    const scanLimit = Math.min(25, rows.length - 1);
+    let bestHeaderScore = -1;
+    for (let i = 0; i < scanLimit; i++) {
+      const joined = rows[i].map((c) => String(c || '').toLocaleLowerCase('tr')).join(' | ');
+      let sc = 0;
+      if (joined.includes('tarih') || joined.includes('date')) sc += 3;
+      if (joined.includes('açıklama') || joined.includes('aciklama') || joined.includes('işlem') || joined.includes('islem') || joined.includes('detay')) sc += 3;
+      if (joined.includes('tutar') || joined.includes('miktar') || joined.includes('amount') || joined.includes('borç') || joined.includes('harcama')) sc += 3;
+      if (joined.includes('bakiye') || joined.includes('tür') || joined.includes('para birimi')) sc += 1;
+      if (sc > bestHeaderScore && rows[i].filter((c) => String(c || '').trim() !== '').length >= 2) {
+        bestHeaderScore = sc;
+        headerIdx = i;
+      }
+    }
+
+    const headers = rows[headerIdx].map((h, i) => String(h || '').trim() || `Sütun ${i + 1}`);
+    const dataRows = rows
+      .slice(headerIdx + 1)
+      .map((r) => r.map((c) => String(c ?? '').trim()))
+      .filter((r) => r.some((cell) => cell !== ''));
+
+    const lower = headers.map((h) => h.toLocaleLowerCase('tr'));
+    const findIdx = (keywords, excludeKeywords = []) => lower.findIndex((h) =>
+      keywords.some((k) => h.includes(k)) && !excludeKeywords.some((ex) => h.includes(ex))
+    );
+
+    let dateCol = findIdx(['işlem tarihi', 'tarih', 'date', 'vade', 'gün'], ['son ödeme', 'kesim']);
+    let descCol = findIdx(['açıklama', 'aciklama', 'işlem açıklaması', 'üye işyeri', 'işlem', 'islem', 'başlık', 'detay', 'description', 'merchant'], ['tarih', 'tutar', 'tip', 'tür']);
+    let amountCol = findIdx(['işlem tutarı', 'tutar', 'miktar', 'amount', 'borç', 'harcama', 'tl', 'try'], ['bakiye', 'limit', 'puan']);
+    let typeCol = findIdx(['borç/alacak', 'tür', 'tur', 'tip', 'yön', 'yon', 'type', 'durum']);
+
+    if (dateCol < 0) dateCol = 0;
+    if (descCol < 0) descCol = Math.min(1, headers.length - 1);
+    if (amountCol < 0) amountCol = Math.min(2, headers.length - 1);
+
+    return {
+      sourceKind,
+      headers,
+      dataRows,
+      suggested: { dateCol, descCol, amountCol, typeCol }
+    };
+  }
+
   function parseDelimitedText(rawText) {
     const lines = String(rawText || '')
       .replace(/^\uFEFF/, '')
@@ -651,34 +733,76 @@ window.ExtensionsService = (() => {
     }
     const sep = detectDelimiter(lines);
     const rows = lines.map((l) => parseCsvLine(l, sep));
-    const headers = rows[0].map((h, i) => h || `Sütun ${i + 1}`);
-    const dataRows = rows.slice(1).filter((r) => r.some((cell) => cell.trim() !== ''));
-
-    const lower = headers.map((h) => h.toLocaleLowerCase('tr'));
-    const findIdx = (keywords) => lower.findIndex((h) => keywords.some((k) => h.includes(k)));
-    let dateCol = findIdx(['tarih', 'date', 'işlem tarihi', 'vade', 'gün']);
-    let descCol = findIdx(['açıklama', 'aciklama', 'işlem', 'islem', 'başlık', 'detay', 'description', 'merchant', 'üye işyeri']);
-    let amountCol = findIdx(['tutar', 'miktar', 'amount', 'borç', 'harcama', 'tl', 'try']);
-    let typeCol = findIdx(['tür', 'tur', 'tip', 'yön', 'yon', 'borç/alacak', 'type', 'durum']);
-
-    if (dateCol < 0) dateCol = 0;
-    if (descCol < 0) descCol = Math.min(1, headers.length - 1);
-    if (amountCol < 0) amountCol = Math.min(2, headers.length - 1);
-
-    return { headers, dataRows, suggested: { dateCol, descCol, amountCol, typeCol } };
+    return buildTabularResult(rows, 'csv');
   }
 
-  function parseTurkishDate(raw) {
-    const s = String(raw || '').trim().split(' ')[0];
-    if (!s) return null;
-    let m = s.match(/^(\d{4})[-.\/](\d{1,2})[-.\/](\d{1,2})$/);
-    if (m) {
-      return `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`;
+  async function parseExcelStatementFile(file) {
+    const XLSX = await ensureSheetJs();
+    const buf = await file.arrayBuffer();
+    const wb = XLSX.read(buf, { type: 'array', cellDates: true });
+    if (!wb.SheetNames || !wb.SheetNames.length) {
+      throw new Error('Excel dosyasında okunabilir sayfa bulunamadı.');
     }
-    m = s.match(/^(\d{1,2})[.\/-](\d{1,2})[.\/-](\d{2,4})$/);
+    let bestRows = [];
+    for (const sName of wb.SheetNames) {
+      const sheet = wb.Sheets[sName];
+      const rows = XLSX.utils.sheet_to_json(sheet, { header: 1, raw: false, dateNF: 'dd.mm.yyyy', defval: '' });
+      if (rows.length > bestRows.length) bestRows = rows;
+    }
+    return buildTabularResult(bestRows, 'excel');
+  }
+
+  const TR_MONTHS = {
+    oca: '01', ocak: '01',
+    sub: '02', şub: '02', subat: '02', şubat: '02',
+    mar: '03', mart: '03',
+    nis: '04', nisan: '04',
+    may: '05', mayis: '05', mayıs: '05',
+    haz: '06', haziran: '06',
+    tem: '07', temmuz: '07',
+    agu: '08', ağu: '08', agustos: '08', ağustos: '08',
+    eyl: '09', eylul: '09', eylül: '09',
+    eki: '10', ekim: '10',
+    kas: '11', kasim: '11', kasım: '11',
+    ara: '12', aralik: '12', aralık: '12'
+  };
+
+  function parseTurkishDate(raw, fallbackYear = null) {
+    const s = String(raw || '').trim();
+    if (!s) return null;
+    const firstTok = s.split(/\s+/)[0];
+    let m = firstTok.match(/^(\d{4})[-.\/](\d{1,2})[-.\/](\d{1,2})$/);
     if (m) {
-      const y = m[3].length === 2 ? `20${m[3]}` : m[3];
-      return `${y}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+      const mo = Number(m[2]), dy = Number(m[3]);
+      if (mo >= 1 && mo <= 12 && dy >= 1 && dy <= 31) {
+        return `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`;
+      }
+    }
+    m = firstTok.match(/^(\d{1,2})[.\/-](\d{1,2})[.\/-](\d{2,4})$/);
+    if (m) {
+      const dy = Number(m[1]), mo = Number(m[2]);
+      if (mo >= 1 && mo <= 12 && dy >= 1 && dy <= 31) {
+        const y = m[3].length === 2 ? `20${m[3]}` : m[3];
+        return `${y}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+      }
+    }
+    // DD.MM (yıl belirtilmemişse ekstre yılı kullanılır)
+    m = firstTok.match(/^(\d{1,2})[.\/-](\d{1,2})$/);
+    if (m && fallbackYear) {
+      const dy = Number(m[1]), mo = Number(m[2]);
+      if (mo >= 1 && mo <= 12 && dy >= 1 && dy <= 31) {
+        return `${fallbackYear}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+      }
+    }
+    // "15 Ara 2026" veya "15 Aralık 2026"
+    m = s.match(/^(\d{1,2})\s+([A-Za-zÇĞİÖŞÜçğıöşü]+)(?:\s+(\d{4}))?/);
+    if (m) {
+      const key = m[2].toLocaleLowerCase('tr').slice(0, 3);
+      const mo = TR_MONTHS[m[2].toLocaleLowerCase('tr')] || TR_MONTHS[key];
+      const yr = m[3] || fallbackYear;
+      if (mo && yr) {
+        return `${yr}-${mo}-${m[1].padStart(2, '0')}`;
+      }
     }
     return null;
   }
@@ -691,7 +815,7 @@ window.ExtensionsService = (() => {
       negative = true;
       s = s.slice(1, -1);
     }
-    if (s.includes('-')) negative = true;
+    if (s.startsWith('-') || s.endsWith('-')) negative = true;
     s = s.replace(/[^\d.,]/g, '');
     if (!s) return NaN;
 
@@ -700,13 +824,279 @@ window.ExtensionsService = (() => {
     if (lastComma > lastDot) {
       s = s.replace(/\./g, '').replace(',', '.');
     } else if (lastDot > lastComma) {
-      s = s.replace(/,/g, '');
+      // 1.250.00 veya 1250.50 kontrolü; 1.450 gibi binlik nokta ayrımı
+      const afterDot = s.slice(lastDot + 1);
+      if (afterDot.length === 3 && lastComma === -1) {
+        s = s.replace(/\./g, '');
+      } else {
+        s = s.replace(/,/g, '');
+      }
     } else if (lastComma >= 0) {
       s = s.replace(',', '.');
     }
     const val = parseFloat(s);
     if (isNaN(val)) return NaN;
     return negative ? -Math.abs(val) : val;
+  }
+
+  // Türkiye bankaları PDF ekstre ayrıştırıcısı (İş Bankası, Ziraat, Garanti, Yapı Kredi, Akbank, QNB, VakıfBank, Halkbank, Enpara)
+  async function extractPdfVisualLines(file, password = null) {
+    const pdfjsLib = await ensurePdfJs();
+    const buf = await file.arrayBuffer();
+    const loadParams = { data: new Uint8Array(buf) };
+    if (password) loadParams.password = password;
+
+    const pdf = await pdfjsLib.getDocument(loadParams).promise;
+    const allLines = [];
+
+    for (let p = 1; p <= pdf.numPages; p++) {
+      const page = await pdf.getPage(p);
+      const tc = await page.getTextContent();
+      const rowBuckets = [];
+
+      tc.items.forEach((item) => {
+        const text = String(item.str || '').trim();
+        if (!text) return;
+        const x = item.transform ? item.transform[4] : 0;
+        const y = item.transform ? item.transform[5] : 0;
+        const w = item.width || 0;
+
+        let bucket = rowBuckets.find((b) => Math.abs(b.y - y) <= 3.5);
+        if (!bucket) {
+          bucket = { y, page: p, items: [] };
+          rowBuckets.push(bucket);
+        }
+        bucket.items.push({ text, x, y, w });
+      });
+
+      // Sayfada yukarıdan aşağıya, satırda soldan sağa sırala
+      rowBuckets.sort((a, b) => b.y - a.y);
+      rowBuckets.forEach((b) => {
+        b.items.sort((a, c) => a.x - c.x);
+        const joined = b.items.map((it) => it.text).join(' ').replace(/\s{2,}/g, ' ').trim();
+        if (joined) allLines.push({ page: p, y: b.y, items: b.items, text: joined });
+      });
+    }
+
+    return { numPages: pdf.numPages, lines: allLines };
+  }
+
+  function parsePdfVisualLines(lines, docTypeHint = 'auto') {
+    const fullTextLower = lines.map((l) => l.text.toLocaleLowerCase('tr')).join('\n');
+
+    // Ekstre yılını tespit et (ör. Hesap Kesim Tarihi: 05.12.2026)
+    let statementYear = new Date().getFullYear();
+    const yearMatches = fullTextLower.match(/\b(202[0-9])\b/g);
+    if (yearMatches && yearMatches.length) {
+      const freq = {};
+      yearMatches.forEach((y) => { freq[y] = (freq[y] || 0) + 1; });
+      statementYear = Number(Object.entries(freq).sort((a, b) => b[1] - a[1])[0][0]);
+    }
+
+    // Belge türü (Kredi Kartı vs Vadesiz Hesap) ve sütun X koordinatları
+    const isCardDoc = docTypeHint === 'card'
+      ? true
+      : docTypeHint === 'bank'
+        ? false
+        : (
+            fullTextLower.includes('kredi kart') ||
+            fullTextLower.includes('maximum') ||
+            fullTextLower.includes('bonus') ||
+            fullTextLower.includes('worldcard') ||
+            fullTextLower.includes('axess') ||
+            fullTextLower.includes('paraf') ||
+            fullTextLower.includes('dönem borcu') ||
+            fullTextLower.includes('asgari ödeme') ||
+            fullTextLower.includes('hesap kesim')
+          );
+
+    const hasBalanceCol = fullTextLower.includes('bakiye') && !isCardDoc;
+    const hasPointsCol = isCardDoc && (fullTextLower.includes('maxipuan') || fullTextLower.includes('puan') || fullTextLower.includes('chip-para'));
+
+    // Sütun başlığı satırından Tutar / Bakiye / Puan X konumlarını yakala
+    let amountColX = null;
+    let balanceColX = null;
+    let pointsColX = null;
+    for (const ln of lines) {
+      const tl = ln.text.toLocaleLowerCase('tr');
+      if ((tl.includes('tarih') || tl.includes('işlem')) && (tl.includes('tutar') || tl.includes('borç'))) {
+        ln.items.forEach((it) => {
+          const w = it.text.toLocaleLowerCase('tr');
+          if ((w.includes('tutar') || w === 'borç') && !w.includes('asgari') && !w.includes('toplam')) {
+            amountColX = it.x + (it.w / 2);
+          } else if (w.includes('bakiye')) {
+            balanceColX = it.x + (it.w / 2);
+          } else if (w.includes('puan') || w.includes('chip')) {
+            pointsColX = it.x + (it.w / 2);
+          }
+        });
+        if (amountColX !== null) break;
+      }
+    }
+
+    // Gürültü / özet satırları (otomatik atla)
+    const SKIP_RE = /(önceki dönem|donem borcu|dönem borcu|asgari ödeme|asgari odeme|son ödeme tarihi|hesap kesim tarihi|kullanılabilir limit|kart limiti|toplam limit|toplam harcama|toplam borç|dönem içi toplam|devreden bakiye|açılış bakiyesi|kapanış bakiyesi|sayfa\s*\d|mersis|vergi dairesi|müşteri hizmetleri|çağrı merkezi|www\.|https?:|iban\s*:|kart no\s*:|hesap no\s*:|akdi faiz|gecikme faiz|kkdf|bsmv\s+oran)/i;
+    const REPAY_RE = /(teşekkür|tesekkur|otomatik ödeme|kart ödeme|borç ödeme|hesaptan ödeme|eft.*kart|havale.*kart|iade|iptal|nakit iade|puan kullanım|artı bakiye)/i;
+
+    const DATE_START_RE = /^(\d{1,2}[.\/-]\d{1,2}(?:[.\/-]\d{2,4})?|\d{4}-\d{2}-\d{2})\b/;
+    const AMOUNT_TOKEN_RE = /([+-]?\s*(?:\d{1,3}(?:\.\d{3})+|\d+),\d{2}\s*[+-]?(?:\s*(?:TL|TRY|USD|EUR|GBP|B|A))?)/gi;
+
+    const rows = [];
+
+    for (let i = 0; i < lines.length; i++) {
+      const ln = lines[i];
+      const txt = ln.text;
+      if (SKIP_RE.test(txt)) continue;
+
+      const dm = txt.match(DATE_START_RE);
+      if (!dm) continue;
+
+      const isoDate = parseTurkishDate(dm[1], statementYear);
+      if (!isoDate) continue;
+
+      // Satırdaki tüm para tutarı adaylarını X konumlarıyla birlikte topla
+      const amtCandidates = [];
+      ln.items.forEach((it) => {
+        let m;
+        AMOUNT_TOKEN_RE.lastIndex = 0;
+        while ((m = AMOUNT_TOKEN_RE.exec(it.text)) !== null) {
+          const rawStr = m[1].trim();
+          const num = parseTurkishNumber(rawStr);
+          if (!isNaN(num) && Math.abs(num) >= 0.01 && Math.abs(num) < 50000000) {
+            const centerX = it.x + (it.w / 2);
+            amtCandidates.push({
+              raw: rawStr,
+              val: num,
+              x: centerX,
+              hasPlus: rawStr.includes('+'),
+              hasMinus: rawStr.includes('-'),
+              hasA: /\bA$/i.test(rawStr),
+              hasB: /\bB$/i.test(rawStr)
+            });
+          }
+        }
+      });
+
+      // Tek item içinde bölünmüş tutar kalırsa tüm satır metninden yedek çıkarım yap
+      if (!amtCandidates.length) {
+        let m;
+        AMOUNT_TOKEN_RE.lastIndex = 0;
+        while ((m = AMOUNT_TOKEN_RE.exec(txt)) !== null) {
+          const rawStr = m[1].trim();
+          const num = parseTurkishNumber(rawStr);
+          if (!isNaN(num) && Math.abs(num) >= 0.01 && Math.abs(num) < 50000000) {
+            amtCandidates.push({
+              raw: rawStr,
+              val: num,
+              x: 0,
+              hasPlus: rawStr.includes('+'),
+              hasMinus: rawStr.includes('-'),
+              hasA: /\bA$/i.test(rawStr),
+              hasB: /\bB$/i.test(rawStr)
+            });
+          }
+        }
+      }
+
+      if (!amtCandidates.length) continue;
+
+      // Hangi tutar gerçek "Tutar"? (Bakiye ve MaxiPuan sütunlarını ayır)
+      let chosen = amtCandidates[amtCandidates.length - 1];
+      if (amtCandidates.length >= 2) {
+        if (amountColX !== null) {
+          chosen = amtCandidates.reduce((best, cur) =>
+            Math.abs(cur.x - amountColX) < Math.abs(best.x - amountColX) ? cur : best
+          );
+        } else if (hasBalanceCol || hasPointsCol) {
+          // Sağdaki son değer genellikle Bakiye veya MaxiPuan'dır -> bir önceki sütunu al
+          chosen = amtCandidates[amtCandidates.length - 2];
+        }
+      }
+
+      // Açıklamayı temizle (başlangıç tarihini, saati ve tutarları çıkar)
+      let desc = txt.slice(dm[0].length).trim();
+      desc = desc.replace(/^\d{2}:\d{2}(?::\d{2})?\s+/, '');
+      amtCandidates.forEach((c) => {
+        const idx = desc.lastIndexOf(c.raw);
+        if (idx >= 0) desc = (desc.slice(0, idx) + ' ' + desc.slice(idx + c.raw.length)).trim();
+      });
+      desc = desc.replace(/\b(?:TL|TRY|USD|EUR|GBP)\b\s*$/i, '').replace(/\s{2,}/g, ' ').trim();
+      if (!desc || desc.length < 2) continue;
+
+      // Yön (Gelir / Gider) & Kredi kartı ödeme/iade tespiti
+      let direction = 'Gider';
+      let isRepaymentOrRefund = false;
+      if (isCardDoc) {
+        // Kredi kartı ekstresinde + veya - veya A (Alacak) ya da Teşekkür/Ödeme/İade satırları alacak yönündedir
+        if (chosen.hasA || chosen.hasMinus || REPAY_RE.test(desc)) {
+          direction = 'Gelir';
+          isRepaymentOrRefund = true;
+        } else {
+          direction = 'Gider';
+        }
+      } else {
+        // Vadesiz hesap dökümünde + veya A -> Gelir, - veya B -> Gider
+        if (chosen.hasMinus || chosen.hasB || chosen.val < 0) direction = 'Gider';
+        else if (chosen.hasPlus || chosen.hasA || chosen.val > 0) direction = 'Gelir';
+      }
+
+      const signedAmt = direction === 'Gider' ? -Math.abs(chosen.val) : Math.abs(chosen.val);
+
+      rows.push({
+        row: [isoDate, desc, signedAmt.toFixed(2).replace('.', ','), direction],
+        isRepaymentOrRefund
+      });
+    }
+
+    return {
+      sourceKind: 'pdf',
+      docType: isCardDoc ? 'card' : 'bank',
+      headers: ['Tarih', 'Açıklama', 'Tutar', 'Tür'],
+      dataRows: rows.map((r) => r.row),
+      rowFlags: rows.map((r) => ({ preUnchecked: isCardDoc && r.isRepaymentOrRefund })),
+      suggested: { dateCol: 0, descCol: 1, amountCol: 2, typeCol: 3 }
+    };
+  }
+
+  async function parsePdfStatementFile(file, { docTypeHint = 'auto', password = null } = {}) {
+    const extracted = await extractPdfVisualLines(file, password);
+    if (!extracted.lines.length) {
+      throw new Error('Bu PDF metin içermiyor (taranmış görsel PDF olabilir). Bankanızın metin tabanlı PDF veya Excel ekstresini kullanın.');
+    }
+    const parsed = parsePdfVisualLines(extracted.lines, docTypeHint);
+    parsed.numPages = extracted.numPages;
+    parsed.rawLines = extracted.lines;
+    return parsed;
+  }
+
+  // Türkiye işyerlerine göre akıllı kategori tahmini
+  function guessCategoryFromTitle(title, type, fallbackCat) {
+    if (type === 'income') {
+      const l = String(title || '').toLocaleLowerCase('tr');
+      if (l.includes('maaş') || l.includes('maas') || l.includes('ek ders')) return 'Maaş';
+      if (l.includes('kira') || l.includes('temettü') || l.includes('faiz')) return 'Kira & Yatırım';
+      return fallbackCat || 'Diğer Gelir';
+    }
+    const l = String(title || '').toLocaleLowerCase('tr');
+    const rules = [
+      { cat: 'Market & Gıda', keys: ['migros', 'bim ', ' bim', 'a101', 'şok', 'sok market', 'carrefour', 'file market', 'tarım kredi', 'macrocenter', 'getir', 'yemeksepeti', 'trendyol yemek', 'starbucks', 'kahve', 'fırın', 'kasap', 'manav', 'market', 'gıda', 'restoran', 'lokanta', 'kebap', 'burger', 'pizza', 'cafe', 'kafe'] },
+      { cat: 'Ulaşım & Araç', keys: ['opet', 'shell', 'petrol ofisi', 'total', 'aytemiz', 'tp petrol', 'akaryakıt', 'yakıt', 'lpg', 'hgs', 'ogs', 'otopark', 'tüvtürk', 'lastik', 'oto ', 'servis', 'uber', 'taksi', 'thy', 'pegasus', 'ajet', 'tcdd', 'metro'] },
+      { cat: 'Faturalar', keys: ['turkcell', 'vodafone', 'türk telekom', 'turk telekom', 'superonline', 'turknet', 'enerjisa', 'başkent elektrik', 'başkentgaz', 'igdaş', 'iski', 'aski', 'elektrik', 'doğalgaz', 'su fatur', 'aidat', 'fatura'] },
+      { cat: 'Sağlık', keys: ['eczane', 'hastane', 'poliklinik', 'sağlık', 'saglik', 'diş ', 'optik', 'gözlük', 'medikal', 'tıp merkezi'] },
+      { cat: 'Eğitim & Çocuk', keys: ['anaokulu', 'kreş', 'okul', 'kırtasiye', 'kitap', 'd&r', 'oyuncak', 'ebek', 'ebebek', 'civil', 'kurs', 'üniversite'] },
+      { cat: 'Abonelikler', keys: ['netflix', 'spotify', 'youtube', 'apple.com', 'icloud', 'google *', 'amazon prime', 'disney', 'exxen', 'blutv', 'tod ', 'gain', 'chatgpt', 'openai', 'adobe', 'microsoft', 'gym', 'macfit'] },
+      { cat: 'Giyim & Kişisel', keys: ['lc waikiki', 'lcw', 'defacto', 'koton', 'zara', 'mango', 'mavi ', 'boyner', 'flo ', 'decathlon', 'gratis', 'watsons', 'rossmann', 'kuaför', 'berber', 'giyim', 'ayakkabı'] },
+      { cat: 'Kredi & Borç', keys: ['kredi taksit', 'konut kredisi', 'ihtiyaç kredisi', 'taşıt kredisi', 'taksitli nakit'] },
+      { cat: 'Konut & Kira', keys: ['kira', 'koçtaş', 'bauhaus', 'ikea', 'tekzen', 'nalbur', 'mobilya', 'demirbaş'] }
+    ];
+
+    const availableCats = new Set(window.StorageService.getAllCategories('expense').map((c) => c.name));
+    for (const r of rules) {
+      if (availableCats.has(r.cat) && r.keys.some((k) => l.includes(k))) {
+        return r.cat;
+      }
+    }
+    return fallbackCat || 'Kredi Kartı';
   }
 
   function buildStatementTransactions(parsed, mapping, defaults) {
@@ -726,22 +1116,44 @@ window.ExtensionsService = (() => {
 
       let type = defaults.defaultType || 'expense';
       const tl = rawType.toLocaleLowerCase('tr');
-      if (tl.includes('gelir') || tl.includes('alacak') || tl.includes('gelen') || tl.includes('iade') || tl.includes('credit') || tl === '+') {
+      if (defaults.signMode === 'all_expense') {
+        type = 'expense';
+      } else if (defaults.signMode === 'all_income') {
+        type = 'income';
+      } else if (tl.includes('gelir') || tl.includes('alacak') || tl.includes('gelen') || tl.includes('iade') || tl.includes('credit') || tl === '+') {
         type = 'income';
       } else if (tl.includes('gider') || tl.includes('borç') || tl.includes('borc') || tl.includes('giden') || tl.includes('harcama') || tl.includes('debit') || tl === '-') {
         type = 'expense';
       } else if (defaults.signMode === 'signed') {
         type = numVal >= 0 ? 'income' : 'expense';
-      } else if (defaults.signMode === 'all_income') {
-        type = 'income';
-      } else {
-        type = 'expense';
       }
 
       const title = (rawDesc || `Ekstre Satırı ${idx + 1}`).trim().slice(0, 100);
+      const baseCat = type === 'income' ? (defaults.incomeCategory || 'Diğer Gelir') : (defaults.expenseCategory || 'Kredi Kartı');
+      const finalCat = defaults.autoCategory ? guessCategoryFromTitle(title, type, baseCat) : baseCat;
+
+      // Açıklamada (2/6) veya 2/6 taksit bilgisi varsa yakala
+      let instIdx = 1, instTot = 1;
+      const im = title.match(/(?:\(|^|\s)(\d{1,2})\s*\/\s*(\d{1,2})(?:\)|\s|$)/);
+      if (im) {
+        const a = parseInt(im[1], 10), b = parseInt(im[2], 10);
+        if (b >= 2 && b <= 36 && a >= 1 && a <= b) {
+          instIdx = a;
+          instTot = b;
+        }
+      }
+
+      const sourceNote = parsed.sourceKind === 'pdf'
+        ? 'PDF ekstreden aktarıldı'
+        : parsed.sourceKind === 'excel'
+          ? 'Excel ekstreden aktarıldı'
+          : 'Banka ekstresinden aktarıldı';
+
       const notes = M
-        ? M.compose({ cleanNotes: 'Banka ekstresinden aktarıldı', tags: defaults.tags || [] })
-        : 'Banka ekstresinden aktarıldı';
+        ? M.compose({ cleanNotes: sourceNote, tags: defaults.tags || [] })
+        : sourceNote;
+
+      const flag = (parsed.rowFlags && parsed.rowFlags[idx]) ? parsed.rowFlags[idx] : {};
 
       out.push({
         id: window.StorageService.uuid(),
@@ -751,16 +1163,17 @@ window.ExtensionsService = (() => {
         title,
         amount: Number(Math.abs(numVal).toFixed(2)),
         currency: defaults.currency || window.CurrencyService.getBaseCurrency(),
-        category: type === 'income' ? (defaults.incomeCategory || 'Diğer Gelir') : (defaults.expenseCategory || 'Kredi Kartı'),
+        category: finalCat,
         subcategory: '',
         payment_method: defaults.paymentMethod || 'card',
         due_date: dueDate,
         is_paid: Boolean(defaults.markPaid),
         paid_at: defaults.markPaid ? new Date().toISOString() : null,
         recurrence: 'none',
-        installment_index: 1,
-        installment_total: 1,
+        installment_index: instIdx,
+        installment_total: instTot,
         notes,
+        _preUnchecked: Boolean(flag.preUnchecked),
         updated_at: new Date().toISOString()
       });
     });
@@ -880,6 +1293,10 @@ window.ExtensionsService = (() => {
     buildDebtPortfolio,
     comparePayoffStrategies,
     parseDelimitedText,
+    parseExcelStatementFile,
+    parsePdfStatementFile,
+    parsePdfVisualLines,
+    guessCategoryFromTitle,
     buildStatementTransactions,
     readFileSmartEncoding,
     isPinEnabled,
