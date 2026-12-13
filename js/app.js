@@ -42,6 +42,8 @@
   let csvPreviewTxs = [];
   let csvPreviewChecked = [];
   let csvPreviewFilter = 'all';
+  const expandedStatementIds = new Set();
+  const stmtDrawerCatFilter = {};
   let pinUnlocked = false;
   let pinFlowMode = 'unlock'; // 'unlock' | 'setup1' | 'setup2' | 'disable'
   let pinBuffer = '';
@@ -610,10 +612,96 @@
     }
   }
 
+  function renderStatementDrawerHtml(tx, meta) {
+    const sum = M.summarizeStatementItems(meta.statementItems);
+    const activeCat = stmtDrawerCatFilter[tx.id] || 'all';
+    const expCats = S.getAllCategories('expense');
+    const incCats = S.getAllCategories('income');
+
+    const stackedBarHtml = sum.categories.length
+      ? `<div class="stmt-stacked-bar">${sum.categories.map((c) =>
+          `<div class="stmt-stacked-seg" style="width:${Math.max(2, c.share).toFixed(1)}%; background:${c.color};" title="${escapeHtml(c.name)}: ${C.format(c.amount, tx.currency)} (%${c.share.toFixed(0)})"></div>`
+        ).join('')}</div>`
+      : '';
+
+    const chipsHtml = `
+      <div class="stmt-cat-chips">
+        <button type="button" class="stmt-cat-chip ${activeCat === 'all' ? 'active' : ''}" data-stmt-filter-tx="${tx.id}" data-stmt-filter-cat="all">
+          Tümü (${sum.count})
+        </button>
+        ${sum.categories.map((c) => `
+          <button type="button" class="stmt-cat-chip ${activeCat === c.name ? 'active' : ''}" data-stmt-filter-tx="${tx.id}" data-stmt-filter-cat="${escapeHtml(c.name)}">
+            <span class="stmt-cat-dot" style="background:${activeCat === c.name ? '#fff' : c.color};"></span>
+            <span>${escapeHtml(c.name)}</span>
+            <strong class="num num-mask">${C.formatCompact(c.amount, tx.currency)}</strong>
+            <span style="opacity:.8;">%${Math.round(c.share)}</span>
+          </button>
+        `).join('')}
+      </div>
+    `;
+
+    const indexedItems = meta.statementItems
+      .map((it, origIdx) => ({ it, origIdx }))
+      .filter(({ it }) => activeCat === 'all' || it.category === activeCat);
+
+    const itemsHtml = indexedItems.map(({ it, origIdx }) => {
+      const catList = it.type === 'income' ? incCats : expCats;
+      const catOpts = catList.map((c) => `<option value="${escapeHtml(c.name)}" ${c.name === it.category ? 'selected' : ''}>${escapeHtml(c.name)}</option>`).join('');
+      const dtFmt = it.date && it.date.length >= 10 ? `${it.date.slice(8, 10)}.${it.date.slice(5, 7)}` : '';
+      const instPill = it.instTot > 1 ? `<span class="pill pill-info" style="font-size:10px; padding:1px 6px;">${it.instIdx}/${it.instTot}</span>` : '';
+      const refPill = it.type === 'income' ? `<span class="pill" style="font-size:10px; padding:1px 6px; color:var(--primary);">İade</span>` : '';
+
+      return `
+        <div class="stmt-item-row">
+          <span class="stmt-item-date">${dtFmt}</span>
+          <div class="stmt-item-main">
+            <div class="stmt-item-title" title="${escapeHtml(it.title)}">${escapeHtml(it.title)}</div>
+            <div class="stmt-item-meta">
+              <select class="stmt-item-cat-select" data-stmt-cat-tx="${tx.id}" data-stmt-cat-idx="${origIdx}" title="Kategoriyi değiştir">
+                ${catOpts}
+              </select>
+              ${instPill}${refPill}
+            </div>
+          </div>
+          <strong class="num num-mask" style="white-space:nowrap; color:${it.type === 'income' ? 'var(--primary)' : 'var(--danger)'};">
+            ${it.type === 'income' ? '+' : '-'}${C.format(it.amount, tx.currency)}
+          </strong>
+        </div>
+      `;
+    }).join('');
+
+    const refundNote = sum.totalRefund > 0
+      ? ` · İade: +${C.format(sum.totalRefund, tx.currency)}`
+      : '';
+
+    return `
+      <div class="stmt-drawer" data-stmt-drawer="${tx.id}">
+        <div class="stmt-drawer-header">
+          <strong style="font-size:12px;">📊 Dönem Harcama Dağılımı (${sum.count} kalem)</strong>
+          <span class="num num-mask" style="font-size:11.5px; color:var(--text-muted); font-weight:600;">
+            Harcama: ${C.format(sum.totalExpense, tx.currency)}${refundNote}
+          </span>
+        </div>
+        ${stackedBarHtml}
+        ${chipsHtml}
+        <div class="stmt-item-list">
+          ${itemsHtml || '<div class="hint-text" style="padding:8px;">Bu kategoride işlem yok.</div>'}
+        </div>
+        <div class="stmt-drawer-footer">
+          <button type="button" class="btn btn-secondary btn-sm" data-stmt-edit="${tx.id}" style="padding:5px 10px; font-size:11.5px;">✏️ Ekstreyi Düzenle / Öde</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-stmt-close="${tx.id}" style="padding:5px 10px; font-size:11.5px;">▲ Kapat</button>
+        </div>
+      </div>
+    `;
+  }
+
   function renderTxRowHtml(tx, base, today, cardsMap = {}) {
     const pm = window.PAYMENT_METHODS[tx.payment_method] || { icon: '💳', label: '' };
     const cardObj = tx.card_id ? cardsMap[tx.card_id] : null;
     const meta = M.parse(tx);
+    const hasStmt = Boolean(meta.hasStatementDetails);
+    const isStmtOpen = hasStmt && expandedStatementIds.has(tx.id);
+
     const diffDays = Math.round((new Date(tx.due_date + 'T00:00:00') - new Date(today + 'T00:00:00')) / 86400000);
     let datePill = `<span class="pill">${tx.due_date.slice(8, 10)}.${tx.due_date.slice(5, 7)}</span>`;
     if (!tx.is_paid && tx.type === 'expense') {
@@ -632,6 +720,10 @@
       const recMap = { monthly: 'Aylık', weekly: 'Haftalık', yearly: 'Yıllık' };
       instHtml = `<span class="pill">↻ ${recMap[tx.recurrence] || ''}</span>`;
     }
+
+    const stmtPill = hasStmt
+      ? `<span class="pill pill-stmt">📑 ${meta.statementItems.length} harcama ${isStmtOpen ? '▴' : '▾'}</span>`
+      : '';
 
     const pendingPill = (!tx.is_paid && meta.isPendingAmount)
       ? `<span class="pill pill-pending-amt">⏳ Tutar Bekleniyor</span>`
@@ -665,8 +757,8 @@
       ? `<div class="tx-amount" style="color:#d97706; font-size:12.5px;">Bekleniyor</div>`
       : `<div class="tx-amount num num-mask ${tx.type}">${tx.type === 'income' ? '+' : '-'}${C.format(tx.amount, tx.currency)}</div>`;
 
-    return `
-      <div class="tx-card ${tx.is_paid ? 'paid' : ''}" data-id="${tx.id}">
+    const cardHtml = `
+      <div class="tx-card ${tx.is_paid ? 'paid' : ''} ${isStmtOpen ? 'stmt-open' : ''}" data-id="${tx.id}" data-has-stmt="${hasStmt ? '1' : '0'}">
         ${leftControl}
         <div class="tx-info">
           <div class="tx-title">${escapeHtml(tx.title)}</div>
@@ -674,6 +766,7 @@
             ${datePill}
             <span>${pm.icon} ${escapeHtml(tx.category)}${tx.subcategory ? ' · ' + escapeHtml(tx.subcategory) : ''}</span>
             ${cardPill}
+            ${stmtPill}
             ${instHtml}
             ${pendingPill}
             ${partialPill}
@@ -684,6 +777,14 @@
           ${amtDisplay}
           ${subLines.join('')}
         </div>
+      </div>
+    `;
+
+    if (!hasStmt) return cardHtml;
+    return `
+      <div class="tx-stmt-group">
+        ${cardHtml}
+        ${isStmtOpen ? renderStatementDrawerHtml(tx, meta) : ''}
       </div>
     `;
   }
@@ -718,8 +819,84 @@
         showToast('Ödeme durumu güncellendi');
       });
     });
+
     container.querySelectorAll('.tx-card').forEach((card) => {
-      card.addEventListener('click', () => openEditTxModal(card.dataset.id));
+      card.addEventListener('click', () => {
+        const id = card.dataset.id;
+        if (card.dataset.hasStmt === '1') {
+          if (expandedStatementIds.has(id)) expandedStatementIds.delete(id);
+          else expandedStatementIds.add(id);
+          renderHome();
+        } else {
+          openEditTxModal(id);
+        }
+      });
+    });
+
+    // Ekstre detay çekmecesi kategori filtre butonları
+    container.querySelectorAll('[data-stmt-filter-tx]').forEach((btn) => {
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        stmtDrawerCatFilter[btn.dataset.stmtFilterTx] = btn.dataset.stmtFilterCat;
+        renderHome();
+      });
+    });
+
+    // Ekstre detay çekmecesi satır içi kategori değiştirme (anında buluta kaydeder + öğrenir + analizi günceller!)
+    container.querySelectorAll('[data-stmt-cat-tx]').forEach((sel) => {
+      sel.addEventListener('click', (ev) => ev.stopPropagation());
+      sel.addEventListener('change', async (ev) => {
+        ev.stopPropagation();
+        const txId = sel.dataset.stmtCatTx;
+        const itemIdx = Number(sel.dataset.stmtCatIdx);
+        const newCat = sel.value;
+        const tx = S.getLocalTransactions().find((t) => t.id === txId);
+        if (!tx) return;
+        const meta = M.parse(tx);
+        const items = meta.statementItems.map((it) => ({ ...it }));
+        const target = items[itemIdx];
+        if (!target) return;
+
+        const targetKey = X.normalizeMerchantKey(target.title);
+        let updatedCount = 0;
+        items.forEach((it, idx) => {
+          if (idx === itemIdx || (targetKey && it.type === target.type && X.normalizeMerchantKey(it.title) === targetKey)) {
+            it.category = newCat;
+            updatedCount++;
+          }
+        });
+
+        X.saveMerchantRule(target.title, target.type, newCat);
+
+        const nextNotes = M.compose({
+          cleanNotes: meta.cleanNotes,
+          tags: meta.tags,
+          isPendingAmount: meta.isPendingAmount,
+          paidAmount: meta.paidAmount,
+          partialLogs: meta.partialLogs,
+          statementItems: items
+        });
+
+        await S.updateTransaction(txId, { notes: nextNotes });
+        showToast(updatedCount > 1
+          ? `Aynı işyerinden ${updatedCount} harcama → "${newCat}" güncellendi`
+          : `Harcama kategorisi "${newCat}" olarak güncellendi`);
+      });
+    });
+
+    // Ekstre çekmecesi altındaki "Düzenle" ve "Kapat" butonları
+    container.querySelectorAll('[data-stmt-edit]').forEach((btn) => {
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        openEditTxModal(btn.dataset.stmtEdit);
+      });
+    });
+    container.querySelectorAll('[data-stmt-close]').forEach((btn) => {
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        expandedStatementIds.delete(btn.dataset.stmtClose);
+        renderHome();
+      });
     });
   }
 
@@ -1245,6 +1422,42 @@
   }
 
   // ==================== BANKA EKSTRESİ PDF / HTML / EXCEL / CSV İÇE AKTARMA ====================
+  function populateExistingStatementLinkOptions(dueDateIso) {
+    const sel = $('csvStmtLinkExisting');
+    if (!sel) return;
+    const prevVal = sel.value;
+    const targetYm = (dueDateIso && /^\d{4}-\d{2}/.test(dueDateIso)) ? dueDateIso.slice(0, 7) : currentYm;
+    const base = C.getBaseCurrency();
+
+    const candidates = S.getLocalTransactions()
+      .filter((t) => t.type === 'expense' && t.due_date && t.due_date.slice(0, 7) === targetYm)
+      .sort((a, b) => {
+        const aCard = (a.payment_method === 'card' || a.category === 'Kredi Kartı') ? 0 : 1;
+        const bCard = (b.payment_method === 'card' || b.category === 'Kredi Kartı') ? 0 : 1;
+        if (aCard !== bCard) return aCard - bCard;
+        return a.due_date.localeCompare(b.due_date);
+      });
+
+    sel.innerHTML = `<option value="">🆕 Yeni ekstre gideri oluştur</option>` +
+      candidates.map((t) => {
+        const dt = `${t.due_date.slice(8, 10)}.${t.due_date.slice(5, 7)}`;
+        const st = t.is_paid ? '✓' : '⏳';
+        return `<option value="${t.id}">🔗 Güncelle: ${escapeHtml(t.title)} (${dt} · ${C.format(t.amount, t.currency || base)} ${st})</option>`;
+      }).join('');
+
+    if (prevVal && candidates.some((c) => c.id === prevVal)) {
+      sel.value = prevVal;
+    }
+  }
+
+  function syncCsvImportModeUI() {
+    const isStmtMode = $('csvImportMode').value === 'statement';
+    $('csvStatementSummaryBox').style.display = isStmtMode ? 'block' : 'none';
+    $('btnConfirmCsvImport').textContent = isStmtMode
+      ? '✓ Ekstreyi Tek Gider Olarak Aktar'
+      : '✓ Seçilen Satırları Ayrı Ayrı Aktar';
+  }
+
   function openCsvImportModal() {
     csvParsedData = null;
     csvPreviewTxs = [];
@@ -1258,6 +1471,11 @@
     $('csvColumnSelectors').style.display = 'block';
     $('csvPasteBox').style.display = 'block';
     $('lblCsvSelectedSummary').textContent = '';
+    $('csvImportMode').value = 'statement';
+    $('csvStmtTitle').value = '';
+    $('csvStmtDueDate').value = S.todayISO();
+    $('csvStmtAmount').value = '';
+    $('lblCsvStmtAutoHint').textContent = '';
 
     const expCats = S.getAllCategories('expense');
     $('csvDefaultCat').innerHTML = expCats.map((c) => `<option value="${escapeHtml(c.name)}">${escapeHtml(c.name)}</option>`).join('');
@@ -1268,6 +1486,7 @@
       cards.map((c) => `<option value="${c.id}">💳 ${escapeHtml(c.name)}${c.last4 ? ' (••' + escapeHtml(c.last4) + ')' : ''}</option>`).join('');
     $('csvCardSelectWrap').style.display = $('csvPayMethod').value === 'card' ? 'block' : 'none';
 
+    syncCsvImportModeUI();
     $('csvImportModal').classList.add('open');
   }
 
@@ -1291,12 +1510,45 @@
     $('csvColumnSelectors').style.display = isAutoFormat ? 'none' : 'block';
     $('csvPasteBox').style.display = isAutoFormat ? 'none' : 'block';
 
+    // Kart eşleştirme (son 4 hane veya banka adına göre otomatik seç)
+    const cards = S.getLocalCards();
+    let matchedCard = null;
+    if (parsed.statementCardLast4) {
+      matchedCard = cards.find((c) => c.last4 && c.last4.trim() === parsed.statementCardLast4);
+    }
+    if (!matchedCard && parsed.bankName) {
+      const bKey = parsed.bankName.toLocaleLowerCase('tr').split(' ')[0];
+      matchedCard = cards.find((c) => c.name.toLocaleLowerCase('tr').includes(bKey));
+    }
+    if (matchedCard) $('csvCardId').value = matchedCard.id;
+
     if (isAutoFormat) {
       if (parsed.sourceKind === 'pdf') $('selPdfDocType').value = parsed.docType || 'card';
       $('csvPayMethod').value = parsed.docType === 'card' ? 'card' : 'bank';
       $('csvSignMode').value = 'signed';
       $('csvCardSelectWrap').style.display = $('csvPayMethod').value === 'card' ? 'block' : 'none';
+      $('csvImportMode').value = parsed.docType === 'card' ? 'statement' : 'individual';
+    } else {
+      $('csvImportMode').value = 'statement';
     }
+
+    // Son ödeme tarihi, dönem borcu ve başlığı otomatik doldur
+    const dueIso = parsed.statementDueDate || S.todayISO();
+    $('csvStmtDueDate').value = dueIso;
+    $('csvStmtTitle').value = X.buildDefaultStatementTitle(parsed, matchedCard);
+    $('csvStmtAmount').value = (parsed.statementTotal && parsed.statementTotal > 0)
+      ? Number(parsed.statementTotal).toFixed(2)
+      : '';
+    $('lblCsvStmtAutoHint').textContent = parsed.statementDueDate
+      ? `Son ödeme otomatik okundu ✓`
+      : 'Son ödeme tarihini kontrol edin';
+
+    // Gelecek/ödenmemiş son ödeme tarihli ekstreleri varsayılan olarak "Bekliyor" (işaretsiz) bırak
+    const todayIso = S.todayISO();
+    $('csvMarkPaid').checked = dueIso < todayIso;
+
+    populateExistingStatementLinkOptions(dueIso);
+    syncCsvImportModeUI();
 
     const banner = $('pdfStatusBanner');
     if (bannerText) {
@@ -1340,6 +1592,11 @@
     $('btnCsvFilterUncertain').classList.toggle('active', csvPreviewFilter === 'uncertain');
 
     const netSpend = Number((expSum - incSum).toFixed(2));
+    if ((!csvParsedData || !csvParsedData.statementTotal) && !$('csvStmtAmount').dataset.userEdited) {
+      const fallbackAmt = netSpend > 0 ? netSpend : expSum;
+      if (fallbackAmt > 0) $('csvStmtAmount').value = fallbackAmt.toFixed(2);
+    }
+
     const parts = [`Seçili: ${selCount}`];
     if (expSum > 0) parts.push(`Gider: -${C.format(expSum, base)}`);
     if (incSum > 0) parts.push(`İade/Gelir: +${C.format(incSum, base)}`);
@@ -1434,7 +1691,6 @@
         targetTx.category = chosenCat;
         targetTx._categoryUncertain = false;
 
-        // Aynı işyerine ait diğer tüm satırları da tek seferde aynı kategoriye güncelle
         let sameCount = 1;
         if (targetTx._merchantKey) {
           csvPreviewTxs.forEach((other, oIdx) => {
@@ -1446,7 +1702,6 @@
           });
         }
 
-        // Öğrenme açıksa sonraki ekstreler için bu işyeri -> kategori kuralını kaydet
         if ($('csvLearnCategory') && $('csvLearnCategory').checked) {
           X.saveMerchantRule(targetTx.title, targetTx.type, chosenCat);
         }
@@ -2821,7 +3076,8 @@
         tags: M.parseTagList($('txTags').value),
         isPendingAmount: isPending && !isPaidNow,
         paidAmount: isPaidNow ? 0 : prevPaid,
-        partialLogs: isPaidNow ? [] : prevLogs
+        partialLogs: isPaidNow ? [] : prevLogs,
+        statementItems: existingMeta ? existingMeta.statementItems : []
       });
 
       const payload = {
@@ -3262,7 +3518,7 @@
         const tx = all.find((t) => t.id === id);
         if (!tx) return null;
         const meta = M.parse(tx);
-        const notes = M.compose({ cleanNotes: meta.cleanNotes, tags: meta.tags, isPendingAmount: false, paidAmount: 0, partialLogs: [] });
+        const notes = M.compose({ cleanNotes: meta.cleanNotes, tags: meta.tags, isPendingAmount: false, paidAmount: 0, partialLogs: [], statementItems: meta.statementItems });
         return { id, is_paid: true, notes };
       }).filter(Boolean);
       const cnt = await S.batchUpdateTransactions(patches);
@@ -3334,7 +3590,8 @@
           tags: meta.tags,
           isPendingAmount: false,
           paidAmount: meta.paidAmount,
-          partialLogs: meta.partialLogs
+          partialLogs: meta.partialLogs,
+          statementItems: meta.statementItems
         });
         patches.push({ id: tx.id, amount: num, notes: nextNotes });
       });
@@ -3414,9 +3671,37 @@
     // Banka Ekstresi PDF / HTML / Excel / CSV İçe Aktarma
     $('btnOpenCsvImport').addEventListener('click', openCsvImportModal);
 
+    $('csvImportMode').addEventListener('change', syncCsvImportModeUI);
+
+    $('csvStmtDueDate').addEventListener('change', () => {
+      populateExistingStatementLinkOptions($('csvStmtDueDate').value);
+    });
+
+    $('csvStmtAmount').addEventListener('input', () => {
+      $('csvStmtAmount').dataset.userEdited = '1';
+    });
+
+    $('csvStmtLinkExisting').addEventListener('change', () => {
+      const linkId = $('csvStmtLinkExisting').value;
+      if (!linkId) return;
+      const found = S.getLocalTransactions().find((t) => t.id === linkId);
+      if (found) {
+        $('csvStmtTitle').value = found.title;
+        if (found.card_id) $('csvCardId').value = found.card_id;
+      }
+    });
+
+    $('csvCardId').addEventListener('change', () => {
+      if (csvParsedData && $('csvImportMode').value === 'statement' && !$('csvStmtLinkExisting').value) {
+        const cardObj = S.getLocalCards().find((c) => c.id === $('csvCardId').value) || null;
+        $('csvStmtTitle').value = X.buildDefaultStatementTitle(csvParsedData, cardObj);
+      }
+    });
+
     $('fileStatementCsv').addEventListener('change', async (e) => {
       const file = e.target.files[0];
       if (!file) return;
+      delete $('csvStmtAmount').dataset.userEdited;
       const extName = (file.name.split('.').pop() || '').toLowerCase();
 
       try {
@@ -3507,25 +3792,124 @@
     });
 
     $('btnConfirmCsvImport').addEventListener('click', async () => {
-      const chosen = [];
+      const selectedRows = [];
       csvPreviewTxs.forEach((tx, idx) => {
         if (!csvPreviewChecked[idx]) return;
-        const cleanTx = { ...tx };
-        delete cleanTx._preUnchecked;
-        delete cleanTx._rowKind;
-        delete cleanTx._categoryUncertain;
-        delete cleanTx._merchantKey;
-        chosen.push(cleanTx);
+        selectedRows.push(tx);
       });
-      if (!chosen.length) return showToast('Aktarılacak en az bir satır seçin');
+      if (!selectedRows.length) return showToast('Aktarılacak en az bir harcama satırı seçin');
+
+      const importMode = $('csvImportMode').value;
+
       try {
-        showToast('Ekstre satırları aktarılıyor...');
-        const res = await S.importActiveGroupData({ transactions: chosen });
-        $('csvImportModal').classList.remove('open');
-        renderAll();
-        showToast(`${res.txCount} ekstre kaydı aktarıldı!`);
+        if (importMode === 'statement') {
+          const stmtTitle = $('csvStmtTitle').value.trim() || 'Kredi Kartı Ekstre Borcu';
+          const stmtDueDate = $('csvStmtDueDate').value || S.todayISO();
+          const parsedInputAmt = parseFloat($('csvStmtAmount').value);
+          let expSum = 0, incSum = 0;
+          selectedRows.forEach((r) => {
+            if (r.type === 'income') incSum += r.amount;
+            else expSum += r.amount;
+          });
+          const stmtAmount = (!isNaN(parsedInputAmt) && parsedInputAmt > 0)
+            ? Number(parsedInputAmt.toFixed(2))
+            : Number(Math.max(0.01, expSum - incSum > 0 ? expSum - incSum : expSum).toFixed(2));
+
+          const statementItems = selectedRows.map((r) => ({
+            date: r.due_date,
+            title: r.title,
+            amount: r.amount,
+            category: r.category,
+            type: r.type,
+            instIdx: r.installment_index || 1,
+            instTot: r.installment_total || 1
+          }));
+
+          const tags = M.parseTagList($('csvDefaultTags').value);
+          const bankTag = csvParsedData && csvParsedData.bankName ? `${csvParsedData.bankName} ` : '';
+          const baseNote = `${bankTag}ekstre (${statementItems.length} harcama)`;
+          const markPaid = Boolean($('csvMarkPaid').checked);
+          const linkId = $('csvStmtLinkExisting').value || '';
+          const payMethod = $('csvPayMethod').value || 'card';
+          const cardId = payMethod === 'card' ? ($('csvCardId').value || null) : null;
+
+          let savedId = '';
+          if (linkId) {
+            const existing = S.getLocalTransactions().find((t) => t.id === linkId);
+            if (!existing) throw new Error('Bağlanacak mevcut kayıt bulunamadı.');
+            const prevMeta = M.parse(existing);
+            const mergedTags = M.parseTagList([...prevMeta.tags, ...tags]);
+            const composedNotes = M.compose({
+              cleanNotes: prevMeta.cleanNotes || baseNote,
+              tags: mergedTags,
+              isPendingAmount: false,
+              paidAmount: markPaid ? 0 : prevMeta.paidAmount,
+              partialLogs: markPaid ? [] : prevMeta.partialLogs,
+              statementItems
+            });
+            await S.updateTransaction(linkId, {
+              title: stmtTitle,
+              amount: stmtAmount,
+              due_date: stmtDueDate,
+              card_id: cardId || existing.card_id,
+              is_paid: markPaid,
+              notes: composedNotes
+            });
+            savedId = linkId;
+          } else {
+            const composedNotes = M.compose({
+              cleanNotes: baseNote,
+              tags,
+              statementItems
+            });
+            const newTx = {
+              id: S.uuid(),
+              series_id: null,
+              card_id: cardId,
+              type: 'expense',
+              title: stmtTitle,
+              amount: stmtAmount,
+              currency: C.getBaseCurrency(),
+              category: 'Kredi Kartı',
+              subcategory: '',
+              payment_method: payMethod,
+              due_date: stmtDueDate,
+              is_paid: markPaid,
+              paid_at: markPaid ? new Date().toISOString() : null,
+              recurrence: 'none',
+              installment_index: 1,
+              installment_total: 1,
+              notes: composedNotes,
+              updated_at: new Date().toISOString()
+            };
+            await S.importActiveGroupData({ transactions: [newTx] });
+            savedId = newTx.id;
+          }
+
+          // Ekstrenin son ödeme ayına otomatik geç ve harcama çekmecesini aç
+          currentYm = A.getCurrentPeriodYm(stmtDueDate);
+          expandedStatementIds.add(savedId);
+          $('csvImportModal').classList.remove('open');
+          switchView('home');
+          renderAll();
+          showToast(`Ekstre borcu (${C.format(stmtAmount, C.getBaseCurrency())}) ve ${statementItems.length} harcama aktarıldı!`);
+        } else {
+          const chosen = selectedRows.map((tx) => {
+            const cleanTx = { ...tx };
+            delete cleanTx._preUnchecked;
+            delete cleanTx._rowKind;
+            delete cleanTx._categoryUncertain;
+            delete cleanTx._merchantKey;
+            return cleanTx;
+          });
+          showToast('Ekstre satırları aktarılıyor...');
+          const res = await S.importActiveGroupData({ transactions: chosen });
+          $('csvImportModal').classList.remove('open');
+          renderAll();
+          showToast(`${res.txCount} ekstre kaydı aktarıldı!`);
+        }
       } catch (err) {
-        alert('Ekstre aktarım hatası: ' + err.message);
+        alert('Ekstre aktarım hatası: ' + (err && err.message ? err.message : err));
       }
     });
 

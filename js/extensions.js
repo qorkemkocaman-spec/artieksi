@@ -843,6 +843,28 @@ window.ExtensionsService = (() => {
   // Türkiye bankaları PDF & HTML ekstre ayrıştırıcısı (v3.8)
   // (İş Bankası Maximum, Ziraat Bankkart PDF & HTML, Yapı Kredi World/Eko/Hepsiburada, Kuveyt Türk Sağlam Kart, Enpara, Garanti, Akbank, QNB, VakıfBank, Halkbank)
   const TR_MONTH_PAT = '(?:Ocak|Şubat|Subat|Mart|Nisan|Mayıs|Mayis|Haziran|Temmuz|Ağustos|Agustos|Eylül|Eylul|Ekim|Kasım|Kasim|Aralık|Aralik|Oca|Şub|Sub|Mar|Nis|May|Haz|Tem|Ağu|Agu|Eyl|Eki|Kas|Ara)';
+  const ANY_DATE_RE = new RegExp(
+    '(\\d{1,2}[.\\/-]\\d{1,2}[.\\/-](?:20\\d{2}|\\d{2})|\\d{4}-\\d{2}-\\d{2}|\\d{1,2}\\s+' + TR_MONTH_PAT + '\\s+20\\d{2})',
+    'i'
+  );
+  const MONTH_NAMES_TR = ['Ocak', 'Şubat', 'Mart', 'Nisan', 'Mayıs', 'Haziran', 'Temmuz', 'Ağustos', 'Eylül', 'Ekim', 'Kasım', 'Aralık'];
+
+  function buildDefaultStatementTitle(parsed, cardObj = null) {
+    const refDate = (parsed && (parsed.statementCutoffDate || parsed.statementDueDate)) || window.StorageService.todayISO();
+    let monthLabel = '';
+    if (refDate && /^\d{4}-\d{2}/.test(refDate)) {
+      const yr = refDate.slice(0, 4);
+      const moIdx = parseInt(refDate.slice(5, 7), 10) - 1;
+      if (moIdx >= 0 && moIdx < 12) {
+        monthLabel = `${MONTH_NAMES_TR[moIdx]} ${yr}`;
+      }
+    }
+    const prefix = cardObj
+      ? cardObj.name
+      : (parsed && parsed.bankName ? `${parsed.bankName} Kredi Kartı` : 'Kredi Kartı');
+    return monthLabel ? `${prefix} ${monthLabel} Ekstre Borcu` : `${prefix} Ekstre Borcu`;
+  }
+
   const UNIVERSAL_DATE_START_RE = new RegExp(
     '^(\\d{1,2}[.\\/-]\\d{1,2}[.\\/-](?:20\\d{2}|\\d{2})|\\d{4}-\\d{2}-\\d{2}|\\d{1,2}\\s+' + TR_MONTH_PAT + '\\s+20\\d{2}|\\d{1,2}[.\\/-]\\d{1,2}(?![.\\/,\\d-]))',
     'i'
@@ -1000,9 +1022,51 @@ window.ExtensionsService = (() => {
             fullTextLower.includes('hesap kesim')
           );
 
-    // Ekstre Dönem Borcu ve Dönem İçi Harcama toplamını sağlama için yakala
+    // Ekstre Dönem Borcu, Dönem İçi Harcama, Son Ödeme Tarihi, Hesap Kesim Tarihi ve Kart Son 4 Hanesini yakala
     let statementTotal = null;
     let statementSpending = null;
+    let statementDueDate = null;
+    let statementCutoffDate = null;
+    let statementCardLast4 = null;
+
+    const DUE_INLINE_RE = new RegExp('son\s+[öo]deme\s+tarihi[^0-9]*?' + ANY_DATE_RE.source, 'i');
+    const CUTOFF_INLINE_RE = new RegExp('(?:hesap\s+kesim|ekstre)\s+tarihi[^0-9]*?' + ANY_DATE_RE.source, 'i');
+
+    for (let idx = 0; idx < lines.length; idx++) {
+      const ln0 = lines[idx];
+      const tl0 = ln0.text.toLocaleLowerCase('tr');
+      const isNextLine = tl0.includes('sonraki');
+
+      if (!statementCardLast4 && tl0.includes('kart') && (tl0.includes('no') || tl0.includes('numara'))) {
+        const m4 = ln0.text.match(/(?:\*|#){2,}[\s-]*(\d{4})\b/);
+        if (m4) statementCardLast4 = m4[1];
+      }
+
+      if (!statementDueDate && !isNextLine) {
+        if (tl0.includes('son ödeme tarihi') || tl0.includes('son odeme tarihi')) {
+          const md = ln0.text.match(DUE_INLINE_RE);
+          if (md) statementDueDate = parseTurkishDate(md[1], statementYear);
+        }
+        // Ziraat gibi 3 satıra bölünmüş "Son Ödeme" / ": 15.12.2026" / "Tarihi"
+        if (!statementDueDate && (tl0.includes('son ödeme') || tl0.includes('son odeme'))) {
+          for (const adj of [idx + 1, idx - 1]) {
+            if (adj >= 0 && adj < lines.length && lines[adj].page === ln0.page && Math.abs(lines[adj].y - ln0.y) <= 8) {
+              const md2 = lines[adj].text.match(ANY_DATE_RE);
+              if (md2) {
+                statementDueDate = parseTurkishDate(md2[1], statementYear);
+                break;
+              }
+            }
+          }
+        }
+      }
+
+      if (!statementCutoffDate && !isNextLine && (tl0.includes('hesap kesim tarihi') || tl0.includes('ekstre tarihi'))) {
+        const mc = ln0.text.match(CUTOFF_INLINE_RE);
+        if (mc) statementCutoffDate = parseTurkishDate(mc[1], statementYear);
+      }
+    }
+
     for (let idx = 0; idx < lines.length; idx++) {
       const ln = lines[idx];
       const tl = ln.text.toLocaleLowerCase('tr');
@@ -1443,6 +1507,9 @@ window.ExtensionsService = (() => {
       docType: isCardDoc ? 'card' : 'bank',
       statementTotal,
       statementSpending,
+      statementDueDate,
+      statementCutoffDate,
+      statementCardLast4,
       skippedPointsCount,
       headers: ['Tarih', 'Açıklama', 'Tutar', 'Tür'],
       dataRows: rows.map((r) => r.row),
@@ -1472,6 +1539,9 @@ window.ExtensionsService = (() => {
 
     let statementTotal = null;
     let statementSpending = null;
+    let statementDueDate = null;
+    let statementCutoffDate = null;
+    let statementCardLast4 = null;
     let skippedPointsCount = 0;
     const rows = [];
 
@@ -1483,7 +1553,20 @@ window.ExtensionsService = (() => {
       const cells = Array.from(tr.querySelectorAll('td, th')).map((c) => c.textContent.replace(/\u00AD/g, '-').replace(/\s+/g, ' ').trim());
       if (!cells.some(Boolean)) return;
 
-      const joinedLower = cells.join(' ').toLocaleLowerCase('tr');
+      const joined = cells.join(' ');
+      const joinedLower = joined.toLocaleLowerCase('tr');
+      if (!statementCardLast4 && (joinedLower.includes('####') || joinedLower.includes('****'))) {
+        const m4 = joined.match(/(?:\*|#){2,}[\s-]*(\d{4})\b/);
+        if (m4) statementCardLast4 = m4[1];
+      }
+      if (!statementDueDate && (joinedLower.includes('son ödeme tarihi') || joinedLower.includes('son odeme tarihi')) && !joinedLower.includes('sonraki')) {
+        const md = joined.match(new RegExp('son\s+[öo]deme\s+tarihi[^0-9]*?' + ANY_DATE_RE.source, 'i'));
+        if (md) statementDueDate = parseTurkishDate(md[1]);
+      }
+      if (!statementCutoffDate && (joinedLower.includes('hesap kesim tarihi') || joinedLower.includes('ekstre tarihi')) && !joinedLower.includes('sonraki')) {
+        const mc = joined.match(new RegExp('(?:hesap\s+kesim|ekstre)\s+tarihi[^0-9]*?' + ANY_DATE_RE.source, 'i'));
+        if (mc) statementCutoffDate = parseTurkishDate(mc[1]);
+      }
       if (statementTotal === null && (joinedLower.includes('dönem borcu tl') || joinedLower.includes('hesap özeti borcu') || joinedLower.includes('ekstre borcu'))) {
         for (const c of cells) {
           const m = c.match(/((?:\d{1,3}(?:\.\d{3})+|\d+),\d{2})/);
@@ -1569,6 +1652,9 @@ window.ExtensionsService = (() => {
       docType: isCardDoc ? 'card' : 'bank',
       statementTotal,
       statementSpending,
+      statementDueDate,
+      statementCutoffDate,
+      statementCardLast4,
       skippedPointsCount,
       headers: ['Tarih', 'Açıklama', 'Tutar', 'Tür'],
       dataRows: rows.map((r) => r.row),
@@ -1908,6 +1994,7 @@ window.ExtensionsService = (() => {
     parsePdfStatementFile,
     parsePdfVisualLines,
     parseHtmlStatementText,
+    buildDefaultStatementTitle,
     normalizeMerchantKey,
     getMerchantRules,
     setMerchantRules,

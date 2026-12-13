@@ -396,22 +396,77 @@ window.AnalyticsService = (() => {
 
     const map = {};
     let total = 0;
-    monthTxs.forEach((tx) => {
-      const val = window.CurrencyService.convert(tx.amount, tx.currency, baseCurrency);
-      total += val;
-      if (!map[tx.category]) {
-        map[tx.category] = {
-          name: tx.category,
+    const M = window.TxMeta;
+    const addEntry = (catName, amountVal, subName, countInc = 1) => {
+      if (amountVal <= 0.005) return;
+      const key = catName || (type === 'income' ? 'Diğer Gelir' : 'Diğer Gider');
+      if (!map[key]) {
+        map[key] = {
+          name: key,
           amount: 0,
           count: 0,
-          color: colorMap[tx.category] || '#64748b',
+          color: colorMap[key] || '#64748b',
           subs: {}
         };
       }
-      map[tx.category].amount += val;
-      map[tx.category].count += 1;
-      const subName = tx.subcategory || 'Genel';
-      map[tx.category].subs[subName] = (map[tx.category].subs[subName] || 0) + val;
+      map[key].amount += amountVal;
+      map[key].count += countInc;
+      const sKey = subName || 'Genel';
+      map[key].subs[sKey] = (map[key].subs[sKey] || 0) + amountVal;
+    };
+
+    monthTxs.forEach((tx) => {
+      const val = window.CurrencyService.convert(tx.amount, tx.currency, baseCurrency);
+      total += val;
+
+      // Ekstre detayı bağlı bir giderse, gerçek harcama kategorilerini analize aç (çift sayım olmadan!)
+      const meta = (type === 'expense' && M) ? M.parse(tx) : null;
+      if (meta && meta.hasStatementDetails && val > 0) {
+        const stmtCatNet = {};
+        const stmtCatCnt = {};
+        let totalRefundUnmatched = 0;
+
+        meta.statementItems.forEach((it) => {
+          const itemVal = window.CurrencyService.convert(it.amount, tx.currency, baseCurrency);
+          if (it.type === 'income') {
+            if (stmtCatNet[it.category]) {
+              stmtCatNet[it.category] = Math.max(0, stmtCatNet[it.category] - itemVal);
+            } else {
+              totalRefundUnmatched += itemVal;
+            }
+          } else {
+            stmtCatNet[it.category] = (stmtCatNet[it.category] || 0) + itemVal;
+            stmtCatCnt[it.category] = (stmtCatCnt[it.category] || 0) + 1;
+          }
+        });
+
+        let posEntries = Object.entries(stmtCatNet).filter(([, v]) => v > 0.005);
+        let posSum = posEntries.reduce((acc, [, v]) => acc + v, 0);
+
+        // İade tutarları varsa orantılı düş
+        if (totalRefundUnmatched > 0 && posSum > 0) {
+          const netFactor = Math.max(0, (posSum - totalRefundUnmatched) / posSum);
+          posEntries = posEntries.map(([k, v]) => [k, v * netFactor]).filter(([, v]) => v > 0.005);
+          posSum = posEntries.reduce((acc, [, v]) => acc + v, 0);
+        }
+
+        if (posSum > 0) {
+          const scale = posSum > val + 0.5 ? (val / posSum) : 1;
+          let allocated = 0;
+          posEntries.forEach(([catName, catAmt]) => {
+            const finalAmt = catAmt * scale;
+            allocated += finalAmt;
+            addEntry(catName, finalAmt, tx.title, stmtCatCnt[catName] || 1);
+          });
+          const remainder = val - allocated;
+          if (remainder > 0.5) {
+            addEntry(tx.category || 'Kredi Kartı', remainder, `${tx.title} (Diğer / Fark)`, 1);
+          }
+          return;
+        }
+      }
+
+      addEntry(tx.category, val, tx.subcategory || 'Genel', 1);
     });
 
     const list = Object.values(map)

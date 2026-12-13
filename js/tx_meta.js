@@ -1,10 +1,33 @@
-// İşlem Üst Verisi Yardımcısı: Kısmi Ödeme, Tutar Bekleniyor & #Etiketler
+// İşlem Üst Verisi Yardımcısı: Kısmi Ödeme, Tutar Bekleniyor, #Etiketler & Kredi Kartı Ekstre Detayları
 // Supabase transactions.notes sütunu içinde geriye uyumlu olarak saklanır (ek SQL gerektirmez).
 window.TxMeta = (() => {
   const PENDING_RE = /\[TutarBekleniyor\]/gi;
   const PARTIAL_RE = /\[Kismi:([0-9]+(?:\.[0-9]+)?)\]/i;
   const PARTIAL_LOG_RE = /\[KismiLog:([^\]]*)\]/i;
+  const STMT_DETAIL_RE = /\[EkstreDetay:([A-Za-z0-9+/=_-]+)\]/;
   const TAG_RE = /(?:^|\s)#([A-Za-zÇĞİÖŞÜçğıöşü0-9_-]{1,28})/g;
+
+  function toBase64Utf8(str) {
+    try {
+      const bytes = new TextEncoder().encode(str);
+      let bin = '';
+      for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+      return btoa(bin);
+    } catch (e) {
+      return '';
+    }
+  }
+
+  function fromBase64Utf8(b64) {
+    try {
+      const bin = atob(b64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      return new TextDecoder('utf-8').decode(bytes);
+    } catch (e) {
+      return '';
+    }
+  }
 
   function normalizeTag(raw) {
     return String(raw || '')
@@ -29,6 +52,61 @@ window.TxMeta = (() => {
       }
     });
     return out;
+  }
+
+  function normalizeStatementItems(list) {
+    if (!Array.isArray(list)) return [];
+    const out = [];
+    list.forEach((it) => {
+      if (!it || typeof it !== 'object') return;
+      const amt = Number(it.amount !== undefined ? it.amount : it.a);
+      if (isNaN(amt) || amt <= 0) return;
+      const rawType = it.type !== undefined ? it.type : it.y;
+      const type = (rawType === 'income' || rawType === 'i') ? 'income' : 'expense';
+      const instIdx = Math.max(1, parseInt(it.instIdx !== undefined ? it.instIdx : (it.ii || 1), 10) || 1);
+      const instTot = Math.max(1, parseInt(it.instTot !== undefined ? it.instTot : (it.it || 1), 10) || 1);
+      out.push({
+        date: String(it.date !== undefined ? it.date : (it.d || '')).slice(0, 10),
+        title: String(it.title !== undefined ? it.title : (it.t || 'Harcama')).trim().slice(0, 85),
+        amount: Number(amt.toFixed(2)),
+        category: String(it.category !== undefined ? it.category : (it.c || (type === 'income' ? 'Diğer Gelir' : 'Kredi Kartı'))).trim(),
+        type,
+        instIdx,
+        instTot
+      });
+    });
+    return out;
+  }
+
+  function encodeStatementItems(list) {
+    const clean = normalizeStatementItems(list);
+    if (!clean.length) return '';
+    const compact = clean.map((it) => {
+      const o = {
+        d: it.date,
+        t: it.title,
+        a: it.amount,
+        c: it.category
+      };
+      if (it.type === 'income') o.y = 'i';
+      if (it.instTot > 1) {
+        o.ii = it.instIdx;
+        o.it = it.instTot;
+      }
+      return o;
+    });
+    return toBase64Utf8(JSON.stringify(compact));
+  }
+
+  function decodeStatementItems(b64) {
+    if (!b64) return [];
+    const jsonStr = fromBase64Utf8(b64);
+    if (!jsonStr) return [];
+    try {
+      return normalizeStatementItems(JSON.parse(jsonStr));
+    } catch (e) {
+      return [];
+    }
   }
 
   function parse(txOrNotes) {
@@ -66,7 +144,15 @@ window.TxMeta = (() => {
       });
     }
 
-    let stripped = raw
+    let statementItems = [];
+    const sm = raw.match(STMT_DETAIL_RE);
+    if (sm && sm[1]) {
+      statementItems = decodeStatementItems(sm[1]);
+    }
+
+    // Metadata bloklarını çıkarıp etiketleri ve temiz notu ayır
+    const stripped = raw
+      .replace(STMT_DETAIL_RE, ' ')
       .replace(PENDING_RE, ' ')
       .replace(PARTIAL_RE, ' ')
       .replace(PARTIAL_LOG_RE, ' ');
@@ -101,13 +187,16 @@ window.TxMeta = (() => {
       paidAmount: Number(paidAmount.toFixed(2)),
       remainingAmount,
       isPartiallyPaid,
-      partialLogs
+      partialLogs,
+      statementItems,
+      hasStatementDetails: statementItems.length > 0
     };
   }
 
-  function compose({ cleanNotes = '', tags = [], isPendingAmount = false, paidAmount = 0, partialLogs = [] }) {
+  function compose({ cleanNotes = '', tags = [], isPendingAmount = false, paidAmount = 0, partialLogs = [], statementItems = [] }) {
     const parts = [];
     const note = String(cleanNotes || '')
+      .replace(STMT_DETAIL_RE, ' ')
       .replace(PENDING_RE, ' ')
       .replace(PARTIAL_RE, ' ')
       .replace(PARTIAL_LOG_RE, ' ')
@@ -138,7 +227,57 @@ window.TxMeta = (() => {
       if (logStr) parts.push(`[KismiLog:${logStr}]`);
     }
 
+    if (Array.isArray(statementItems) && statementItems.length) {
+      const b64 = encodeStatementItems(statementItems);
+      if (b64) parts.push(`[EkstreDetay:${b64}]`);
+    }
+
     return parts.join(' ').trim();
+  }
+
+  function summarizeStatementItems(statementItems) {
+    const items = normalizeStatementItems(statementItems);
+    const catDefs = window.StorageService ? window.StorageService.getAllCategories('expense') : [];
+    const colorMap = {};
+    catDefs.forEach((c) => { colorMap[c.name] = c.color; });
+
+    const catMap = {};
+    let totalExpense = 0;
+    let totalRefund = 0;
+
+    items.forEach((it) => {
+      if (it.type === 'income') {
+        totalRefund += it.amount;
+      } else {
+        totalExpense += it.amount;
+        if (!catMap[it.category]) {
+          catMap[it.category] = {
+            name: it.category,
+            amount: 0,
+            count: 0,
+            color: colorMap[it.category] || '#64748b'
+          };
+        }
+        catMap[it.category].amount += it.amount;
+        catMap[it.category].count += 1;
+      }
+    });
+
+    const categories = Object.values(catMap)
+      .sort((a, b) => b.amount - a.amount)
+      .map((c) => ({
+        ...c,
+        amount: Number(c.amount.toFixed(2)),
+        share: totalExpense > 0 ? (c.amount / totalExpense) * 100 : 0
+      }));
+
+    return {
+      count: items.length,
+      totalExpense: Number(totalExpense.toFixed(2)),
+      totalRefund: Number(totalRefund.toFixed(2)),
+      netTotal: Number((totalExpense - totalRefund).toFixed(2)),
+      categories
+    };
   }
 
   function getAllTagsFromTransactions(transactions) {
@@ -166,6 +305,8 @@ window.TxMeta = (() => {
   return {
     parse,
     compose,
+    normalizeStatementItems,
+    summarizeStatementItems,
     parseTagList,
     normalizeTag,
     getAllTagsFromTransactions,

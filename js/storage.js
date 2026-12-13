@@ -629,7 +629,8 @@ window.StorageService = (() => {
           tags: meta.tags,
           isPendingAmount: meta.isPendingAmount,
           paidAmount: 0,
-          partialLogs: []
+          partialLogs: [],
+          statementItems: meta.statementItems
         });
       }
     }
@@ -653,7 +654,8 @@ window.StorageService = (() => {
         tags: meta.tags,
         isPendingAmount: false,
         paidAmount: 0,
-        partialLogs: []
+        partialLogs: [],
+        statementItems: meta.statementItems
       });
       await updateTransaction(id, { is_paid: true, notes: cleanNotes }, 'single');
       return { completed: true, paidAmount: totalAmt, remaining: 0 };
@@ -665,7 +667,8 @@ window.StorageService = (() => {
       tags: meta.tags,
       isPendingAmount: meta.isPendingAmount,
       paidAmount: newPaid,
-      partialLogs: logs
+      partialLogs: logs,
+      statementItems: meta.statementItems
     });
     await updateTransaction(id, { is_paid: false, notes: nextNotes }, 'single');
     return { completed: false, paidAmount: newPaid, remaining: Math.max(0, Number((totalAmt - newPaid).toFixed(2))) };
