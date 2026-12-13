@@ -46,6 +46,8 @@
   const expandedStatementIds = new Set();
   const stmtDrawerCatFilter = {};
   const stmtDrawerSearch = {};
+  let merchantRuleSearchQuery = '';
+  let merchantRuleTypeFilter = 'all';
   let pinUnlocked = false;
   let pinFlowMode = 'unlock'; // 'unlock' | 'setup1' | 'setup2' | 'disable'
   let pinBuffer = '';
@@ -2258,6 +2260,122 @@
     renderCsvPreviewRows();
   }
 
+  // ==================== ÖĞRENİLEN İŞYERİ-KATEGORİ KURALLARI YÖNETİMİ ====================
+  function populateNewRuleCategorySelect() {
+    const type = $('selNewRuleType').value === 'income' ? 'income' : 'expense';
+    const cats = S.getAllCategories(type);
+    $('selNewRuleCat').innerHTML = cats
+      .map((c) => `<option value="${escapeHtml(c.name)}">${escapeHtml(c.name)}</option>`)
+      .join('');
+  }
+
+  function openMerchantRulesModal() {
+    merchantRuleSearchQuery = '';
+    merchantRuleTypeFilter = 'all';
+    $('inpNewRuleMerchant').value = '';
+    $('selNewRuleType').value = 'expense';
+    $('txtMerchantRuleSearch').value = '';
+    populateNewRuleCategorySelect();
+    document.querySelectorAll('#merchantRuleTypeFilter .chip').forEach((ch) => {
+      ch.classList.toggle('active', ch.dataset.ruleType === 'all');
+    });
+    renderMerchantRulesList();
+    $('merchantRulesModal').classList.add('open');
+  }
+
+  function renderMerchantRulesList() {
+    const allRules = X.listMerchantRules();
+    const qNorm = normalizeTrSearchText(merchantRuleSearchQuery);
+    const filtered = allRules.filter((r) => {
+      if (merchantRuleTypeFilter !== 'all' && r.type !== merchantRuleTypeFilter) return false;
+      if (qNorm) {
+        const hay = normalizeTrSearchText(`${r.merchantKey} ${r.category}`);
+        if (!hay.includes(qNorm)) return false;
+      }
+      return true;
+    });
+
+    $('lblMerchantRulesPill').textContent = `${allRules.length} kural`;
+    $('lblMerchantRulesPill').className = allRules.length > 0 ? 'pill pill-primary' : 'pill';
+    $('lblMerchantRulesModalCount').textContent = filtered.length === allRules.length
+      ? `Toplam ${allRules.length} kural`
+      : `${filtered.length} / ${allRules.length} kural gösteriliyor`;
+    $('btnClearAllMerchantRules').style.display = allRules.length > 0 ? 'inline-flex' : 'none';
+
+    const listEl = $('merchantRulesList');
+    if (!allRules.length) {
+      listEl.innerHTML = `<div class="hint-text" style="padding:16px 8px; text-align:center;">Henüz öğrenilmiş işyeri kuralı yok. Ekstre aktarırken bir harcamanın kategorisini seçtiğinizde veya yukarıdan eklediğinizde burada listelenir.</div>`;
+      return;
+    }
+
+    if (!filtered.length) {
+      listEl.innerHTML = `<div class="hint-text" style="padding:14px 8px; text-align:center;">Aramanızla eşleşen kural bulunamadı.</div>`;
+      return;
+    }
+
+    const expCats = S.getAllCategories('expense');
+    const incCats = S.getAllCategories('income');
+
+    listEl.innerHTML = filtered.map((r) => {
+      const catList = r.type === 'income' ? incCats : expCats;
+      const hasCurrentCat = catList.some((c) => c.name === r.category);
+      const catOpts = (hasCurrentCat ? '' : `<option value="${escapeHtml(r.category)}" selected>${escapeHtml(r.category)}</option>`)
+        + catList.map((c) => `<option value="${escapeHtml(c.name)}" ${c.name === r.category ? 'selected' : ''}>${escapeHtml(c.name)}</option>`).join('');
+
+      return `
+        <div class="merchant-rule-row">
+          <div class="merchant-rule-main">
+            <div class="merchant-rule-top">
+              <span class="merchant-rule-badge ${r.type}">${r.type === 'income' ? 'Gelir' : 'Gider'}</span>
+              <span class="merchant-rule-key" title="${escapeHtml(r.merchantKey)}">${escapeHtml(r.merchantKey)}</span>
+            </div>
+            <select class="merchant-rule-cat-select" data-rule-cat-key="${escapeHtml(r.fullKey)}" title="Kategoriyi değiştir">
+              ${catOpts}
+            </select>
+          </div>
+          <div class="merchant-rule-actions">
+            <button type="button" class="merchant-rule-icon-btn" data-rule-edit-key="${escapeHtml(r.fullKey)}" title="İşyeri kelimesini düzenle">✏️</button>
+            <button type="button" class="merchant-rule-icon-btn danger" data-rule-del-key="${escapeHtml(r.fullKey)}" title="Kuralı sil">🗑️</button>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    listEl.querySelectorAll('[data-rule-cat-key]').forEach((sel) => {
+      sel.addEventListener('change', () => {
+        const fk = sel.dataset.ruleCatKey;
+        const newCat = sel.value;
+        X.updateMerchantRule(fk, { category: newCat });
+        renderMerchantRulesList();
+        showToast(`Kural kategorisi "${newCat}" olarak güncellendi`);
+      });
+    });
+
+    listEl.querySelectorAll('[data-rule-edit-key]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const fk = btn.dataset.ruleEditKey;
+        const found = X.listMerchantRules().find((x) => x.fullKey === fk);
+        if (!found) return;
+        const nextName = prompt('İşyeri anahtar kelimesini düzenleyin:', found.merchantKey);
+        if (nextName === null) return;
+        const clean = X.normalizeMerchantKey(nextName);
+        if (!clean) return showToast('Geçerli bir işyeri adı girin');
+        X.updateMerchantRule(fk, { merchantKey: clean, type: found.type, category: found.category });
+        renderMerchantRulesList();
+        showToast(`Kural "${clean}" olarak güncellendi`);
+      });
+    });
+
+    listEl.querySelectorAll('[data-rule-del-key]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const fk = btn.dataset.ruleDelKey;
+        X.deleteMerchantRule(fk);
+        renderMerchantRulesList();
+        showToast('İşyeri kuralı silindi');
+      });
+    });
+  }
+
   // ==================== 4 HANELİ PIN KİLİDİ DENETLEYİCİSİ ====================
   function updatePinDots(isError = false) {
     const dots = document.querySelectorAll('#pinDots .pin-dot');
@@ -2978,6 +3096,11 @@
     $('btnDisablePin').style.display = pinOn ? 'inline-flex' : 'none';
     $('pinAutoLockBox').style.display = pinOn ? 'block' : 'none';
     $('selPinAutoLock').value = String(X.getPinSettings().autoLockSec ?? 60);
+
+    // Öğrenilen İşyeri Kuralları Sayacı
+    const ruleCount = X.listMerchantRules().length;
+    $('lblMerchantRulesPill').textContent = `${ruleCount} kural`;
+    $('lblMerchantRulesPill').className = ruleCount > 0 ? 'pill pill-primary' : 'pill';
   }
 
   function renderCurrencyRatesList() {
@@ -4432,6 +4555,46 @@
       } catch (err) {
         alert('Ekstre aktarım hatası: ' + (err && err.message ? err.message : err));
       }
+    });
+
+    // Öğrenilen İşyeri Kuralları Yönetimi
+    $('btnOpenMerchantRules').addEventListener('click', openMerchantRulesModal);
+    $('selNewRuleType').addEventListener('change', populateNewRuleCategorySelect);
+
+    $('btnAddMerchantRule').addEventListener('click', () => {
+      const rawName = $('inpNewRuleMerchant').value.trim();
+      const type = $('selNewRuleType').value === 'income' ? 'income' : 'expense';
+      const category = $('selNewRuleCat').value;
+      if (!rawName) return showToast('Önce bir işyeri veya anahtar kelime yazın');
+      const savedKey = X.saveMerchantRule(rawName, type, category);
+      if (!savedKey) return showToast('Geçerli bir işyeri adı girin');
+      $('inpNewRuleMerchant').value = '';
+      renderMerchantRulesList();
+      showToast(`"${savedKey}" → "${category}" kuralı kaydedildi`);
+    });
+
+    $('txtMerchantRuleSearch').addEventListener('input', (e) => {
+      merchantRuleSearchQuery = e.target.value;
+      renderMerchantRulesList();
+    });
+
+    document.querySelectorAll('#merchantRuleTypeFilter .chip').forEach((ch) => {
+      ch.addEventListener('click', () => {
+        merchantRuleTypeFilter = ch.dataset.ruleType || 'all';
+        document.querySelectorAll('#merchantRuleTypeFilter .chip').forEach((c) => {
+          c.classList.toggle('active', c.dataset.ruleType === merchantRuleTypeFilter);
+        });
+        renderMerchantRulesList();
+      });
+    });
+
+    $('btnClearAllMerchantRules').addEventListener('click', () => {
+      const cnt = X.listMerchantRules().length;
+      if (!cnt) return;
+      if (!confirm(`Kayıtlı ${cnt} adet öğrenilmiş işyeri kuralının tamamı silinsin mi?`)) return;
+      X.clearMerchantRules();
+      renderMerchantRulesList();
+      showToast('Tüm işyeri kuralları temizlendi');
     });
 
     // 4 Haneli PIN Kilidi

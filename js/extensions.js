@@ -1691,25 +1691,113 @@ window.ExtensionsService = (() => {
     }
   }
 
+  function foldTrText(str) {
+    return String(str || '')
+      .toLocaleLowerCase('tr')
+      .replace(/ç/g, 'c')
+      .replace(/ğ/g, 'g')
+      .replace(/ı/g, 'i')
+      .replace(/ö/g, 'o')
+      .replace(/ş/g, 's')
+      .replace(/ü/g, 'u')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
   function saveMerchantRule(titleOrKey, type, category) {
     const key = normalizeMerchantKey(titleOrKey);
     if (!key || !category) return '';
+    const safeType = type === 'income' ? 'income' : 'expense';
     const map = getMerchantRules();
-    map[`${type}::${key}`] = category;
+    map[`${safeType}::${key}`] = category;
     writeJson(KEYS.MERCHANT_RULES, map);
     return key;
+  }
+
+  function listMerchantRules() {
+    const map = getMerchantRules();
+    return Object.entries(map)
+      .map(([fullKey, category]) => {
+        const sep = fullKey.indexOf('::');
+        const type = sep > 0 ? fullKey.slice(0, sep) : 'expense';
+        const merchantKey = sep > 0 ? fullKey.slice(sep + 2) : fullKey;
+        return {
+          fullKey,
+          type: type === 'income' ? 'income' : 'expense',
+          merchantKey,
+          category: String(category || '')
+        };
+      })
+      .filter((r) => r.merchantKey && r.category)
+      .sort((a, b) => a.merchantKey.localeCompare(b.merchantKey, 'tr'));
+  }
+
+  function updateMerchantRule(oldFullKey, { merchantKey, type, category }) {
+    const map = getMerchantRules();
+    const sep = String(oldFullKey || '').indexOf('::');
+    const prevType = sep > 0 ? oldFullKey.slice(0, sep) : 'expense';
+    const prevKey = sep > 0 ? oldFullKey.slice(sep + 2) : String(oldFullKey || '');
+    const nextType = (type || prevType) === 'income' ? 'income' : 'expense';
+    const nextKey = normalizeMerchantKey(merchantKey !== undefined ? merchantKey : prevKey);
+    const nextCat = String(category || map[oldFullKey] || '').trim();
+    if (!nextKey || !nextCat) return null;
+
+    const newFullKey = `${nextType}::${nextKey}`;
+    if (oldFullKey && oldFullKey !== newFullKey) {
+      delete map[oldFullKey];
+    }
+    map[newFullKey] = nextCat;
+    writeJson(KEYS.MERCHANT_RULES, map);
+    return { fullKey: newFullKey, type: nextType, merchantKey: nextKey, category: nextCat };
+  }
+
+  function deleteMerchantRule(fullKey) {
+    const map = getMerchantRules();
+    if (fullKey && Object.prototype.hasOwnProperty.call(map, fullKey)) {
+      delete map[fullKey];
+      writeJson(KEYS.MERCHANT_RULES, map);
+      return true;
+    }
+    return false;
+  }
+
+  function clearMerchantRules() {
+    writeJson(KEYS.MERCHANT_RULES, {});
   }
 
   function classifyTransactionTitle(title, type, fallbackCat) {
     const merchantKey = normalizeMerchantKey(title);
     const l = String(title || '').toLocaleLowerCase('tr');
+    const foldedKey = foldTrText(merchantKey);
+    const foldedTitle = foldTrText(title);
     const availableCats = new Set(window.StorageService.getAllCategories(type).map((c) => c.name));
 
-    // 1) Kullanıcının daha önce öğrettiği işyeri kuralı varsa doğrudan kullan
+    // 1) Kullanıcının öğrettiği işyeri kuralları (önce tam eşleşme, ardından en uzun kısmi eşleşme)
     const learned = getMerchantRules();
-    const learnedCat = learned[`${type}::${merchantKey}`];
-    if (learnedCat && availableCats.has(learnedCat)) {
-      return { category: learnedCat, uncertain: false, merchantKey };
+    const exactCat = learned[`${type}::${merchantKey}`];
+    if (exactCat && availableCats.has(exactCat)) {
+      return { category: exactCat, uncertain: false, merchantKey };
+    }
+
+    let bestSubCat = '';
+    let bestSubLen = 0;
+    Object.entries(learned).forEach(([fullKey, cat]) => {
+      if (!cat || !availableCats.has(cat)) return;
+      const sep = fullKey.indexOf('::');
+      const rType = sep > 0 ? fullKey.slice(0, sep) : 'expense';
+      if (rType !== type) return;
+      const rKey = sep > 0 ? fullKey.slice(sep + 2) : fullKey;
+      const rFolded = foldTrText(rKey);
+      if (rFolded.length < 3) return;
+      if (foldedKey === rFolded || foldedKey.includes(rFolded) || foldedTitle.includes(rFolded)) {
+        if (rFolded.length > bestSubLen) {
+          bestSubLen = rFolded.length;
+          bestSubCat = cat;
+        }
+      }
+    });
+    if (bestSubCat) {
+      return { category: bestSubCat, uncertain: false, merchantKey };
     }
 
     if (type === 'income') {
@@ -1999,6 +2087,10 @@ window.ExtensionsService = (() => {
     getMerchantRules,
     setMerchantRules,
     saveMerchantRule,
+    listMerchantRules,
+    updateMerchantRule,
+    deleteMerchantRule,
+    clearMerchantRules,
     classifyTransactionTitle,
     guessCategoryFromTitle,
     buildStatementTransactions,
