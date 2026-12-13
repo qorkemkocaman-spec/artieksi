@@ -3222,6 +3222,7 @@
     $('txDate').value = opts.date || S.todayISO();
     $('txPendingAmount').checked = false;
     $('txTags').value = '';
+    if ($('txStmtInfoSlot')) $('txStmtInfoSlot').style.display = 'none';
     $('txPartialBox').style.display = 'none';
     renderTxTagSuggestions();
     $('txPaid').checked = Boolean(opts.instant);
@@ -3344,6 +3345,15 @@
     $('txPendingAmount').checked = meta.isPendingAmount;
     $('txTags').value = meta.tags.map((t) => `#${t}`).join(' ');
     $('txNotes').value = meta.cleanNotes;
+    if ($('txStmtInfoSlot')) {
+      if (meta.hasStatementDetails) {
+        const stmtSum = M.summarizeStatementItems(meta.statementItems);
+        $('txStmtInfoSlot').textContent = `📑 Bu ekstre kaydında ${stmtSum.count} adet harcama kayıtlı (${stmtSum.categories.length} kategori). Kaydettiğinizde alt harcamalar korunur.`;
+        $('txStmtInfoSlot').style.display = 'block';
+      } else {
+        $('txStmtInfoSlot').style.display = 'none';
+      }
+    }
     $('txPaid').checked = Boolean(tx.is_paid);
     $('txEditScope').value = 'single';
 
@@ -3693,57 +3703,64 @@
 
     $('txForm').addEventListener('submit', async (e) => {
       e.preventDefault();
-      const id = $('txId').value;
-      const isPending = Boolean($('txPendingAmount').checked);
-      const isPaidNow = Boolean($('txPaid').checked);
-      const rawAmt = parseFloat($('txAmount').value);
-      const safeAmt = isNaN(rawAmt) ? 0 : rawAmt;
+      try {
+        const id = $('txId').value;
+        const isPending = Boolean($('txPendingAmount').checked);
+        const isPaidNow = Boolean($('txPaid').checked);
+        const rawAmt = parseFloat(String($('txAmount').value || '').replace(',', '.'));
+        const safeAmt = isNaN(rawAmt) ? 0 : Number(rawAmt.toFixed(2));
 
-      let prevPaid = 0;
-      let prevLogs = [];
-      if (id && !isPaidNow) {
-        const existing = S.getLocalTransactions().find((t) => t.id === id);
-        if (existing) {
-          const pm = M.parse(existing);
-          prevPaid = pm.paidAmount;
-          prevLogs = pm.partialLogs;
+        let existingMeta = null;
+        let prevPaid = 0;
+        let prevLogs = [];
+        if (id) {
+          const existing = S.getLocalTransactions().find((t) => t.id === id);
+          if (existing) {
+            existingMeta = M.parse(existing);
+            if (!isPaidNow) {
+              prevPaid = existingMeta.paidAmount;
+              prevLogs = existingMeta.partialLogs;
+            }
+          }
         }
+
+        const composedNotes = M.compose({
+          cleanNotes: $('txNotes').value,
+          tags: M.parseTagList($('txTags').value),
+          isPendingAmount: isPending && !isPaidNow,
+          paidAmount: isPaidNow ? 0 : prevPaid,
+          partialLogs: isPaidNow ? [] : prevLogs,
+          statementItems: existingMeta ? existingMeta.statementItems : []
+        });
+
+        const payload = {
+          type: modalTxType,
+          title: $('txTitle').value,
+          amount: safeAmt,
+          currency: $('txCurrency').value,
+          category: $('txCategory').value,
+          subcategory: $('txSubcategory').value,
+          due_date: $('txDate').value,
+          payment_method: $('txMethod').value,
+          card_id: $('txMethod').value === 'card' ? ($('txCardId').value || null) : null,
+          recurrence: $('txRecurrence').value,
+          installment_total: parseInt($('txInstallments').value, 10) || 1,
+          notes: composedNotes,
+          is_paid: isPaidNow
+        };
+
+        if (id) {
+          const scope = $('txSeriesId').value ? $('txEditScope').value : 'single';
+          await S.updateTransaction(id, payload, scope);
+          showToast('Kayıt güncellendi');
+        } else {
+          const created = await S.addTransaction(payload);
+          showToast(created.length > 1 ? `${created.length} taksit/tekrar oluşturuldu` : 'Kayıt eklendi');
+        }
+        $('txModal').classList.remove('open');
+      } catch (err) {
+        alert('Kaydetme hatası: ' + (err && err.message ? err.message : err));
       }
-
-      const composedNotes = M.compose({
-        cleanNotes: $('txNotes').value,
-        tags: M.parseTagList($('txTags').value),
-        isPendingAmount: isPending && !isPaidNow,
-        paidAmount: isPaidNow ? 0 : prevPaid,
-        partialLogs: isPaidNow ? [] : prevLogs,
-        statementItems: existingMeta ? existingMeta.statementItems : []
-      });
-
-      const payload = {
-        type: modalTxType,
-        title: $('txTitle').value,
-        amount: safeAmt,
-        currency: $('txCurrency').value,
-        category: $('txCategory').value,
-        subcategory: $('txSubcategory').value,
-        due_date: $('txDate').value,
-        payment_method: $('txMethod').value,
-        card_id: $('txMethod').value === 'card' ? ($('txCardId').value || null) : null,
-        recurrence: $('txRecurrence').value,
-        installment_total: parseInt($('txInstallments').value, 10) || 1,
-        notes: composedNotes,
-        is_paid: isPaidNow
-      };
-
-      if (id) {
-        const scope = $('txSeriesId').value ? $('txEditScope').value : 'single';
-        await S.updateTransaction(id, payload, scope);
-        showToast('Kayıt güncellendi');
-      } else {
-        const created = await S.addTransaction(payload);
-        showToast(created.length > 1 ? `${created.length} taksit/tekrar oluşturuldu` : 'Kayıt eklendi');
-      }
-      $('txModal').classList.remove('open');
     });
 
     $('btnDeleteTx').addEventListener('click', async () => {
