@@ -833,7 +833,12 @@ window.ExtensionsService = (() => {
         s = s.replace(/,/g, '');
       }
     } else if (lastComma >= 0) {
-      s = s.replace(',', '.');
+      const afterComma = s.slice(lastComma + 1);
+      if (afterComma.length === 3 && lastDot === -1) {
+        s = s.replace(/,/g, '');
+      } else {
+        s = s.replace(',', '.');
+      }
     }
     const val = parseFloat(s);
     if (isNaN(val)) return NaN;
@@ -871,8 +876,21 @@ window.ExtensionsService = (() => {
     '^(\\d{1,2}[.\\/-]\\d{1,2}[.\\/-](?:20\\d{2}|\\d{2})|\\d{4}-\\d{2}-\\d{2}|\\d{1,2}\\s+' + TR_MONTH_PAT + '\\s+20\\d{2}|\\d{1,2}[.\\/-]\\d{1,2}(?![.\\/,\\d-]))',
     'i'
   );
-  const REPAYMENT_ONLY_RE = /(hesaptan\s*aktarım|hesaptan\s*aktarim|hesaptan\s*ödeme|hesaptan\s*odeme|kredi\s*kartı\s*borç\s*ödeme|kredi\s*karti\s*borc\s*odeme|borç\s*ödeme|borc\s*odeme|ödeme\s*[-–]\s*enpara|odeme\s*[-–]\s*enpara|ödeme\s*[-–]\s*internet|odeme\s*[-–]\s*internet|otomatik\s*ödeme|kart\s*ödeme|şube[- ]*hesaptan|sube[- ]*hesaptan|teşekkür\s*ederiz|tesekkur\s*ederiz|eft.*kart|havale.*kart|atm.*ödeme|gişe.*ödeme)/i;
-  const REFUND_ONLY_RE = /(iade|iptal|satis\s*iade|satış\s*iade|nakit\s*iade|ücret\s*iptal|ucret\s*iptal)/i;
+  // Hem Türkçe (2.659,96) hem İngilizce/QNB (2,659.96) kuruşlu tutar biçimlerini eşleştirir
+  const ANY_AMT_STR = '(?:\\d{1,3}(?:\\.\\d{3})+,\\d{2}|\\d{1,3}(?:,\\d{3})+\\.\\d{2}|\\d+[.,]\\d{2})(?![.,\\d])';
+  const ANY_AMT_RE = new RegExp('(' + ANY_AMT_STR + ')');
+  const SIGNED_AMT_RE = new RegExp('([+-]?\\s*' + ANY_AMT_STR + ')');
+
+  const REPAYMENT_ONLY_RE = /(hesaptan\s*aktarım|hesaptan\s*aktarim|hesaptan\s*ödeme|hesaptan\s*odeme|kredi\s*kartı\s*borç\s*ödeme|kredi\s*karti\s*borc\s*odeme|borç\s*ödeme|borc\s*odeme|ödeme\s*[-–]\s*enpara|odeme\s*[-–]\s*enpara|ödeme\s*[-–]\s*internet|odeme\s*[-–]\s*internet|otomatik\s*ödeme|kart\s*ödeme|şube[- ]*hesaptan|sube[- ]*hesaptan|teşekkür\s*ederiz|tesekkur\s*ederiz|tesekk[üu\s]?r\s*ederiz|deme\s*[-–]\s*tesekk|eft.*kart|havale.*kart|atm.*ödeme|gişe.*ödeme)/i;
+  const REFUND_ONLY_RE = /(iade|iptal|satis\s*iade|satış\s*iade|nakit\s*iade|ücret\s*iptal|ucret\s*iptal|hediye\s*para|al[şs\s]?v\s*ind)/i;
+
+  function repairBrokenBankText(str) {
+    let s = String(str || '');
+    s = s.replace(/\b[öo]?deme\s*[-–]\s*tesekk[üu\s]?r\s+ederiz/gi, 'Ödeme - Teşekkür Ederiz');
+    s = s.replace(/\bal[şs\s]?v\s+ind\b/gi, 'alşv ind');
+    s = s.replace(/PARAM\/\s+\/N11/g, 'PARAM//N11');
+    return s.replace(/\s{2,}/g, ' ').trim();
+  }
 
   function detectBankName(textLower) {
     if (textLower.includes('enpara')) return 'Enpara';
@@ -882,7 +900,7 @@ window.ExtensionsService = (() => {
     if (textLower.includes('isbank') || textLower.includes('maxipuan') || textLower.includes('maximum')) return 'İş Bankası';
     if (textLower.includes('garanti') || textLower.includes('bonus')) return 'Garanti BBVA';
     if (textLower.includes('akbank') || textLower.includes('axess')) return 'Akbank';
-    if (textLower.includes('qnb') || textLower.includes('cardfinans')) return 'QNB';
+    if (textLower.includes('qnb') || textLower.includes('cardfinans') || textLower.includes('parapuan')) return 'QNB';
     if (textLower.includes('vakıf') || textLower.includes('world')) return 'VakıfBank';
     if (textLower.includes('halkbank') || textLower.includes('paraf')) return 'Halkbank';
     return '';
@@ -906,7 +924,10 @@ window.ExtensionsService = (() => {
     if (bankName === 'Enpara') return 'Enpara Kredi Kartı';
     if (bankName === 'Garanti BBVA') return tl.includes('bonus') ? 'Garanti Bonus' : 'Garanti BBVA Kart';
     if (bankName === 'Akbank') return tl.includes('axess') ? 'Akbank Axess' : 'Akbank Kart';
-    if (bankName === 'QNB') return tl.includes('cardfinans') ? 'QNB CardFinans' : 'QNB Kredi Kartı';
+    if (bankName === 'QNB') {
+      if (tl.includes('qnb go')) return 'QNB GO';
+      return tl.includes('cardfinans') ? 'QNB CardFinans' : 'QNB Kredi Kartı';
+    }
     if (bankName === 'VakıfBank') return tl.includes('world') ? 'VakıfBank World' : 'VakıfBank Kart';
     if (bankName === 'Halkbank') return tl.includes('paraf') ? 'Halkbank Paraf' : 'Halkbank Kart';
     return bankName ? `${bankName} Kredi Kartı` : 'Yeni Kredi Kartı';
@@ -939,13 +960,14 @@ window.ExtensionsService = (() => {
 
   function extractCardLimitFromText(text) {
     const tl = String(text || '').toLocaleLowerCase('tr');
-    const re = /\bkart\s+limit[a-zçğıöşü]*\b/gi;
+    const re = /\bkart[ıi]?\s+limit[a-zçğıöşü]*\b/gi;
+    const limValRe = new RegExp('^[^0-9]{0,25}?(' + ANY_AMT_STR + '|\\d{1,3}(?:[.,]\\d{3})+|\\d+)');
     let m;
     while ((m = re.exec(tl)) !== null) {
       const before = tl.slice(Math.max(0, m.index - 20), m.index);
       if (/kullan[ıi]labilir\s*$|nakit\s*$/i.test(before)) continue;
       const tail = tl.slice(m.index + m[0].length);
-      const mVal = tail.match(/^[^0-9]{0,25}?((?:\d{1,3}(?:\.\d{3})+|\d+)(?:,\d{2})?)/);
+      const mVal = tail.match(limValRe);
       if (mVal) {
         const v = parseTurkishNumber(mVal[1]);
         if (!isNaN(v) && v >= 500) return v;
@@ -971,7 +993,7 @@ window.ExtensionsService = (() => {
       const rowBuckets = [];
 
       tc.items.forEach((item) => {
-        const rawStr = String(item.str || '').replace(/\u00AD/g, '-');
+        const rawStr = String(item.str || '').replace(/\u00AD/g, '-').replace(/[\u0000-\u001F\u007F\uFFFD]/g, '');
         if (!rawStr) return;
 
         // Dikey döndürülmüş kenar metinlerini (ör. dikey Belge Numarası / Müşteri No) filtrele
@@ -1085,7 +1107,10 @@ window.ExtensionsService = (() => {
             fullTextLower.includes('bonus') ||
             fullTextLower.includes('axess') ||
             fullTextLower.includes('paraf') ||
+            fullTextLower.includes('qnb') ||
+            fullTextLower.includes('parapuan') ||
             fullTextLower.includes('dönem borcu') ||
+            /d[öo\s]?nem\s+borcu/.test(fullTextLower) ||
             fullTextLower.includes('ekstre borcu') ||
             fullTextLower.includes('asgari ödeme') ||
             fullTextLower.includes('hesap kesim')
@@ -1101,9 +1126,9 @@ window.ExtensionsService = (() => {
     const statementCardName = detectCardProductName(fullTextLower, bankName);
     const statementCardColor = getBankDefaultCardColor(bankName);
 
-    const DUE_INLINE_RE = new RegExp('son\\s+[öo]deme\\s+tarihi[^0-9]*?' + ANY_DATE_RE.source, 'i');
+    const DUE_INLINE_RE = new RegExp('son\\s+[öo\\s]?deme\\s+tarihi[^0-9]*?' + ANY_DATE_RE.source, 'i');
     const CUTOFF_INLINE_RE = new RegExp('(?:hesap\\s+kesim|ekstre)\\s+tarihi[^0-9]*?' + ANY_DATE_RE.source, 'i');
-    const LIMIT_AMT_RE = /((?:\d{1,3}(?:\.\d{3})+|\d+),\d{2})/;
+    const LIMIT_AMT_RE = ANY_AMT_RE;
 
     for (let idx = 0; idx < lines.length; idx++) {
       const ln0 = lines[idx];
@@ -1136,12 +1161,10 @@ window.ExtensionsService = (() => {
       }
 
       if (!statementDueDate && !isNextLine) {
-        if (tl0.includes('son ödeme tarihi') || tl0.includes('son odeme tarihi')) {
-          const md = ln0.text.match(DUE_INLINE_RE);
-          if (md) statementDueDate = parseTurkishDate(md[1], statementYear);
-        }
+        const md = ln0.text.match(DUE_INLINE_RE);
+        if (md) statementDueDate = parseTurkishDate(md[1], statementYear);
         // Ziraat gibi 3 satıra bölünmüş "Son Ödeme" / ": 15.12.2026" / "Tarihi"
-        if (!statementDueDate && (tl0.includes('son ödeme') || tl0.includes('son odeme'))) {
+        if (!statementDueDate && /son\s+[öo\s]?deme/.test(tl0)) {
           for (const adj of [idx + 1, idx - 1]) {
             if (adj >= 0 && adj < lines.length && lines[adj].page === ln0.page && Math.abs(lines[adj].y - ln0.y) <= 8) {
               const md2 = lines[adj].text.match(ANY_DATE_RE);
@@ -1165,7 +1188,7 @@ window.ExtensionsService = (() => {
       const tl = ln.text.toLocaleLowerCase('tr');
 
       if (tl.includes('dönem içi harcamalar') || tl.includes('dönem harcamaları') || tl.includes('harcamalar ve yansıyan')) {
-        const ms = ln.text.match(/([+-]?\s*(?:\d{1,3}(?:\.\d{3})+|\d+),\d{2})/);
+        const ms = ln.text.match(SIGNED_AMT_RE);
         if (ms) {
           const vs = parseTurkishNumber(ms[1]);
           if (!isNaN(vs)) {
@@ -1175,22 +1198,22 @@ window.ExtensionsService = (() => {
       }
 
       if (statementTotal === null) {
-        const eqMatch = tl.match(/=\s*((?:\d{1,3}(?:\.\d{3})+|\d+),\d{2})(?:\s*tl)?/);
+        const eqMatch = tl.match(new RegExp('=\\s*(' + ANY_AMT_STR + ')(?:\\s*tl)?'));
         if (eqMatch) {
           const v = parseTurkishNumber(eqMatch[1]);
           if (!isNaN(v) && v > 0) statementTotal = v;
         } else if (
-          (tl.includes('hesap özeti borcu') || tl.includes('dönem borcu tl') || tl.includes('dönem borcunuz') || tl.includes('dönem borcu') || tl.includes('ekstre borcu') || /^toplam\b/.test(tl)) &&
-          !tl.includes('önceki')
+          (/(?:hesap\s+özeti\s+borcu|d[öo\s]?nem\s+borcu|ekstre\s+borcu|genel\s+toplam|^toplam\b)/.test(tl)) &&
+          !tl.includes('önceki') && !tl.includes('nceki')
         ) {
-          const m = ln.text.match(/((?:\d{1,3}(?:\.\d{3})+|\d+),\d{2})/);
+          const m = ln.text.match(ANY_AMT_RE);
           if (m) {
             const v = parseTurkishNumber(m[1]);
             if (!isNaN(v) && v > 0) statementTotal = v;
           } else {
             for (const adj of [idx - 1, idx + 1]) {
               if (adj >= 0 && adj < lines.length && lines[adj].page === ln.page && Math.abs(lines[adj].y - ln.y) <= 8) {
-                const m2 = lines[adj].text.match(/((?:\d{1,3}(?:\.\d{3})+|\d+),\d{2})/);
+                const m2 = lines[adj].text.match(ANY_AMT_RE);
                 if (m2) {
                   const v2 = parseTurkishNumber(m2[1]);
                   if (!isNaN(v2) && v2 > 0) { statementTotal = v2; break; }
@@ -1207,10 +1230,10 @@ window.ExtensionsService = (() => {
       const ln = lines[idx];
       if (!ln) return null;
       const tl = ln.text.toLocaleLowerCase('tr');
-      if (!((tl.includes('tarih') || tl.includes('açıklama') || tl.includes('işlem')) && (tl.includes('tutar') || tl.includes('borç')))) {
+      if (!((tl.includes('tarih') || tl.includes('açıklama') || tl.includes('aıklama') || tl.includes('işlem')) && (tl.includes('tutar') || tl.includes('borç')))) {
         return null;
       }
-      if (tl.includes('asgari') || tl.includes('önceki') || tl.includes('minimum') || tl.includes('hesap kesim') || tl.includes('son ödeme')) {
+      if (tl.includes('asgari') || tl.includes('önceki') || tl.includes('nceki') || tl.includes('minimum') || tl.includes('hesap kesim') || /son\s+[öo\s]?deme/.test(tl)) {
         return null;
       }
 
@@ -1270,10 +1293,10 @@ window.ExtensionsService = (() => {
       lineCols[idx] = curCols;
     }
 
-    const SKIP_RE = /(bir\s+önceki|önceki\s+hesap|önceki\s+aydan|önceki\s+dönem|donem\s+borcu|dönem\s+borcu|hesap\s+özeti\s+borcu|ekstre\s+borcu|asgari\s+ödeme|asgari\s+odeme|minimum\s+ödeme|son\s+ödeme\s+tarihi|hesap\s+kesim\s+tarihi|kullanılabilir\s+limit|kart\s+limiti|toplam\s+limit|toplam\s+harcama|toplam\s+borç|aylık\s+taksitli|kalan\s+taksitli|kalan\s+toplam\s+taksit|devreden\s+bakiye|açılış\s+bakiyesi|kapanış\s+bakiyesi|sanal\s+kart|kart\s+no\s*:|kart\s+numarası|ile\s+yapılan\s+işlemler|numaralı\s+sanal|ödemeleriniz\s+için|odemeleriniz\s+icin|sözleşme\s+değişikliği|sayfa\s*\d|mersis|vergi\s+dairesi|büyük\s+mükellefler|müşteri\s+hizmetleri|çağrı\s+merkezi|www\.isbank|maximum\.com|www\.kuveytturk|www\.yapikredi|www\.worldcard|iban\s*:|hesap\s+no\s*:|akdi\s+faiz|gecikme\s+faiz|kkdf|bsmv\s+oran|puan\s+özeti|worldpuan\s+bilgileri|belirli\s+üye|harcama\s+dağılımı|bir\s+sonraki\s+ekstrenizin|güncel\s+akdi\s+faiz|faiz\s+ve\s+ücretler|yapacağınız\s+alışverişlerde|bankamıza\s+ulaşan|temassız\s+işlem|ekstre\s+ile\s+ilgili)/i;
-    const PUAN_DESC_RE = /(maxipuan|bankkart\s+lira\s+ile\s+ödeme|puan\s+yükleme|puan\s+yukleme|puan\s+kazan|kampanya\s+puan|chip-para|worldpuan|bonus\s+yükleme)/i;
-    const CELL_AMOUNT_RE = /^([+-]?\s*(?:\d{1,3}(?:\.\d{3})+|\d+),\d{2}\s*[+-]?(?:\s*(?:TL|TRY|USD|EUR|GBP|B|A))?)$/i;
-    const INLINE_AMOUNT_RE = /([+-]?\s*(?:\d{1,3}(?:\.\d{3})+|\d+),\d{2}\s*[+-]?(?:\s*(?:TL|TRY|USD|EUR|GBP|B|A))?)/gi;
+    const SKIP_RE = /(bir\s+önceki|önceki\s+hesap|önceki\s+aydan|önceki\s+dönem|nceki\s+d[öo\s]?nem|donem\s+borcu|d[öo\s]?nem\s+borcu|hesap\s+özeti\s+borcu|ekstre\s+borcu|asgari\s+[öo\s]?deme|minimum\s+[öo\s]?deme|son\s+[öo\s]?deme\s+tarihi|hesap\s+kesim\s+tarihi|kullanılabilir\s+limit|kart\s+limiti|toplam\s+limit|toplam\s+harcama|toplam\s+borç|genel\s+toplam|aylık\s+taksitli|kalan\s+taksitli|kalan\s+toplam\s+taksit|devreden\s+bakiye|açılış\s+bakiyesi|kapanış\s+bakiyesi|sanal\s+kart|asıl\s+kart|asil\s+kart|kart\s+no\s*:|kart\s+numarası|ile\s+yapılan\s+işlemler|numaralı\s+sanal|ödemeleriniz\s+için|odemeleriniz\s+icin|sözleşme\s+değişikliği|sayfa\s*\d|mersis|vergi\s+dairesi|büyük\s+mükellefler|müşteri\s+hizmetleri|çağrı\s+merkezi|www\.isbank|maximum\.com|www\.kuveytturk|www\.yapikredi|www\.worldcard|www\.qnb|iban\s*:|hesap\s+no\s*:|akdi\s+faiz|gecikme\s+faiz|kkdf|bsmv\s+oran|puan\s+özeti|worldpuan\s+bilgileri|belirli\s+üye|harcama\s+dağılımı|bir\s+sonraki\s+ekstrenizin|bir\s+sonraki\s+hesap|güncel\s+akdi\s+faiz|faiz\s+ve\s+ücretler|yapacağınız\s+alışverişlerde|bankamıza\s+ulaşan|temassız\s+işlem|ekstre\s+ile\s+ilgili|bu\s+i[şs\s]?leminizi.*taksitlendirdiniz|ekstrenizden\s+silinen)/i;
+    const PUAN_DESC_RE = /(maxipuan|parapuan|bankkart\s+lira\s+ile\s+ödeme|puan\s+yükleme|puan\s+yukleme|puan\s+kazan|kampanya\s+puan|chip-para|worldpuan|bonus\s+yükleme)/i;
+    const CELL_AMOUNT_RE = new RegExp('^([+-]?\\s*' + ANY_AMT_STR + '\\s*[+-]?(?:\\s*(?:TL|TRY|USD|EUR|GBP|B|A))?)$', 'i');
+    const INLINE_AMOUNT_RE = new RegExp('([+-]?\\s*' + ANY_AMT_STR + '\\s*[+-]?(?:\\s*(?:TL|TRY|USD|EUR|GBP|B|A))?)', 'gi');
 
     const lineHasTutar = (ln, cc) => {
       if (!cc || !cc.tutar || !ln.cells) return false;
@@ -1303,7 +1326,7 @@ window.ExtensionsService = (() => {
       const cc = lineCols[idx];
       if (lineHasTutar(ln, cc)) return false;
       const tl = ln.text.toLocaleLowerCase('tr');
-      if (tl.startsWith('toplam') || tl.startsWith('mesajınız') || tl.startsWith('puan özeti') || tl.startsWith('faiz ve') || tl.startsWith('devreden')) {
+      if (tl.startsWith('toplam') || tl.startsWith('genel toplam') || tl.startsWith('mesajınız') || tl.startsWith('puan özeti') || tl.startsWith('faiz ve') || tl.startsWith('devreden') || tl.startsWith('hesap ')) {
         return false;
       }
       if (ln.text.includes('=') && ln.text.includes('+')) return false;
@@ -1522,7 +1545,7 @@ window.ExtensionsService = (() => {
         const idx = desc.lastIndexOf(chosen.raw);
         if (idx >= 0) desc = (desc.slice(0, idx) + ' ' + desc.slice(idx + chosen.raw.length)).trim();
       }
-      desc = desc.replace(/\b(?:TL|TRY|USD|EUR|GBP)\b\s*$/i, '').replace(/\s{2,}/g, ' ').trim();
+      desc = repairBrokenBankText(desc.replace(/\b(?:TL|TRY|USD|EUR|GBP)\b\s*$/i, ''));
       if (!desc || desc.length < 2) continue;
 
       if (!tutarCol && isCardDoc && PUAN_DESC_RE.test(desc)) {
@@ -1644,7 +1667,7 @@ window.ExtensionsService = (() => {
     let skippedPointsCount = 0;
     const rows = [];
 
-    const CELL_AMT_RE = /^([+-]?\s*(?:\d{1,3}(?:\.\d{3})+|\d+),\d{2}\s*[+-]?(?:\s*(?:TL|TRY|USD|EUR|GBP|B|A))?)$/i;
+    const CELL_AMT_RE = new RegExp('^([+-]?\\s*' + ANY_AMT_STR + '\\s*[+-]?(?:\\s*(?:TL|TRY|USD|EUR|GBP|B|A))?)$', 'i');
     const trList = Array.from(doc.querySelectorAll('tr'));
 
     trList.forEach((tr) => {
