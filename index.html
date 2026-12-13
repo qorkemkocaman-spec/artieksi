@@ -673,7 +673,7 @@
           <button id="btnExportPdf" class="btn btn-secondary btn-sm">📄 PDF Rapor</button>
           <button id="btnExportCsv" class="btn btn-secondary btn-sm">📊 Excel / CSV</button>
         </div>
-        <button type="button" id="btnOpenCsvImport" class="btn btn-primary btn-sm btn-block" style="margin-bottom:8px;">📥 Banka Ekstresi İçe Aktar (PDF / Excel / CSV)</button>
+        <button type="button" id="btnOpenCsvImport" class="btn btn-primary btn-sm btn-block" style="margin-bottom:8px;">📥 Banka Ekstresi İçe Aktar (PDF / HTML / Excel / CSV)</button>
         <div class="form-row" style="margin-bottom:8px;">
           <button id="btnExportJson" class="btn btn-secondary btn-sm">💾 JSON Yedek Al</button>
           <label class="btn btn-secondary btn-sm" style="margin:0;">
@@ -1267,17 +1267,17 @@
     <div class="modal-sheet">
       <div class="sheet-handle"></div>
       <div class="modal-header">
-        <h3>📥 Banka Ekstresi (PDF / Excel / CSV)</h3>
+        <h3>📥 Banka Ekstresi (PDF / HTML / Excel / CSV)</h3>
         <button class="icon-close" data-close="csvImportModal">×</button>
       </div>
       <p class="hint-text" style="margin:0 0 10px;">
-        İş Bankası ve diğer bankalardan indirdiğiniz <strong>.pdf</strong>, <strong>.xlsx / .xls</strong> veya <strong>.csv</strong> ekstreyi seçin. Dosya hiçbir sunucuya yüklenmez, <strong>%100 cihazınızda</strong> okunur.
+        İş Bankası, Ziraat, Yapı Kredi, Kuveyt Türk, Enpara ve diğer bankalardan indirdiğiniz <strong>.pdf</strong>, <strong>.html</strong>, <strong>.xlsx / .xls</strong> veya <strong>.csv</strong> ekstreyi seçin. Dosya hiçbir sunucuya yüklenmez, <strong>%100 cihazınızda</strong> okunur.
       </p>
 
       <div class="form-row" style="margin-bottom:8px;">
         <label class="btn btn-primary btn-sm" style="margin:0;">
-          📂 PDF / Excel / CSV Seç
-          <input id="fileStatementCsv" type="file" accept=".pdf,.xlsx,.xls,.csv,.txt,.tsv" style="display:none;" />
+          📂 PDF / HTML / Excel / CSV Seç
+          <input id="fileStatementCsv" type="file" accept=".pdf,.html,.htm,.xlsx,.xls,.csv,.txt,.tsv" style="display:none;" />
         </label>
         <button type="button" id="btnParsePastedCsv" class="btn btn-secondary btn-sm">📋 Yapıştırılanı Çözümle</button>
       </div>
@@ -1360,7 +1360,11 @@
         <div style="display:flex; flex-direction:column; gap:6px; margin-bottom:10px;">
           <label style="display:flex; align-items:center; gap:8px; margin:0; font-size:13px; cursor:pointer;">
             <input id="csvAutoCategory" type="checkbox" checked style="width:17px; height:17px; accent-color:var(--primary);" />
-            <span>🧠 İşyeri adına göre otomatik kategori tahmin et (Migros, Opet, Eczane...)</span>
+            <span>🧠 İşyeri adına göre otomatik kategori tahmin et</span>
+          </label>
+          <label style="display:flex; align-items:center; gap:8px; margin:0; font-size:13px; cursor:pointer;">
+            <input id="csvLearnCategory" type="checkbox" checked style="width:17px; height:17px; accent-color:var(--primary);" />
+            <span>💾 Seçtiğim kategorileri sonraki ekstreler için hatırla</span>
           </label>
           <label style="display:flex; align-items:center; gap:8px; margin:0; font-size:13px; cursor:pointer;">
             <input id="csvMarkPaid" type="checkbox" checked style="width:17px; height:17px; accent-color:var(--primary);" />
@@ -1369,12 +1373,16 @@
         </div>
 
         <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap; margin-bottom:6px;">
-          <strong style="font-size:12.5px;">Önizleme</strong>
+          <strong style="font-size:12.5px;">Önizleme &amp; Kategori Kontrolü</strong>
           <div style="display:flex; align-items:center; gap:6px;">
             <button type="button" id="btnCsvSelectAll" class="btn btn-secondary btn-sm" style="padding:3px 8px; font-size:11px;">Tümü</button>
             <button type="button" id="btnCsvSelectNone" class="btn btn-secondary btn-sm" style="padding:3px 8px; font-size:11px;">Hiçbiri</button>
             <span id="lblCsvPreviewCount" class="pill pill-info">0 satır</span>
           </div>
+        </div>
+        <div class="csv-filter-bar" id="csvFilterBar">
+          <button type="button" id="btnCsvFilterAll" class="chip active" style="padding:3px 9px; font-size:11.5px;">Tümü</button>
+          <button type="button" id="btnCsvFilterUncertain" class="chip" style="padding:3px 9px; font-size:11.5px;">❓ Kategorisi Belirsiz (0)</button>
         </div>
         <div id="csvPreviewList" class="csv-preview-list"></div>
         <div id="lblCsvSelectedSummary" class="hint-text" style="margin-top:6px; font-weight:700; color:var(--text);"></div>
