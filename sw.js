@@ -1,10 +1,12 @@
-const CACHE_NAME = 'artieksi-pwa-v3.5.1';
+const CACHE_NAME = 'artieksi-pwa-v3.6.0';
 const APP_SHELL = [
   './',
   './index.html',
   './manifest.json',
   './css/styles.css',
   './js/config.js',
+  './js/tx_meta.js',
+  './js/extensions.js',
   './js/currencies.js',
   './js/storage.js',
   './js/analytics.js',

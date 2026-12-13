@@ -25,6 +25,8 @@
 
   <!-- Uygulama Modülleri -->
   <script defer src="./js/config.js"></script>
+  <script defer src="./js/tx_meta.js"></script>
+  <script defer src="./js/extensions.js"></script>
   <script defer src="./js/currencies.js"></script>
   <script defer src="./js/storage.js"></script>
   <script defer src="./js/analytics.js"></script>
@@ -39,6 +41,38 @@
   <div id="bootSplash" class="boot-splash">
     <div class="auth-logo-icon" style="margin-bottom:4px;">±</div>
     <div class="boot-splash-text">Oturum kontrol ediliyor...</div>
+  </div>
+
+  <!-- 4 HANELİ PIN KİLİDİ KATMANI -->
+  <div id="pinLockOverlay" class="pin-overlay app-hidden">
+    <div class="pin-card">
+      <div class="auth-logo-icon" style="width:52px; height:52px; font-size:26px; margin-bottom:6px;">🔒</div>
+      <h2 id="lblPinTitle" style="margin:0; font-size:20px; font-weight:900;">ArtıEksi Kilitli</h2>
+      <p id="lblPinSub" class="auth-subtitle" style="margin-top:4px;">Devam etmek için 4 haneli PIN kodunuzu girin</p>
+      <div class="pin-dots" id="pinDots">
+        <span class="pin-dot"></span>
+        <span class="pin-dot"></span>
+        <span class="pin-dot"></span>
+        <span class="pin-dot"></span>
+      </div>
+      <div id="lblPinError" style="min-height:18px; font-size:12.5px; color:var(--danger); font-weight:700;"></div>
+      <div class="pin-pad" id="pinKeypad">
+        <button type="button" class="pin-key" data-pkey="1">1</button>
+        <button type="button" class="pin-key" data-pkey="2">2</button>
+        <button type="button" class="pin-key" data-pkey="3">3</button>
+        <button type="button" class="pin-key" data-pkey="4">4</button>
+        <button type="button" class="pin-key" data-pkey="5">5</button>
+        <button type="button" class="pin-key" data-pkey="6">6</button>
+        <button type="button" class="pin-key" data-pkey="7">7</button>
+        <button type="button" class="pin-key" data-pkey="8">8</button>
+        <button type="button" class="pin-key" data-pkey="9">9</button>
+        <button type="button" class="pin-key" data-pkey="clear" style="font-size:13px;">Temizle</button>
+        <button type="button" class="pin-key" data-pkey="0">0</button>
+        <button type="button" class="pin-key" data-pkey="back" style="font-size:18px;">⌫</button>
+      </div>
+      <button type="button" id="btnPinForgot" class="link-btn" style="margin-top:14px;">PIN’i unuttum (oturumu kapat)</button>
+      <button type="button" id="btnPinCancelSetup" class="btn btn-secondary btn-sm btn-block" style="display:none; margin-top:12px;">İptal</button>
+    </div>
   </div>
 
   <!-- TAM EKRAN GİRİŞ, KAYIT & ŞİFRE SIFIRLAMA EKRANI -->
@@ -125,6 +159,8 @@
       <div id="sampleBannerSlot"></div>
       <div id="homeAlertSlot"></div>
       <div id="rolloverBannerSlot"></div>
+      <div id="pendingAmountBannerSlot"></div>
+      <div id="budgetAlertSlot"></div>
 
       <div id="heroCard" class="card hero-card hero-green">
         <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
@@ -159,8 +195,9 @@
 
       <!-- Alt Görünüm Geçişi: Ödemeler vs Kredi Kartları & Ekstre -->
       <div class="seg-control" id="homeSubTabControl">
-        <button type="button" class="seg-btn active" data-hometab="tx">📋 Ödemeler & Gelirler</button>
-        <button type="button" class="seg-btn" data-hometab="cards">💳 Kartlar & Ekstre</button>
+        <button type="button" class="seg-btn active" data-hometab="tx">📋 Ödemeler</button>
+        <button type="button" class="seg-btn" data-hometab="cards">💳 Kartlar</button>
+        <button type="button" class="seg-btn" data-hometab="assets">💰 Varlıklar</button>
       </div>
 
       <!-- 1A. ÖDEMELER PANELİ -->
@@ -186,9 +223,34 @@
           <button class="chip" data-filter="income">Gelirler</button>
           <button class="chip" data-filter="installment">Taksitler</button>
           <button class="chip" data-filter="card">Kart Harcamaları</button>
+          <button class="chip" data-filter="pending_amt">⏳ Tutar Bekleniyor</button>
+          <button class="chip" data-filter="partial">½ Parçalı Ödeme</button>
         </div>
 
-        <input id="txtSearch" type="search" class="search-input" placeholder="Ödeme, kart, kategori veya not ara..." />
+        <div id="homeTagFilterBar" class="tag-filter-bar" style="display:none;"></div>
+
+        <div class="search-tools-row">
+          <input id="txtSearch" type="search" class="search-input" placeholder="Ödeme, kart, #etiket veya not ara..." />
+          <button type="button" id="btnToggleGlobalSearch" class="btn btn-secondary btn-sm" title="Tüm aylarda ara">🌐 Tümü</button>
+          <button type="button" id="btnToggleBulkMode" class="btn btn-secondary btn-sm" title="Toplu seçim ve işlem">☑️ Seç</button>
+        </div>
+
+        <div id="bulkActionBar" class="bulk-action-bar">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+            <strong id="lblBulkCount" style="font-size:13px;">0 kayıt seçildi</strong>
+            <div style="display:flex; gap:6px;">
+              <button type="button" id="btnBulkSelectAll" class="btn btn-secondary btn-sm">Tümünü Seç</button>
+              <button type="button" id="btnBulkCancel" class="btn btn-secondary btn-sm">Vazgeç</button>
+            </div>
+          </div>
+          <div class="bulk-btn-row">
+            <button type="button" id="btnBulkMarkPaid" class="btn btn-primary btn-sm">✓ Ödendi</button>
+            <button type="button" id="btnBulkMarkUnpaid" class="btn btn-secondary btn-sm">↺ Bekliyor</button>
+            <button type="button" id="btnBulkShift7" class="btn btn-secondary btn-sm">📅 +7 Gün</button>
+            <button type="button" id="btnBulkShiftMonth" class="btn btn-secondary btn-sm">📅 +1 Ay</button>
+            <button type="button" id="btnBulkDelete" class="btn btn-danger btn-sm">🗑️ Sil</button>
+          </div>
+        </div>
 
         <div id="txListContainer" class="tx-list"></div>
       </div>
@@ -205,6 +267,39 @@
           </p>
         </div>
         <div id="cardsListContainer"></div>
+      </div>
+      <!-- 1C. VARLIKLARIM & NET SERVET PANELİ -->
+      <div id="homeAssetsPanel" style="display:none;">
+        <div class="nw-hero">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+            <span class="nw-lbl">NET SERVET (VARLIKLAR − KALAN BORÇ)</span>
+            <button type="button" id="btnOpenAssetModal" class="btn btn-primary btn-sm">+ Varlık Ekle</button>
+          </div>
+          <div id="lblNetWorthVal" class="nw-val num num-mask">0,00 ₺</div>
+          <div class="nw-grid">
+            <div class="nw-sub">
+              <div class="nw-lbl">Toplam Varlık</div>
+              <div id="lblTotalAssetsVal" class="num num-mask" style="font-size:16px; font-weight:800; color:#34d399; margin-top:2px;">0 ₺</div>
+            </div>
+            <div class="nw-sub">
+              <div class="nw-lbl">Kalan Toplam Borç</div>
+              <div id="lblTotalDebtVal" class="num num-mask" style="font-size:16px; font-weight:800; color:#fca5a5; margin-top:2px;">0 ₺</div>
+            </div>
+          </div>
+        </div>
+
+        <div id="assetsListContainer"></div>
+
+        <div class="card">
+          <div class="card-title">
+            <span>📈 Net Servet Büyümesi</span>
+            <button type="button" id="btnSaveNwSnapshot" class="btn btn-secondary btn-sm">📸 Anlık Kaydet</button>
+          </div>
+          <div class="chart-wrap" style="height:185px;">
+            <canvas id="chartNetWorth"></canvas>
+          </div>
+          <div id="lblNwHint" class="hint-text" style="margin-top:6px;">Altın, gümüş ve 20+ döviz varlıklarınız canlı kurlarla otomatik güncellenir.</div>
+        </div>
       </div>
     </section>
 
@@ -249,6 +344,34 @@
             <span class="toggle-slider"></span>
           </label>
         </div>
+        <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-top:10px; padding-top:10px; border-top:1px solid var(--border);">
+          <select id="selAnalyticsTagFilter" class="form-control" style="flex:1; min-width:140px; padding:7px 10px; font-size:12.5px; font-weight:700;">
+            <option value="all">🏷️ Tüm Etiketler</option>
+          </select>
+          <button type="button" id="btnOpenWhatIf" class="btn btn-primary btn-sm">🔮 What-If Simülatör</button>
+          <button type="button" id="btnOpenPayoffFromAnalytics" class="btn btn-secondary btn-sm">❄️ Kartopu / Çığ</button>
+        </div>
+      </div>
+
+      <!-- Dönem Karşılaştırma (Geçen Ay vs 6 Ay Ortalaması) -->
+      <div class="card">
+        <div class="card-title">
+          <span>⚖️ Dönem Karşılaştırma</span>
+          <div class="seg-control" id="cmpModeControl" style="margin:0; width:auto;">
+            <button type="button" class="seg-btn active" data-cmpmode="prev" style="padding:4px 9px; font-size:11.5px;">Geçen Ay</button>
+            <button type="button" class="seg-btn" data-cmpmode="avg6" style="padding:4px 9px; font-size:11.5px;">6 Ay Ort.</button>
+          </div>
+        </div>
+        <div id="periodComparisonContainer"></div>
+      </div>
+
+      <!-- Kategori Bazlı Aylık Harcama Limitleri -->
+      <div class="card">
+        <div class="card-title">
+          <span>🎯 Kategori Harcama Limitleri</span>
+          <button type="button" id="btnOpenBudgetLimitsModal" class="btn btn-primary btn-sm">Limitleri Düzenle</button>
+        </div>
+        <div id="categoryLimitsContainer"></div>
       </div>
       <div class="card">
         <div class="card-title">
@@ -432,6 +555,29 @@
         <button id="btnSaveManualRates" class="btn btn-secondary btn-sm btn-block">Düzenlenen Kurları Kaydet</button>
       </div>
 
+      <!-- Güvenlik & 4 Haneli PIN Kilidi -->
+      <div class="card">
+        <div class="card-title">
+          <span>🔒 Güvenlik &amp; 4 Haneli PIN Kilidi</span>
+          <span id="lblPinStatusPill" class="pill">Kapalı</span>
+        </div>
+        <p class="hint-text" style="margin:0 0 10px;">
+          <strong>Beni hatırla</strong> açıkken telefon başkasının eline geçtiğinde uygulamayı açmak için isteğe bağlı yerel 4 haneli PIN kilidi ekleyin.
+        </p>
+        <div class="form-row" style="margin-bottom:8px;">
+          <button type="button" id="btnSetupOrChangePin" class="btn btn-primary btn-sm">🔐 PIN Oluştur</button>
+          <button type="button" id="btnDisablePin" class="btn btn-danger btn-sm" style="display:none;">🔓 PIN’i Kaldır</button>
+        </div>
+        <div id="pinAutoLockBox" class="form-group" style="display:none; margin-bottom:0;">
+          <label>Arka Planda Otomatik Kilitleme</label>
+          <select id="selPinAutoLock" class="form-control">
+            <option value="0">Her açılışta ve arka plandan dönünce hemen</option>
+            <option value="60">1 dakika arka planda kalınca</option>
+            <option value="300">5 dakika arka planda kalınca</option>
+          </select>
+        </div>
+      </div>
+
       <!-- Kategorileri Yönet -->
       <div class="card">
         <div class="card-title">
@@ -527,6 +673,7 @@
           <button id="btnExportPdf" class="btn btn-secondary btn-sm">📄 PDF Rapor</button>
           <button id="btnExportCsv" class="btn btn-secondary btn-sm">📊 Excel / CSV</button>
         </div>
+        <button type="button" id="btnOpenCsvImport" class="btn btn-primary btn-sm btn-block" style="margin-bottom:8px;">📥 Banka Ekstresi İçe Aktar (CSV / Excel)</button>
         <div class="form-row" style="margin-bottom:8px;">
           <button id="btnExportJson" class="btn btn-secondary btn-sm">💾 JSON Yedek Al</button>
           <label class="btn btn-secondary btn-sm" style="margin:0;">
@@ -603,6 +750,11 @@
           </div>
         </div>
 
+        <div class="form-group" style="display:flex; align-items:center; gap:8px; margin-top:-4px;">
+          <input id="txPendingAmount" type="checkbox" style="width:17px; height:17px; accent-color:#f59e0b;" />
+          <label for="txPendingAmount" style="margin:0; font-size:13px; color:var(--text);">⏳ Tutar Bekleniyor (Ekstre / değişken tutar olarak işaretle)</label>
+        </div>
+
         <div class="form-row">
           <div class="form-group">
             <label>Kategori</label>
@@ -672,8 +824,27 @@
         </div>
 
         <div class="form-group">
+          <label>Etiketler (İsteğe Bağlı — #ev #araç #okul #kişi)</label>
+          <input id="txTags" type="text" class="form-control" placeholder="Örn: #ev #araç #okul" />
+          <div id="txTagSuggestions" style="display:flex; gap:5px; flex-wrap:wrap; margin-top:6px;"></div>
+        </div>
+
+        <div class="form-group">
           <label>Not (İsteğe Bağlı)</label>
           <input id="txNotes" type="text" class="form-control" placeholder="Ek açıklama..." />
+        </div>
+
+        <!-- Kısmi (Parçalı) Ödeme Paneli (Düzenleme modunda ödenmemiş kayıtlar için) -->
+        <div id="txPartialBox" class="partial-box" style="display:none;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:6px;">
+            <strong style="font-size:13px;">½ Kısmi (Parçalı) Ödeme</strong>
+            <span id="lblPartialStatus" class="pill pill-partial"></span>
+          </div>
+          <div style="display:flex; gap:6px; align-items:center;">
+            <input id="inpPartialAdd" type="number" step="0.01" min="0" class="form-control num" placeholder="Ödenen tutar (ör. 10000)" style="flex:1;" />
+            <button type="button" id="btnAddPartialPayment" class="btn btn-primary btn-sm">Ödeme İşle</button>
+          </div>
+          <div id="txPartialLogs" class="hint-text" style="margin-top:6px;"></div>
         </div>
 
         <div class="form-group" style="display:flex; align-items:center; gap:8px;">
@@ -855,12 +1026,14 @@
       <div id="freedomModalSummary" style="margin-bottom:12px;"></div>
 
       <div class="seg-control" id="freedomTabControl">
-        <button type="button" class="seg-btn active" data-ftab="periods">📈 Dönemsel Artı Güç</button>
-        <button type="button" class="seg-btn" data-ftab="debts">📋 Aktif Taksit &amp; Borçlar</button>
+        <button type="button" class="seg-btn active" data-ftab="periods">📈 Artı Güç</button>
+        <button type="button" class="seg-btn" data-ftab="debts">📋 Borçlar</button>
+        <button type="button" class="seg-btn" data-ftab="payoff">❄️ Kartopu/Çığ</button>
       </div>
 
       <div id="freedomPeriodsPanel"></div>
       <div id="freedomDebtsPanel" style="display:none;"></div>
+      <div id="freedomPayoffPanel" style="display:none;"></div>
     </div>
   </div>
 
@@ -925,6 +1098,255 @@
       <div style="display:flex; justify-content:space-between; gap:8px; margin-top:12px;">
         <button type="button" id="btnQuizPrev" class="btn btn-secondary btn-sm">← Önceki</button>
         <button type="button" id="btnQuizNext" class="btn btn-primary btn-sm" style="flex:1;">Sonraki →</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL 8: TUTAR BEKLENİYOR SERİ GÜNCELLEME -->
+  <div id="pendingAmountModal" class="modal-backdrop">
+    <div class="modal-sheet">
+      <div class="sheet-handle"></div>
+      <div class="modal-header">
+        <h3>⏳ Bekleyen Tutarları Hızlı Güncelle</h3>
+        <button class="icon-close" data-close="pendingAmountModal">×</button>
+      </div>
+      <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:10px;">
+        <label style="display:flex; align-items:center; gap:7px; font-size:12.5px; font-weight:700; cursor:pointer; margin:0;">
+          <input type="checkbox" id="chkIncludeOneTl" checked style="width:16px; height:16px; accent-color:var(--primary);" />
+          <span>1 ₺ (geçici) kayıtları da listele</span>
+        </label>
+        <span id="lblPendingModalCount" class="pill pill-pending-amt">0 kayıt</span>
+      </div>
+      <div id="pendingAmountList" style="max-height:330px; overflow-y:auto;"></div>
+      <button type="button" id="btnSavePendingBatch" class="btn btn-primary btn-block" style="margin-top:12px;">✓ Girilen Tutarları Kaydet</button>
+    </div>
+  </div>
+
+  <!-- MODAL 9: VARLIK EKLE / DÜZENLE -->
+  <div id="assetModal" class="modal-backdrop">
+    <div class="modal-sheet">
+      <div class="sheet-handle"></div>
+      <div class="modal-header">
+        <h3 id="assetModalTitle">Yeni Varlık Ekle</h3>
+        <button class="icon-close" data-close="assetModal">×</button>
+      </div>
+      <form id="assetForm">
+        <input type="hidden" id="assetId" />
+        <div class="form-group">
+          <label>Varlık Adı</label>
+          <input id="assetName" type="text" class="form-control" required placeholder="Örn: Gram Altın, Vadeli Hesap, BES, Dolar..." />
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label>Varlık Türü</label>
+            <select id="assetType" class="form-control">
+              <option value="cash">🏦 Nakit / Banka</option>
+              <option value="gold">🪙 Altın / Gümüş</option>
+              <option value="fx">💱 Döviz</option>
+              <option value="fund">📈 Fon / Hisse</option>
+              <option value="bes">🛡️ BES / Emeklilik</option>
+              <option value="estate">🏠 Gayrimenkul / Araç</option>
+              <option value="other">💎 Diğer Varlık</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label>Birim / Para Birimi</label>
+            <select id="assetCurrency" class="form-control"></select>
+          </div>
+        </div>
+        <div class="form-group">
+          <label>Miktar / Tutar <small style="color:var(--text-muted);">(Örn: Altın için gram sayısı, TL/Döviz için tutar)</small></label>
+          <input id="assetQuantity" type="number" step="0.001" min="0" class="form-control num" required placeholder="0" />
+        </div>
+        <div class="form-group">
+          <label>Not (İsteğe Bağlı)</label>
+          <input id="assetNotes" type="text" class="form-control" placeholder="Banka / kurum adı veya açıklama..." />
+        </div>
+        <div style="display:flex; gap:8px; margin-top:12px;">
+          <button type="submit" class="btn btn-primary" style="flex:1;">Varlığı Kaydet</button>
+          <button type="button" id="btnDeleteAsset" class="btn btn-danger" style="display:none;">Sil</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL 10: KATEGORİ HARCAMA LİMİTLERİ -->
+  <div id="budgetLimitsModal" class="modal-backdrop">
+    <div class="modal-sheet">
+      <div class="sheet-handle"></div>
+      <div class="modal-header">
+        <h3>🎯 Kategori Aylık Harcama Limitleri</h3>
+        <button class="icon-close" data-close="budgetLimitsModal">×</button>
+      </div>
+      <p class="hint-text" style="margin:0 0 10px;">
+        Takip etmek istediğiniz gider kategorileri için aylık tavan tutar girin; boş veya 0 bırakılan kategoriler sınırsız kalır.
+      </p>
+      <div id="budgetLimitsEditList" style="max-height:330px; overflow-y:auto;"></div>
+      <button type="button" id="btnSaveBudgetLimits" class="btn btn-primary btn-block" style="margin-top:12px;">Limitleri Kaydet</button>
+    </div>
+  </div>
+
+  <!-- MODAL 11: WHAT-IF ("YA ŞÖYLE OLURSA?") SİMÜLATÖRÜ -->
+  <div id="whatIfModal" class="modal-backdrop">
+    <div class="modal-sheet">
+      <div class="sheet-handle"></div>
+      <div class="modal-header">
+        <h3>🔮 Ya Şöyle Olursa? (What-If)</h3>
+        <button class="icon-close" data-close="whatIfModal">×</button>
+      </div>
+      <p class="hint-text" style="margin:0 0 10px;">
+        Gerçek kayıtlarınızı hiç bozmadan zam, yeni taksit veya erken borç kapama senaryolarının geleceğinize etkisini test edin.
+      </p>
+
+      <div class="form-row">
+        <div class="form-group">
+          <label>Gelir Değişimi (%)</label>
+          <input id="wiIncomePct" type="number" step="1" min="-80" max="300" value="0" class="form-control num" />
+        </div>
+        <div class="form-group">
+          <label>Sabit Aylık Ek Gelir</label>
+          <input id="wiExtraIncome" type="number" step="500" value="0" class="form-control num" />
+        </div>
+      </div>
+
+      <div class="form-row">
+        <div class="form-group">
+          <label>Yeni Taksit (Aylık Tutar)</label>
+          <input id="wiNewInstAmt" type="number" step="100" min="0" value="0" class="form-control num" />
+        </div>
+        <div class="form-group">
+          <label>Yeni Taksit Sayısı (Ay)</label>
+          <input id="wiNewInstMonths" type="number" min="0" max="60" value="12" class="form-control num" />
+        </div>
+      </div>
+
+      <div class="form-row">
+        <div class="form-group">
+          <label>Erken Kapatılacak Borç</label>
+          <select id="wiCloseDebt" class="form-control">
+            <option value="">Yok (Mevcut borçlar kalsın)</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label>Aylık Gider Kesintisi</label>
+          <input id="wiMonthlyCut" type="number" step="250" min="0" value="0" class="form-control num" />
+        </div>
+      </div>
+
+      <div class="form-row">
+        <div class="form-group">
+          <label>Başlangıç Zamanı</label>
+          <select id="wiStartOffset" class="form-control">
+            <option value="0">Bu Dönemden İtibaren</option>
+            <option value="1">Gelecek Aydan İtibaren</option>
+            <option value="2">2 Ay Sonra</option>
+            <option value="3">3 Ay Sonra</option>
+            <option value="6">6 Ay Sonra</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label>Simülasyon Ufku</label>
+          <select id="wiHorizon" class="form-control">
+            <option value="12">12 Ay (1 Yıl)</option>
+            <option value="24">24 Ay (2 Yıl)</option>
+            <option value="36" selected>36 Ay (3 Yıl)</option>
+            <option value="60">60 Ay (5 Yıl)</option>
+          </select>
+        </div>
+      </div>
+
+      <div id="whatIfResultStats" style="margin-bottom:10px;"></div>
+      <div class="chart-wrap" style="height:190px;">
+        <canvas id="chartWhatIf"></canvas>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL 12: BANKA EKSTRESİ CSV / EXCEL İÇE AKTARMA -->
+  <div id="csvImportModal" class="modal-backdrop">
+    <div class="modal-sheet">
+      <div class="sheet-handle"></div>
+      <div class="modal-header">
+        <h3>📥 Banka Ekstresi İçe Aktar (CSV / Excel)</h3>
+        <button class="icon-close" data-close="csvImportModal">×</button>
+      </div>
+      <p class="hint-text" style="margin:0 0 10px;">
+        Bankanızdan indirdiğiniz <strong>.csv / .txt</strong> dosyasını seçin veya Excel’den kopyaladığınız satırları aşağıya yapıştırın.
+      </p>
+
+      <div class="form-row" style="margin-bottom:8px;">
+        <label class="btn btn-primary btn-sm" style="margin:0;">
+          📂 CSV / TXT Dosyası Seç
+          <input id="fileStatementCsv" type="file" accept=".csv,.txt,.tsv" style="display:none;" />
+        </label>
+        <button type="button" id="btnParsePastedCsv" class="btn btn-secondary btn-sm">📋 Yapıştırılanı Çözümle</button>
+      </div>
+
+      <div class="form-group" style="margin-bottom:8px;">
+        <textarea id="txtPasteCsv" rows="3" class="form-control" placeholder="Tarih;Açıklama;Tutar&#10;15.12.2026;Market Harcaması;-1.450,50"></textarea>
+      </div>
+
+      <div id="csvMappingArea" style="display:none;">
+        <div class="form-row">
+          <div class="form-group">
+            <label>Tarih Sütunu</label>
+            <select id="csvColDate" class="form-control"></select>
+          </div>
+          <div class="form-group">
+            <label>Açıklama Sütunu</label>
+            <select id="csvColDesc" class="form-control"></select>
+          </div>
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label>Tutar Sütunu</label>
+            <select id="csvColAmount" class="form-control"></select>
+          </div>
+          <div class="form-group">
+            <label>Tür Sütunu (Opsiyonel)</label>
+            <select id="csvColType" class="form-control"></select>
+          </div>
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label>İşaret Kuralı</label>
+            <select id="csvSignMode" class="form-control">
+              <option value="all_expense">Tüm satırlar Gider (Kart ekstresi)</option>
+              <option value="signed">Eksi (-) Gider, Artı (+) Gelir</option>
+              <option value="all_income">Tüm satırlar Gelir</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label>Varsayılan Kategori</label>
+            <select id="csvDefaultCat" class="form-control"></select>
+          </div>
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label>Ödeme Yöntemi</label>
+            <select id="csvPayMethod" class="form-control">
+              <option value="card">💳 Kredi Kartı</option>
+              <option value="bank">🏦 Banka / EFT</option>
+              <option value="cash">💵 Nakit</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label>Etiket (Opsiyonel)</label>
+            <input id="csvDefaultTags" type="text" class="form-control" placeholder="#ekstre" />
+          </div>
+        </div>
+        <div class="form-group" style="display:flex; align-items:center; gap:8px; margin-bottom:8px;">
+          <input id="csvMarkPaid" type="checkbox" checked style="width:17px; height:17px; accent-color:var(--primary);" />
+          <label for="csvMarkPaid" style="margin:0; font-size:13px;">Aktarılan satırları Ödendi olarak işaretle</label>
+        </div>
+
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:5px;">
+          <strong style="font-size:12.5px;">Önizleme</strong>
+          <span id="lblCsvPreviewCount" class="pill pill-info">0 satır</span>
+        </div>
+        <div id="csvPreviewList" class="csv-preview-list"></div>
+
+        <button type="button" id="btnConfirmCsvImport" class="btn btn-primary btn-block" style="margin-top:10px;">✓ Seçilenleri ArtıEksi’ye Aktar</button>
       </div>
     </div>
   </div>
