@@ -22,6 +22,7 @@
   let cmpMode = 'prev'; // 'prev' | 'avg6'
   let searchQuery = '';
   let globalSearchMode = false;
+  let searchScopeAll = true;
   let bulkSelectMode = false;
   let bulkSelectedIds = new Set();
   let lastFilteredTxIds = [];
@@ -44,6 +45,7 @@
   let csvPreviewFilter = 'all';
   const expandedStatementIds = new Set();
   const stmtDrawerCatFilter = {};
+  const stmtDrawerSearch = {};
   let pinUnlocked = false;
   let pinFlowMode = 'unlock'; // 'unlock' | 'setup1' | 'setup2' | 'disable'
   let pinBuffer = '';
@@ -265,6 +267,223 @@
     showToast(`${removed} örnek kayıt temizlendi!`);
   }
 
+  function highlightSearchMatch(text, rawQuery) {
+    const safe = escapeHtml(text || '');
+    const tokens = String(rawQuery || '').trim().split(/\s+/).filter((t) => t.length >= 2);
+    if (!tokens.length) return safe;
+    // Türkçe karakter duyarsız vurgulama
+    const normSrc = normalizeTrSearchText(text || '');
+    const ranges = [];
+    tokens.forEach((tk) => {
+      const ntk = normalizeTrSearchText(tk);
+      if (!ntk) return;
+      let start = 0;
+      while (start < normSrc.length) {
+        const idx = normSrc.indexOf(ntk, start);
+        if (idx < 0) break;
+        ranges.push([idx, idx + ntk.length]);
+        start = idx + ntk.length;
+      }
+    });
+    if (!ranges.length) return safe;
+    ranges.sort((a, b) => a[0] - b[0]);
+    const merged = [];
+    ranges.forEach(([s, e]) => {
+      if (!merged.length || s > merged[merged.length - 1][1]) merged.push([s, e]);
+      else merged[merged.length - 1][1] = Math.max(merged[merged.length - 1][1], e);
+    });
+    const rawStr = String(text || '');
+    // normalizeTrSearchText uzunluğu koruyorsa (tekil harf değişimi) indeks bazlı kes, yoksa doğrudan dön
+    if (normSrc.length !== rawStr.trim().replace(/\s+/g, ' ').length) return safe;
+    const cleanStr = rawStr.trim().replace(/\s+/g, ' ');
+    let out = '';
+    let cursor = 0;
+    merged.forEach(([s, e]) => {
+      if (s > cursor) out += escapeHtml(cleanStr.slice(cursor, s));
+      out += `<mark class="search-hl">${escapeHtml(cleanStr.slice(s, e))}</mark>`;
+      cursor = e;
+    });
+    if (cursor < cleanStr.length) out += escapeHtml(cleanStr.slice(cursor));
+    return out;
+  }
+
+  function collectDeepSearchResults(sourceTxs, cardsMap, rawQuery, base) {
+    const normQuery = normalizeTrSearchText(rawQuery);
+    const tokens = normQuery ? normQuery.split(' ').filter(Boolean) : [];
+    const results = [];
+    if (!tokens.length) {
+      return { results, totalExpense: 0, totalIncome: 0, bySource: [], byMonth: [], directTxIds: [] };
+    }
+
+    let totalExpense = 0;
+    let totalIncome = 0;
+    const sourceMap = {};
+    const monthMap = {};
+    const directTxIds = [];
+
+    const addSummary = (ym, srcLabel, srcColor, amountBase, isIncome) => {
+      if (isIncome) totalIncome += amountBase;
+      else totalExpense += amountBase;
+
+      if (!sourceMap[srcLabel]) {
+        sourceMap[srcLabel] = { label: srcLabel, color: srcColor || '#64748b', expense: 0, income: 0, count: 0 };
+      }
+      if (isIncome) sourceMap[srcLabel].income += amountBase;
+      else sourceMap[srcLabel].expense += amountBase;
+      sourceMap[srcLabel].count += 1;
+
+      if (ym) {
+        if (!monthMap[ym]) monthMap[ym] = { ym, expense: 0, income: 0, count: 0 };
+        if (isIncome) monthMap[ym].income += amountBase;
+        else monthMap[ym].expense += amountBase;
+        monthMap[ym].count += 1;
+      }
+    };
+
+    sourceTxs.forEach((tx) => {
+      // Filtre (ödenmemiş/ödenmiş/kart/etiket) kontrolü
+      if (activeFilter === 'unpaid' && tx.is_paid) return;
+      if (activeFilter === 'paid' && !tx.is_paid) return;
+      if (activeFilter === 'card' && !(tx.payment_method === 'card' || Boolean(tx.card_id))) return;
+      if (activeFilter === 'pending_amt' && !(!tx.is_paid && (M.parse(tx).isPendingAmount || Number(tx.amount) === 1))) return;
+      if (activeFilter === 'partial' && !M.parse(tx).isPartiallyPaid) return;
+      if (activeTagFilter !== 'all' && !M.hasTag(tx, activeTagFilter)) return;
+
+      const meta = M.parse(tx);
+      const cardObj = tx.card_id ? cardsMap[tx.card_id] : null;
+      const cardName = cardObj ? cardObj.name : '';
+      const pm = window.PAYMENT_METHODS[tx.payment_method] || { icon: '💳', label: 'Genel' };
+      const srcLabel = cardObj ? `💳 ${cardObj.name}` : `${pm.icon} ${pm.label}`;
+      const srcColor = cardObj ? cardObj.color : '#64748b';
+      const parentDtFmt = tx.due_date && tx.due_date.length >= 10
+        ? `${tx.due_date.slice(8, 10)}.${tx.due_date.slice(5, 7)}.${tx.due_date.slice(0, 4)}`
+        : '';
+
+      const parentHay = normalizeTrSearchText(
+        `${tx.title} ${tx.category} ${tx.subcategory || ''} ${cardName} ${meta.cleanNotes} ${meta.tags.map((t) => '#' + t).join(' ')} ${parentDtFmt}`
+      );
+      const parentMatchesQuery = tokens.every((tk) => parentHay.includes(tk));
+
+      // Ekstre detayı olan bir işlemde alt kalemleri de tara
+      if (meta.hasStatementDetails) {
+        const matchedSubs = [];
+        meta.statementItems.forEach((it, origIdx) => {
+          if (activeFilter === 'expense' && it.type !== 'expense') return;
+          if (activeFilter === 'income' && it.type !== 'income') return;
+          if (activeFilter === 'installment' && !(it.instTot > 1)) return;
+
+          const subDtFmt = it.date && it.date.length >= 10
+            ? `${it.date.slice(8, 10)}.${it.date.slice(5, 7)}.${it.date.slice(0, 4)}`
+            : '';
+          const instStr = it.instTot > 1 ? `taksit ${it.instIdx}/${it.instTot}` : '';
+          const subHay = normalizeTrSearchText(
+            `${it.title} ${it.category} ${cardName} ${tx.title} ${subDtFmt} ${instStr}`
+          );
+          if (tokens.every((tk) => subHay.includes(tk))) {
+            matchedSubs.push({ it, origIdx });
+          }
+        });
+
+        // Eğer kullanıcı ana ekstre kaydının adını/kartını arıyorsa (ör. "Ziraat") ve bu sorgu tüm satırlara uyuyorsa ana ekstre kartını göster (çift sayım olmasın)
+        if (parentMatchesQuery && (matchedSubs.length === 0 || matchedSubs.length === meta.statementItems.length)) {
+          const typeOk = (activeFilter !== 'expense' || tx.type === 'expense')
+            && (activeFilter !== 'income' || tx.type === 'income')
+            && (activeFilter !== 'installment' || tx.installment_total > 1);
+          if (typeOk) {
+            const valBase = C.convert(tx.amount, tx.currency, base);
+            const ym = A.getMonthKey(tx.due_date);
+            results.push({ kind: 'tx', date: tx.due_date, ym, tx });
+            directTxIds.push(tx.id);
+            addSummary(ym, srcLabel, srcColor, valBase, tx.type === 'income');
+          }
+          return;
+        }
+
+        // Aksi halde (ör. "Migros", "Trendyol", "Eczane", "Ziraat File") eşleşen ekstre alt kalemlerini doğrudan listele
+        if (matchedSubs.length > 0) {
+          matchedSubs.forEach(({ it, origIdx }) => {
+            const itemDate = it.date || tx.due_date;
+            const ym = A.getMonthKey(itemDate);
+            const valBase = C.convert(it.amount, tx.currency, base);
+            results.push({
+              kind: 'stmt_item',
+              date: itemDate,
+              ym,
+              item: it,
+              origIdx,
+              parentTx: tx,
+              cardName: cardObj ? cardObj.name : (tx.title || 'Kredi Kartı'),
+              cardColor: srcColor
+            });
+            addSummary(ym, srcLabel, srcColor, valBase, it.type === 'income');
+          });
+          return;
+        }
+        return;
+      }
+
+      // Normal tekil işlem
+      if (!parentMatchesQuery) return;
+      if (activeFilter === 'expense' && tx.type !== 'expense') return;
+      if (activeFilter === 'income' && tx.type !== 'income') return;
+      if (activeFilter === 'installment' && !(tx.installment_total > 1)) return;
+
+      const valBase = C.convert(tx.amount, tx.currency, base);
+      const ym = A.getMonthKey(tx.due_date);
+      results.push({ kind: 'tx', date: tx.due_date, ym, tx });
+      directTxIds.push(tx.id);
+      addSummary(ym, srcLabel, srcColor, valBase, tx.type === 'income');
+    });
+
+    results.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+
+    const bySource = Object.values(sourceMap).sort((a, b) => (b.expense + b.income) - (a.expense + a.income));
+    const byMonth = Object.values(monthMap).sort((a, b) => b.ym.localeCompare(a.ym));
+
+    return {
+      results,
+      totalExpense: Number(totalExpense.toFixed(2)),
+      totalIncome: Number(totalIncome.toFixed(2)),
+      bySource,
+      byMonth,
+      directTxIds
+    };
+  }
+
+  function renderDeepHitCardHtml(hit, rawQuery, base) {
+    const it = hit.item;
+    const tx = hit.parentTx;
+    const expCats = S.getAllCategories('expense');
+    const incCats = S.getAllCategories('income');
+    const catList = it.type === 'income' ? incCats : expCats;
+    const catOpts = catList.map((c) => `<option value="${escapeHtml(c.name)}" ${c.name === it.category ? 'selected' : ''}>${escapeHtml(c.name)}</option>`).join('');
+    const dtFmt = hit.date && hit.date.length >= 10 ? `${hit.date.slice(8, 10)}.${hit.date.slice(5, 7)}.${hit.date.slice(0, 4)}` : '';
+    const instPill = it.instTot > 1 ? `<span class="pill pill-info">${it.instIdx}/${it.instTot} Taksit</span>` : '';
+    const refPill = it.type === 'income' ? `<span class="pill" style="color:var(--primary); border-color:var(--primary);">İade</span>` : '';
+    const parentMonth = A.formatMonthLabel(A.getMonthKey(tx.due_date), true);
+
+    return `
+      <div class="deep-hit-card" data-jump-stmt-tx="${tx.id}" data-jump-stmt-query="${escapeHtml(it.title)}">
+        <div class="deep-hit-badge">📑</div>
+        <div class="tx-info">
+          <div class="tx-title">${highlightSearchMatch(it.title, rawQuery)}</div>
+          <div class="tx-meta" style="margin-top:4px;">
+            <span class="pill">${dtFmt}</span>
+            <select class="stmt-item-cat-select" data-stmt-cat-tx="${tx.id}" data-stmt-cat-idx="${hit.origIdx}" title="Kategoriyi değiştir">
+              ${catOpts}
+            </select>
+            <span class="pill" style="border-color:${hit.cardColor}; color:var(--text);">💳 ${escapeHtml(hit.cardName)} · ${escapeHtml(parentMonth)}</span>
+            ${instPill}${refPill}
+          </div>
+        </div>
+        <div class="tx-right">
+          <div class="tx-amount num num-mask ${it.type}">${it.type === 'income' ? '+' : '-'}${C.format(it.amount, tx.currency || base)}</div>
+          <div class="tx-sub-amount" style="color:var(--primary); font-weight:700;">Ekstreye git ↗</div>
+        </div>
+      </div>
+    `;
+  }
+
   function renderHome() {
     const txs = S.getLocalTransactions();
     const base = C.getBaseCurrency();
@@ -458,12 +677,188 @@
       tagBar.innerHTML = '';
     }
 
-    // Küresel arama aktifse veya arama kutusu doluyken globalSearchMode açıksa tüm aylarda ara
-    const effectiveAllScope = isAllScope || (globalSearchMode && searchQuery.trim().length > 0) || globalSearchMode;
-    $('btnToggleGlobalSearch').classList.toggle('btn-primary', globalSearchMode);
-    $('btnToggleGlobalSearch').classList.toggle('btn-secondary', !globalSearchMode);
+    const trimmedQuery = searchQuery.trim();
+    const isSearching = trimmedQuery.length > 0;
+    const activeSearchAll = isAllScope || globalSearchMode || searchScopeAll;
+
+    // Küresel arama aktifse veya arama kutusu doluyken tüm dönemler taranır
+    const effectiveAllScope = isAllScope || globalSearchMode || (isSearching && searchScopeAll);
+    const globalBtnActive = isSearching ? activeSearchAll : globalSearchMode;
+    $('btnToggleGlobalSearch').classList.toggle('btn-primary', globalBtnActive);
+    $('btnToggleGlobalSearch').classList.toggle('btn-secondary', !globalBtnActive);
     $('btnToggleBulkMode').classList.toggle('btn-primary', bulkSelectMode);
     $('btnToggleBulkMode').classList.toggle('btn-secondary', !bulkSelectMode);
+
+    const container = $('txListContainer');
+
+    // ========== ARAMA MODU: TÜM DÖNEMLER + EKSTRE İÇİ DERİN HARCAMA ARAMA ==========
+    if (isSearching) {
+      const allTimeRes = collectDeepSearchResults(txs, cardsMap, trimmedQuery, base);
+      const monthRes = collectDeepSearchResults(sum.items, cardsMap, trimmedQuery, base);
+      const activeRes = activeSearchAll ? allTimeRes : monthRes;
+
+      lastFilteredTxIds = activeRes.directTxIds;
+      updateBulkActionBar();
+
+      const netDiff = Number((activeRes.totalExpense - activeRes.totalIncome).toFixed(2));
+      const periodShort = A.getPeriodRange(currentYm).shortLabel;
+      const monthCount = activeRes.byMonth.length;
+
+      const sourcePillsHtml = activeRes.bySource.length > 1
+        ? `<div class="global-search-breakdown">${activeRes.bySource.map((s) => {
+            const amt = s.expense > 0 ? s.expense : s.income;
+            return `<span class="global-search-pill"><span class="stmt-cat-dot" style="background:${s.color};"></span>${escapeHtml(s.label)}: <strong class="num num-mask">${C.formatCompact(amt, base)}</strong> (${s.count})</span>`;
+          }).join('')}</div>`
+        : '';
+
+      const monthPillsHtml = activeRes.byMonth.length > 1
+        ? `<div class="global-search-breakdown">${activeRes.byMonth.slice(0, 8).map((m) => {
+            const amt = m.expense > 0 ? m.expense : m.income;
+            return `<span class="global-search-pill">📅 ${escapeHtml(A.formatMonthLabel(m.ym, true))}: <strong class="num num-mask">${C.formatCompact(amt, base)}</strong></span>`;
+          }).join('')}</div>`
+        : '';
+
+      const summaryCardHtml = `
+        <div class="global-search-summary">
+          <div class="global-search-head">
+            <strong style="font-size:13px;">🔍 "${escapeHtml(trimmedQuery)}" için sonuçlar</strong>
+            <button type="button" id="btnClearGlobalSearch" class="btn btn-secondary btn-sm" style="padding:3px 9px; font-size:11px;">✕ Temizle</button>
+          </div>
+          <div style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:9px;">
+            <button type="button" id="btnSearchScopeAll" class="chip ${activeSearchAll ? 'active' : ''}" style="padding:4px 10px; font-size:11.5px;">🌐 Tüm Dönemler (${allTimeRes.results.length})</button>
+            <button type="button" id="btnSearchScopeMonth" class="chip ${!activeSearchAll ? 'active' : ''}" style="padding:4px 10px; font-size:11.5px;">📅 ${escapeHtml(periodShort)} (${monthRes.results.length})</button>
+          </div>
+          <div class="global-search-kpis">
+            <div class="global-search-kpi">
+              <div class="k-lbl">Toplam Harcama</div>
+              <div class="k-val num num-mask" style="color:var(--danger);">-${C.format(activeRes.totalExpense, base)}</div>
+            </div>
+            ${activeRes.totalIncome > 0 ? `
+              <div class="global-search-kpi">
+                <div class="k-lbl">İade / Gelir</div>
+                <div class="k-val num num-mask" style="color:var(--primary);">+${C.format(activeRes.totalIncome, base)}</div>
+              </div>
+              <div class="global-search-kpi">
+                <div class="k-lbl">Net Harcama</div>
+                <div class="k-val num num-mask">${C.format(netDiff, base)}</div>
+              </div>
+            ` : ''}
+            <div class="global-search-kpi">
+              <div class="k-lbl">Eşleşme</div>
+              <div class="k-val num">${activeRes.results.length} işlem${monthCount > 1 ? ` · ${monthCount} ay` : ''}</div>
+            </div>
+          </div>
+          ${sourcePillsHtml}
+          ${monthPillsHtml}
+        </div>
+      `;
+
+      if (!activeRes.results.length) {
+        container.innerHTML = summaryCardHtml + `
+          <div class="card empty-state">
+            <div style="font-size:32px;">🔍</div>
+            <h4>"${escapeHtml(trimmedQuery)}" ile eşleşen harcama bulunamadı</h4>
+            <p style="font-size:13px; margin:0;">${(!activeSearchAll && allTimeRes.results.length > 0) ? `Diğer dönemlerde ${allTimeRes.results.length} eşleşme var. Yukarıdan "🌐 Tüm Dönemler" seçeneğine dokunabilirsiniz.` : 'Farklı bir işyeri adı, kategori, kart veya #etiket deneyebilirsiniz.'}</p>
+          </div>
+        `;
+      } else {
+        const grouped = {};
+        activeRes.results.forEach((entry) => {
+          const ym = entry.ym || A.getMonthKey(entry.date || today);
+          if (!grouped[ym]) grouped[ym] = [];
+          grouped[ym].push(entry);
+        });
+
+        const htmlParts = [summaryCardHtml];
+        Object.entries(grouped)
+          .sort((a, b) => b[0].localeCompare(a[0]))
+          .forEach(([ym, entries]) => {
+            let mExp = 0, mInc = 0;
+            entries.forEach((e) => {
+              if (e.kind === 'stmt_item') {
+                const v = C.convert(e.item.amount, e.parentTx.currency || base, base);
+                if (e.item.type === 'income') mInc += v;
+                else mExp += v;
+              } else {
+                const v = C.convert(e.tx.amount, e.tx.currency || base, base);
+                if (e.tx.type === 'income') mInc += v;
+                else mExp += v;
+              }
+            });
+            const mAmtText = mExp > 0
+              ? `Harcama: -${C.formatCompact(mExp, base)}${mInc > 0 ? ' · İade: +' + C.formatCompact(mInc, base) : ''}`
+              : `Gelir: +${C.formatCompact(mInc, base)}`;
+
+            htmlParts.push(`
+              <div class="month-divider">
+                <span>${A.formatMonthLabel(ym, true)} (${entries.length})</span>
+                <span class="num num-mask" style="color:${mExp > 0 ? 'var(--danger)' : 'var(--primary)'};">${mAmtText}</span>
+              </div>
+            `);
+
+            entries.forEach((e) => {
+              if (e.kind === 'stmt_item') {
+                htmlParts.push(renderDeepHitCardHtml(e, trimmedQuery, base));
+              } else {
+                htmlParts.push(renderTxRowHtml(e.tx, base, today, cardsMap));
+              }
+            });
+          });
+
+        container.innerHTML = htmlParts.join('');
+      }
+
+      // Arama özeti butonlarını ve kart olaylarını bağla
+      if ($('btnClearGlobalSearch')) {
+        $('btnClearGlobalSearch').addEventListener('click', () => {
+          searchQuery = '';
+          $('txtSearch').value = '';
+          renderHome();
+        });
+      }
+      if ($('btnSearchScopeAll')) {
+        $('btnSearchScopeAll').addEventListener('click', () => {
+          searchScopeAll = true;
+          renderHome();
+        });
+      }
+      if ($('btnSearchScopeMonth')) {
+        $('btnSearchScopeMonth').addEventListener('click', () => {
+          searchScopeAll = false;
+          globalSearchMode = false;
+          if (txScope === 'all') {
+            txScope = 'month';
+            syncTxScopeButtons();
+          }
+          renderHome();
+        });
+      }
+
+      container.querySelectorAll('[data-jump-stmt-tx]').forEach((card) => {
+        card.addEventListener('click', () => {
+          const parentId = card.dataset.jumpStmtTx;
+          const parentTx = S.getLocalTransactions().find((t) => t.id === parentId);
+          if (!parentTx) return;
+          currentYm = A.getCurrentPeriodYm(parentTx.due_date);
+          txScope = 'month';
+          globalSearchMode = false;
+          searchQuery = '';
+          $('txtSearch').value = '';
+          expandedStatementIds.add(parentId);
+          stmtDrawerCatFilter[parentId] = 'all';
+          stmtDrawerSearch[parentId] = trimmedQuery;
+          syncTxScopeButtons();
+          renderAll();
+          setTimeout(() => {
+            const targetEl = document.querySelector(`.tx-card[data-id="${parentId}"]`);
+            if (targetEl) targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          }, 80);
+        });
+      });
+
+      bindTxRowEvents(container);
+      return;
+    }
 
     let filtered = (effectiveAllScope ? txs : sum.items).slice();
     if (activeFilter === 'unpaid') filtered = filtered.filter((t) => !t.is_paid);
@@ -479,18 +874,8 @@
       filtered = filtered.filter((t) => M.hasTag(t, activeTagFilter));
     }
 
-    if (searchQuery.trim()) {
-      const q = searchQuery.trim().toLocaleLowerCase('tr');
-      filtered = filtered.filter((t) => {
-        const cName = t.card_id && cardsMap[t.card_id] ? cardsMap[t.card_id].name : '';
-        return `${t.title} ${t.category} ${t.subcategory} ${cName} ${t.notes}`.toLocaleLowerCase('tr').includes(q);
-      });
-    }
-
     lastFilteredTxIds = filtered.map((t) => t.id);
     updateBulkActionBar();
-
-    const container = $('txListContainer');
     if (!filtered.length) {
       const noDataAtAll = txs.length === 0;
       container.innerHTML = `
@@ -612,39 +997,63 @@
     }
   }
 
-  function renderStatementDrawerHtml(tx, meta) {
-    const sum = M.summarizeStatementItems(meta.statementItems);
+  function normalizeTrSearchText(str) {
+    return String(str || '')
+      .toLocaleLowerCase('tr')
+      .replace(/ç/g, 'c')
+      .replace(/ğ/g, 'g')
+      .replace(/ı/g, 'i')
+      .replace(/ö/g, 'o')
+      .replace(/ş/g, 's')
+      .replace(/ü/g, 'u')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function getFilteredStatementItems(tx, meta) {
     const activeCat = stmtDrawerCatFilter[tx.id] || 'all';
+    const rawQuery = (stmtDrawerSearch[tx.id] || '').trim();
+    const normQuery = normalizeTrSearchText(rawQuery);
+    const tokens = normQuery ? normQuery.split(' ').filter(Boolean) : [];
+
+    const indexed = [];
+    let filteredExpense = 0;
+    let filteredRefund = 0;
+
+    meta.statementItems.forEach((it, origIdx) => {
+      if (activeCat !== 'all' && it.category !== activeCat) return;
+      if (tokens.length) {
+        const dtFmt = it.date && it.date.length >= 10 ? `${it.date.slice(8, 10)}.${it.date.slice(5, 7)}.${it.date.slice(0, 4)}` : '';
+        const hay = normalizeTrSearchText(`${it.title} ${it.category} ${dtFmt}`);
+        if (!tokens.every((tk) => hay.includes(tk))) return;
+      }
+      indexed.push({ it, origIdx });
+      if (it.type === 'income') filteredRefund += it.amount;
+      else filteredExpense += it.amount;
+    });
+
+    return {
+      activeCat,
+      rawQuery,
+      isFiltered: activeCat !== 'all' || Boolean(rawQuery),
+      indexed,
+      filteredExpense: Number(filteredExpense.toFixed(2)),
+      filteredRefund: Number(filteredRefund.toFixed(2))
+    };
+  }
+
+  function renderStatementItemsHtml(tx, indexedItems, rawQuery = '') {
+    if (!indexedItems.length) {
+      const msg = rawQuery
+        ? `"${escapeHtml(rawQuery)}" ile eşleşen harcama bulunamadı.`
+        : 'Bu kategoride işlem yok.';
+      return `<div class="hint-text" style="padding:10px; text-align:center;">${msg}</div>`;
+    }
+
     const expCats = S.getAllCategories('expense');
     const incCats = S.getAllCategories('income');
 
-    const stackedBarHtml = sum.categories.length
-      ? `<div class="stmt-stacked-bar">${sum.categories.map((c) =>
-          `<div class="stmt-stacked-seg" style="width:${Math.max(2, c.share).toFixed(1)}%; background:${c.color};" title="${escapeHtml(c.name)}: ${C.format(c.amount, tx.currency)} (%${c.share.toFixed(0)})"></div>`
-        ).join('')}</div>`
-      : '';
-
-    const chipsHtml = `
-      <div class="stmt-cat-chips">
-        <button type="button" class="stmt-cat-chip ${activeCat === 'all' ? 'active' : ''}" data-stmt-filter-tx="${tx.id}" data-stmt-filter-cat="all">
-          Tümü (${sum.count})
-        </button>
-        ${sum.categories.map((c) => `
-          <button type="button" class="stmt-cat-chip ${activeCat === c.name ? 'active' : ''}" data-stmt-filter-tx="${tx.id}" data-stmt-filter-cat="${escapeHtml(c.name)}">
-            <span class="stmt-cat-dot" style="background:${activeCat === c.name ? '#fff' : c.color};"></span>
-            <span>${escapeHtml(c.name)}</span>
-            <strong class="num num-mask">${C.formatCompact(c.amount, tx.currency)}</strong>
-            <span style="opacity:.8;">%${Math.round(c.share)}</span>
-          </button>
-        `).join('')}
-      </div>
-    `;
-
-    const indexedItems = meta.statementItems
-      .map((it, origIdx) => ({ it, origIdx }))
-      .filter(({ it }) => activeCat === 'all' || it.category === activeCat);
-
-    const itemsHtml = indexedItems.map(({ it, origIdx }) => {
+    return indexedItems.map(({ it, origIdx }) => {
       const catList = it.type === 'income' ? incCats : expCats;
       const catOpts = catList.map((c) => `<option value="${escapeHtml(c.name)}" ${c.name === it.category ? 'selected' : ''}>${escapeHtml(c.name)}</option>`).join('');
       const dtFmt = it.date && it.date.length >= 10 ? `${it.date.slice(8, 10)}.${it.date.slice(5, 7)}` : '';
@@ -669,6 +1078,45 @@
         </div>
       `;
     }).join('');
+  }
+
+  function formatStatementFilterSummaryText(tx, filtered) {
+    if (!filtered.isFiltered) return '';
+    const parts = [`🔍 ${filtered.indexed.length} eşleşme`];
+    if (filtered.filteredExpense > 0) parts.push(`Harcama: ${C.format(filtered.filteredExpense, tx.currency)}`);
+    if (filtered.filteredRefund > 0) parts.push(`İade: +${C.format(filtered.filteredRefund, tx.currency)}`);
+    return parts.join(' · ');
+  }
+
+  function renderStatementDrawerHtml(tx, meta) {
+    const sum = M.summarizeStatementItems(meta.statementItems);
+    const filtered = getFilteredStatementItems(tx, meta);
+    const activeCat = filtered.activeCat;
+
+    const stackedBarHtml = sum.categories.length
+      ? `<div class="stmt-stacked-bar">${sum.categories.map((c) =>
+          `<div class="stmt-stacked-seg" style="width:${Math.max(2, c.share).toFixed(1)}%; background:${c.color};" title="${escapeHtml(c.name)}: ${C.format(c.amount, tx.currency)} (%${c.share.toFixed(0)})"></div>`
+        ).join('')}</div>`
+      : '';
+
+    const chipsHtml = `
+      <div class="stmt-cat-chips">
+        <button type="button" class="stmt-cat-chip ${activeCat === 'all' ? 'active' : ''}" data-stmt-filter-tx="${tx.id}" data-stmt-filter-cat="all">
+          Tümü (${sum.count})
+        </button>
+        ${sum.categories.map((c) => `
+          <button type="button" class="stmt-cat-chip ${activeCat === c.name ? 'active' : ''}" data-stmt-filter-tx="${tx.id}" data-stmt-filter-cat="${escapeHtml(c.name)}">
+            <span class="stmt-cat-dot" style="background:${activeCat === c.name ? '#fff' : c.color};"></span>
+            <span>${escapeHtml(c.name)}</span>
+            <strong class="num num-mask">${C.formatCompact(c.amount, tx.currency)}</strong>
+            <span style="opacity:.8;">%${Math.round(c.share)}</span>
+          </button>
+        `).join('')}
+      </div>
+    `;
+
+    const summaryText = formatStatementFilterSummaryText(tx, filtered);
+    const itemsHtml = renderStatementItemsHtml(tx, filtered.indexed, filtered.rawQuery);
 
     const refundNote = sum.totalRefund > 0
       ? ` · İade: +${C.format(sum.totalRefund, tx.currency)}`
@@ -684,8 +1132,16 @@
         </div>
         ${stackedBarHtml}
         ${chipsHtml}
-        <div class="stmt-item-list">
-          ${itemsHtml || '<div class="hint-text" style="padding:8px;">Bu kategoride işlem yok.</div>'}
+        <div class="stmt-search-wrap">
+          <span class="stmt-search-icon">🔍</span>
+          <input type="text" class="stmt-search-input" data-stmt-search-tx="${tx.id}" value="${escapeHtml(filtered.rawQuery)}" placeholder="İşyeri adına göre hızlı ara (ör. Migros, File, Trendyol)..." autocomplete="off" />
+          <button type="button" class="stmt-search-clear" data-stmt-search-clear="${tx.id}" title="Aramayı temizle" style="display:${filtered.rawQuery ? 'inline-flex' : 'none'};">×</button>
+        </div>
+        <div class="stmt-search-summary num-mask" data-stmt-summary-tx="${tx.id}" style="display:${summaryText ? 'flex' : 'none'};">
+          ${escapeHtml(summaryText)}
+        </div>
+        <div class="stmt-item-list" data-stmt-list-tx="${tx.id}">
+          ${itemsHtml}
         </div>
         <div class="stmt-drawer-footer">
           <button type="button" class="btn btn-secondary btn-sm" data-stmt-edit="${tx.id}" style="padding:5px 10px; font-size:11.5px;">✏️ Ekstreyi Düzenle / Öde</button>
@@ -789,6 +1245,76 @@
     `;
   }
 
+  function bindStatementItemSelectEvents(scopeEl) {
+    if (!scopeEl) return;
+    scopeEl.querySelectorAll('[data-stmt-cat-tx]').forEach((sel) => {
+      sel.addEventListener('click', (ev) => ev.stopPropagation());
+      sel.addEventListener('change', async (ev) => {
+        ev.stopPropagation();
+        const txId = sel.dataset.stmtCatTx;
+        const itemIdx = Number(sel.dataset.stmtCatIdx);
+        const newCat = sel.value;
+        const tx = S.getLocalTransactions().find((t) => t.id === txId);
+        if (!tx) return;
+        const meta = M.parse(tx);
+        const items = meta.statementItems.map((it) => ({ ...it }));
+        const target = items[itemIdx];
+        if (!target) return;
+
+        const targetKey = X.normalizeMerchantKey(target.title);
+        let updatedCount = 0;
+        items.forEach((it, idx) => {
+          if (idx === itemIdx || (targetKey && it.type === target.type && X.normalizeMerchantKey(it.title) === targetKey)) {
+            it.category = newCat;
+            updatedCount++;
+          }
+        });
+
+        X.saveMerchantRule(target.title, target.type, newCat);
+
+        const nextNotes = M.compose({
+          cleanNotes: meta.cleanNotes,
+          tags: meta.tags,
+          isPendingAmount: meta.isPendingAmount,
+          paidAmount: meta.paidAmount,
+          partialLogs: meta.partialLogs,
+          statementItems: items
+        });
+
+        await S.updateTransaction(txId, { notes: nextNotes });
+        showToast(updatedCount > 1
+          ? `Aynı işyerinden ${updatedCount} harcama → "${newCat}" güncellendi`
+          : `Harcama kategorisi "${newCat}" olarak güncellendi`);
+      });
+    });
+  }
+
+  function updateStatementDrawerInPlace(drawerEl, txId) {
+    if (!drawerEl) return;
+    const tx = S.getLocalTransactions().find((t) => t.id === txId);
+    if (!tx) return;
+    const meta = M.parse(tx);
+    const filtered = getFilteredStatementItems(tx, meta);
+
+    const listEl = drawerEl.querySelector(`[data-stmt-list-tx="${txId}"]`);
+    if (listEl) {
+      listEl.innerHTML = renderStatementItemsHtml(tx, filtered.indexed, filtered.rawQuery);
+      bindStatementItemSelectEvents(listEl);
+    }
+
+    const summaryEl = drawerEl.querySelector(`[data-stmt-summary-tx="${txId}"]`);
+    if (summaryEl) {
+      const txt = formatStatementFilterSummaryText(tx, filtered);
+      summaryEl.textContent = txt;
+      summaryEl.style.display = txt ? 'flex' : 'none';
+    }
+
+    const clearBtn = drawerEl.querySelector(`[data-stmt-search-clear="${txId}"]`);
+    if (clearBtn) {
+      clearBtn.style.display = filtered.rawQuery ? 'inline-flex' : 'none';
+    }
+  }
+
   function bindTxRowEvents(container) {
     if (bulkSelectMode) {
       container.querySelectorAll('[data-bulk-id]').forEach((chk) => {
@@ -842,47 +1368,34 @@
       });
     });
 
-    // Ekstre detay çekmecesi satır içi kategori değiştirme (anında buluta kaydeder + öğrenir + analizi günceller!)
-    container.querySelectorAll('[data-stmt-cat-tx]').forEach((sel) => {
-      sel.addEventListener('click', (ev) => ev.stopPropagation());
-      sel.addEventListener('change', async (ev) => {
+    // Ekstre detay çekmecesi işyeri hızlı arama kutusu (odak kaybetmeden anında süzme)
+    container.querySelectorAll('[data-stmt-search-tx]').forEach((inp) => {
+      inp.addEventListener('click', (ev) => ev.stopPropagation());
+      inp.addEventListener('input', (ev) => {
         ev.stopPropagation();
-        const txId = sel.dataset.stmtCatTx;
-        const itemIdx = Number(sel.dataset.stmtCatIdx);
-        const newCat = sel.value;
-        const tx = S.getLocalTransactions().find((t) => t.id === txId);
-        if (!tx) return;
-        const meta = M.parse(tx);
-        const items = meta.statementItems.map((it) => ({ ...it }));
-        const target = items[itemIdx];
-        if (!target) return;
-
-        const targetKey = X.normalizeMerchantKey(target.title);
-        let updatedCount = 0;
-        items.forEach((it, idx) => {
-          if (idx === itemIdx || (targetKey && it.type === target.type && X.normalizeMerchantKey(it.title) === targetKey)) {
-            it.category = newCat;
-            updatedCount++;
-          }
-        });
-
-        X.saveMerchantRule(target.title, target.type, newCat);
-
-        const nextNotes = M.compose({
-          cleanNotes: meta.cleanNotes,
-          tags: meta.tags,
-          isPendingAmount: meta.isPendingAmount,
-          paidAmount: meta.paidAmount,
-          partialLogs: meta.partialLogs,
-          statementItems: items
-        });
-
-        await S.updateTransaction(txId, { notes: nextNotes });
-        showToast(updatedCount > 1
-          ? `Aynı işyerinden ${updatedCount} harcama → "${newCat}" güncellendi`
-          : `Harcama kategorisi "${newCat}" olarak güncellendi`);
+        const txId = inp.dataset.stmtSearchTx;
+        stmtDrawerSearch[txId] = inp.value;
+        updateStatementDrawerInPlace(inp.closest('.stmt-drawer'), txId);
       });
     });
+
+    container.querySelectorAll('[data-stmt-search-clear]').forEach((btn) => {
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        const txId = btn.dataset.stmtSearchClear;
+        stmtDrawerSearch[txId] = '';
+        const drawer = btn.closest('.stmt-drawer');
+        const inp = drawer ? drawer.querySelector(`[data-stmt-search-tx="${txId}"]`) : null;
+        if (inp) {
+          inp.value = '';
+          inp.focus();
+        }
+        updateStatementDrawerInPlace(drawer, txId);
+      });
+    });
+
+    // Ekstre detay çekmecesi satır içi kategori değiştirme
+    bindStatementItemSelectEvents(container);
 
     // Ekstre çekmecesi altındaki "Düzenle" ve "Kapat" butonları
     container.querySelectorAll('[data-stmt-edit]').forEach((btn) => {
@@ -3479,9 +3992,17 @@
     // ==================== v3.6 EVENT BAĞLANTILARI ====================
     // Küresel arama & Toplu seçim / Toplu işlem
     $('btnToggleGlobalSearch').addEventListener('click', () => {
-      globalSearchMode = !globalSearchMode;
-      renderHome();
-      showToast(globalSearchMode ? 'Küresel arama açık (tüm aylar)' : 'Seçili dönem aramasına dönüldü');
+      if (searchQuery.trim()) {
+        searchScopeAll = !searchScopeAll;
+        globalSearchMode = searchScopeAll;
+        renderHome();
+        showToast(searchScopeAll ? 'Tüm dönemlerde aranıyor' : 'Sadece seçili dönemde aranıyor');
+      } else {
+        globalSearchMode = !globalSearchMode;
+        searchScopeAll = true;
+        renderHome();
+        showToast(globalSearchMode ? 'Tüm dönemler listeleniyor' : 'Seçili döneme dönüldü');
+      }
     });
 
     $('btnToggleBulkMode').addEventListener('click', () => {
