@@ -40,6 +40,8 @@
   let payoffState = { extraMonthly: 0, lumpSum: 0, rolloverPower: true, rateOverrides: {} };
   let csvParsedData = null;
   let csvPreviewTxs = [];
+  let csvPreviewChecked = [];
+  let csvPreviewFilter = 'all';
   let pinUnlocked = false;
   let pinFlowMode = 'unlock'; // 'unlock' | 'setup1' | 'setup2' | 'disable'
   let pinBuffer = '';
@@ -1242,10 +1244,12 @@
     }
   }
 
-  // ==================== BANKA EKSTRESİ PDF / EXCEL / CSV İÇE AKTARMA ====================
+  // ==================== BANKA EKSTRESİ PDF / HTML / EXCEL / CSV İÇE AKTARMA ====================
   function openCsvImportModal() {
     csvParsedData = null;
     csvPreviewTxs = [];
+    csvPreviewChecked = [];
+    csvPreviewFilter = 'all';
     $('txtPasteCsv').value = '';
     $('fileStatementCsv').value = '';
     $('csvMappingArea').style.display = 'none';
@@ -1269,7 +1273,8 @@
 
   function applyParsedStatement(parsed, bannerText = '') {
     csvParsedData = parsed;
-    const isPdf = parsed.sourceKind === 'pdf';
+    csvPreviewFilter = 'all';
+    const isAutoFormat = parsed.sourceKind === 'pdf' || parsed.sourceKind === 'html';
 
     const opts = parsed.headers.map((h, i) => `<option value="${i}">${escapeHtml(h)}</option>`).join('');
     $('csvColDate').innerHTML = opts;
@@ -1282,12 +1287,12 @@
     $('csvColAmount').value = String(parsed.suggested.amountCol);
     $('csvColType').value = String(parsed.suggested.typeCol);
 
-    $('pdfDocTypeRow').style.display = isPdf ? 'block' : 'none';
-    $('csvColumnSelectors').style.display = isPdf ? 'none' : 'block';
-    $('csvPasteBox').style.display = isPdf ? 'none' : 'block';
+    $('pdfDocTypeRow').style.display = parsed.sourceKind === 'pdf' ? 'block' : 'none';
+    $('csvColumnSelectors').style.display = isAutoFormat ? 'none' : 'block';
+    $('csvPasteBox').style.display = isAutoFormat ? 'none' : 'block';
 
-    if (isPdf) {
-      $('selPdfDocType').value = parsed.docType || 'card';
+    if (isAutoFormat) {
+      if (parsed.sourceKind === 'pdf') $('selPdfDocType').value = parsed.docType || 'card';
       $('csvPayMethod').value = parsed.docType === 'card' ? 'card' : 'bank';
       $('csvSignMode').value = 'signed';
       $('csvCardSelectWrap').style.display = $('csvPayMethod').value === 'card' ? 'block' : 'none';
@@ -1318,23 +1323,142 @@
     let selCount = 0;
     let expSum = 0;
     let incSum = 0;
+    let uncertainCount = 0;
     const base = C.getBaseCurrency();
-    $('csvPreviewList').querySelectorAll('[data-csv-idx]').forEach((chk) => {
-      if (!chk.checked) return;
-      const tx = csvPreviewTxs[Number(chk.dataset.csvIdx)];
-      if (!tx) return;
+
+    csvPreviewTxs.forEach((tx, idx) => {
+      if (tx._categoryUncertain && csvPreviewChecked[idx]) uncertainCount++;
+      if (!csvPreviewChecked[idx]) return;
       selCount++;
       if (tx.type === 'income') incSum += tx.amount;
       else expSum += tx.amount;
     });
-    const parts = [`Seçili: ${selCount} işlem`];
+
+    $('btnCsvFilterAll').textContent = `Tümü (${csvPreviewTxs.length})`;
+    $('btnCsvFilterAll').classList.toggle('active', csvPreviewFilter === 'all');
+    $('btnCsvFilterUncertain').textContent = `❓ Kategorisi Belirsiz (${uncertainCount})`;
+    $('btnCsvFilterUncertain').classList.toggle('active', csvPreviewFilter === 'uncertain');
+
+    const netSpend = Number((expSum - incSum).toFixed(2));
+    const parts = [`Seçili: ${selCount}`];
     if (expSum > 0) parts.push(`Gider: -${C.format(expSum, base)}`);
-    if (incSum > 0) parts.push(`Gelir: +${C.format(incSum, base)}`);
-    if (csvParsedData && csvParsedData.statementTotal) {
-      const match = Math.abs(expSum - csvParsedData.statementTotal) < 0.05;
-      parts.push(`Ekstre Borcu: ${C.format(csvParsedData.statementTotal, base)} ${match ? '✓' : ''}`);
+    if (incSum > 0) parts.push(`İade/Gelir: +${C.format(incSum, base)}`);
+    if (expSum > 0 && incSum > 0) parts.push(`Net: ${C.format(netSpend, base)}`);
+
+    if (csvParsedData) {
+      const refSpending = csvParsedData.statementSpending;
+      const refDebt = csvParsedData.statementTotal;
+      if (refSpending !== null && refSpending !== undefined) {
+        const matchSp = Math.abs(netSpend - refSpending) < 0.05 || Math.abs(expSum - refSpending) < 0.05;
+        parts.push(`Dönem Harcama: ${C.format(Math.abs(refSpending), base)} ${matchSp ? '✓' : ''}`);
+      } else if (refDebt) {
+        const matchD = Math.abs(netSpend - refDebt) < 0.05 || Math.abs(expSum - refDebt) < 0.05;
+        parts.push(`Ekstre Borcu: ${C.format(refDebt, base)} ${matchD ? '✓' : ''}`);
+      }
     }
     $('lblCsvSelectedSummary').textContent = parts.join(' · ');
+  }
+
+  function renderCsvPreviewRows() {
+    const box = $('csvPreviewList');
+    if (!csvPreviewTxs.length) {
+      box.innerHTML = `<div class="hint-text" style="padding:10px;">İşlem satırı bulunamadı. Ekstre türünü değiştirin veya sütun eşleştirmesini kontrol edin.</div>`;
+      $('lblCsvSelectedSummary').textContent = '';
+      return;
+    }
+
+    const expCats = S.getAllCategories('expense');
+    const incCats = S.getAllCategories('income');
+
+    const visibleIndices = [];
+    csvPreviewTxs.forEach((t, idx) => {
+      if (csvPreviewFilter === 'uncertain') {
+        if (t._categoryUncertain && csvPreviewChecked[idx]) visibleIndices.push(idx);
+      } else {
+        visibleIndices.push(idx);
+      }
+    });
+
+    if (!visibleIndices.length) {
+      box.innerHTML = `<div class="hint-text" style="padding:12px; text-align:center;">🎉 Harika! Kategorisi belirsiz harcama kalmadı.</div>`;
+      updateCsvSelectedSummary();
+      return;
+    }
+
+    box.innerHTML = visibleIndices.map((idx) => {
+      const t = csvPreviewTxs[idx];
+      const isChecked = Boolean(csvPreviewChecked[idx]);
+      const catList = t.type === 'income' ? incCats : expCats;
+      const catOpts = catList.map((c) => `<option value="${escapeHtml(c.name)}" ${c.name === t.category ? 'selected' : ''}>${escapeHtml(c.name)}</option>`).join('');
+      const kindTag = t._rowKind === 'repayment'
+        ? ' · Kart borç ödemesi (işaretsiz)'
+        : t._rowKind === 'refund'
+          ? ' · İade / İptal'
+          : '';
+      const isUnc = Boolean(t._categoryUncertain && isChecked);
+
+      return `
+        <div class="csv-preview-row ${isUnc ? 'uncertain' : ''}">
+          <input type="checkbox" data-csv-idx="${idx}" ${isChecked ? 'checked' : ''} style="width:16px; height:16px; margin-top:2px; accent-color:var(--primary); cursor:pointer;" />
+          <span style="color:var(--text-muted); white-space:nowrap; margin-top:2px;">${t.due_date.slice(8,10)}.${t.due_date.slice(5,7)}.${t.due_date.slice(2,4)}</span>
+          <div style="flex:1; min-width:0;">
+            <div style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-weight:700;" title="${escapeHtml(t.title)}">${escapeHtml(t.title)}</div>
+            <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
+              <select class="csv-cat-select ${isUnc ? 'uncertain' : ''}" data-csv-cat-idx="${idx}" title="Kategori seçin">
+                ${isUnc ? `<option value="${escapeHtml(t.category)}" selected>❓ ${escapeHtml(t.category)} (Seçin)</option>` : ''}
+                ${catOpts}
+              </select>
+              <span style="font-size:10.5px; color:var(--text-muted);">${t.installment_total > 1 ? `${t.installment_index}/${t.installment_total} Taksit` : ''}${kindTag}</span>
+            </div>
+          </div>
+          <strong class="num" style="color:${t.type === 'income' ? 'var(--primary)' : 'var(--danger)'}; white-space:nowrap; margin-top:2px;">${t.type === 'income' ? '+' : '-'}${C.format(t.amount, t.currency)}</strong>
+        </div>
+      `;
+    }).join('');
+
+    box.querySelectorAll('[data-csv-idx]').forEach((chk) => {
+      chk.addEventListener('change', () => {
+        const idx = Number(chk.dataset.csvIdx);
+        csvPreviewChecked[idx] = chk.checked;
+        updateCsvSelectedSummary();
+      });
+    });
+
+    box.querySelectorAll('[data-csv-cat-idx]').forEach((sel) => {
+      sel.addEventListener('change', () => {
+        const idx = Number(sel.dataset.csvCatIdx);
+        const chosenCat = sel.value;
+        const targetTx = csvPreviewTxs[idx];
+        if (!targetTx || !chosenCat) return;
+
+        targetTx.category = chosenCat;
+        targetTx._categoryUncertain = false;
+
+        // Aynı işyerine ait diğer tüm satırları da tek seferde aynı kategoriye güncelle
+        let sameCount = 1;
+        if (targetTx._merchantKey) {
+          csvPreviewTxs.forEach((other, oIdx) => {
+            if (oIdx !== idx && other.type === targetTx.type && other._merchantKey === targetTx._merchantKey) {
+              other.category = chosenCat;
+              other._categoryUncertain = false;
+              sameCount++;
+            }
+          });
+        }
+
+        // Öğrenme açıksa sonraki ekstreler için bu işyeri -> kategori kuralını kaydet
+        if ($('csvLearnCategory') && $('csvLearnCategory').checked) {
+          X.saveMerchantRule(targetTx.title, targetTx.type, chosenCat);
+        }
+
+        renderCsvPreviewRows();
+        showToast(sameCount > 1
+          ? `Aynı işyerinden ${sameCount} satır → "${chosenCat}" olarak güncellendi`
+          : `Kategori "${chosenCat}" olarak ayarlandı`);
+      });
+    });
+
+    updateCsvSelectedSummary();
   }
 
   function refreshCsvPreview() {
@@ -1361,31 +1485,9 @@
     };
 
     csvPreviewTxs = X.buildStatementTransactions(csvParsedData, mapping, defaults);
+    csvPreviewChecked = csvPreviewTxs.map((t) => !t._preUnchecked);
     $('lblCsvPreviewCount').textContent = `${csvPreviewTxs.length} işlem`;
-
-    const box = $('csvPreviewList');
-    if (!csvPreviewTxs.length) {
-      box.innerHTML = `<div class="hint-text" style="padding:10px;">İşlem satırı bulunamadı. PDF ekstre türünü değiştirin veya sütun eşleştirmesini kontrol edin.</div>`;
-      $('lblCsvSelectedSummary').textContent = '';
-      return;
-    }
-
-    box.innerHTML = csvPreviewTxs.map((t, idx) => `
-      <label class="csv-preview-row" style="cursor:pointer;">
-        <input type="checkbox" data-csv-idx="${idx}" ${t._preUnchecked ? '' : 'checked'} style="width:16px; height:16px; accent-color:var(--primary);" />
-        <span style="color:var(--text-muted); white-space:nowrap;">${t.due_date.slice(8,10)}.${t.due_date.slice(5,7)}.${t.due_date.slice(2,4)}</span>
-        <span style="flex:1; min-width:0;">
-          <div style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-weight:700;">${escapeHtml(t.title)}</div>
-          <div style="font-size:10.5px; color:var(--text-muted);">${escapeHtml(t.category)}${t.installment_total > 1 ? ` · ${t.installment_index}/${t.installment_total} Taksit` : ''}${t._preUnchecked ? ' · Kart ödemesi/iade (işaretsiz)' : ''}</div>
-        </span>
-        <strong class="num" style="color:${t.type === 'income' ? 'var(--primary)' : 'var(--danger)'}; white-space:nowrap;">${t.type === 'income' ? '+' : '-'}${C.format(t.amount, t.currency)}</strong>
-      </label>
-    `).join('');
-
-    box.querySelectorAll('[data-csv-idx]').forEach((chk) => {
-      chk.addEventListener('change', updateCsvSelectedSummary);
-    });
-    updateCsvSelectedSummary();
+    renderCsvPreviewRows();
   }
 
   // ==================== 4 HANELİ PIN KİLİDİ DENETLEYİCİSİ ====================
@@ -3309,7 +3411,7 @@
       openFreedomModal();
     });
 
-    // Banka Ekstresi PDF / Excel / CSV İçe Aktarma
+    // Banka Ekstresi PDF / HTML / Excel / CSV İçe Aktarma
     $('btnOpenCsvImport').addEventListener('click', openCsvImportModal);
 
     $('fileStatementCsv').addEventListener('change', async (e) => {
@@ -3332,9 +3434,17 @@
               throw pdfErr;
             }
           }
-          const docLbl = parsed.docType === 'card' ? 'Kredi Kartı Ekstresi' : 'Vadesiz Hesap Dökümü';
+          const bankLbl = parsed.bankName ? `${parsed.bankName} · ` : '';
+          const docLbl = parsed.docType === 'card' ? 'Kredi Kartı' : 'Vadesiz Hesap';
           const skipTxt = parsed.skippedPointsCount ? ` · ${parsed.skippedPointsCount} puan satırı elendi` : '';
-          applyParsedStatement(parsed, `✅ PDF okundu (${parsed.numPages} sayfa · ${docLbl} · ${parsed.dataRows.length} işlem${skipTxt}).`);
+          applyParsedStatement(parsed, `✅ ${bankLbl}${docLbl} PDF okundu (${parsed.numPages} sayfa · ${parsed.dataRows.length} işlem${skipTxt}).`);
+        } else if (extName === 'html' || extName === 'htm') {
+          showToast('HTML ekstre okunuyor...');
+          const text = await X.readFileSmartEncoding(file);
+          const parsed = X.parseHtmlStatementText(text);
+          const bankLbl = parsed.bankName ? `${parsed.bankName} · ` : '';
+          const skipTxt = parsed.skippedPointsCount ? ` · ${parsed.skippedPointsCount} puan/0 TL satırı elendi` : '';
+          applyParsedStatement(parsed, `✅ ${bankLbl}HTML ekstre okundu (${parsed.dataRows.length} işlem${skipTxt}).`);
         } else if (extName === 'xlsx' || extName === 'xls') {
           showToast('Excel dosyası cihazınızda okunuyor...');
           const parsed = await X.parseExcelStatementFile(file);
@@ -3357,8 +3467,9 @@
       const reparsed = X.parsePdfVisualLines(csvParsedData.rawLines, nextDocType);
       reparsed.numPages = csvParsedData.numPages;
       reparsed.rawLines = csvParsedData.rawLines;
-      const docLbl = reparsed.docType === 'card' ? 'Kredi Kartı Ekstresi' : 'Vadesiz Hesap Dökümü';
-      applyParsedStatement(reparsed, `✅ PDF güncellendi (${reparsed.numPages} sayfa · ${docLbl} · ${reparsed.dataRows.length} satır).`);
+      const bankLbl = reparsed.bankName ? `${reparsed.bankName} · ` : '';
+      const docLbl = reparsed.docType === 'card' ? 'Kredi Kartı' : 'Vadesiz Hesap';
+      applyParsedStatement(reparsed, `✅ ${bankLbl}${docLbl} güncellendi (${reparsed.numPages} sayfa · ${reparsed.dataRows.length} işlem).`);
     });
 
     $('csvPayMethod').addEventListener('change', () => {
@@ -3377,26 +3488,34 @@
       if (id === 'csvDefaultTags') $(id).addEventListener('input', refreshCsvPreview);
     });
 
+    $('btnCsvFilterAll').addEventListener('click', () => {
+      csvPreviewFilter = 'all';
+      renderCsvPreviewRows();
+    });
+    $('btnCsvFilterUncertain').addEventListener('click', () => {
+      csvPreviewFilter = 'uncertain';
+      renderCsvPreviewRows();
+    });
+
     $('btnCsvSelectAll').addEventListener('click', () => {
-      $('csvPreviewList').querySelectorAll('[data-csv-idx]').forEach((c) => { c.checked = true; });
-      updateCsvSelectedSummary();
+      csvPreviewChecked = csvPreviewTxs.map(() => true);
+      renderCsvPreviewRows();
     });
     $('btnCsvSelectNone').addEventListener('click', () => {
-      $('csvPreviewList').querySelectorAll('[data-csv-idx]').forEach((c) => { c.checked = false; });
-      updateCsvSelectedSummary();
+      csvPreviewChecked = csvPreviewTxs.map(() => false);
+      renderCsvPreviewRows();
     });
 
     $('btnConfirmCsvImport').addEventListener('click', async () => {
       const chosen = [];
-      $('csvPreviewList').querySelectorAll('[data-csv-idx]').forEach((chk) => {
-        if (chk.checked) {
-          const tx = csvPreviewTxs[Number(chk.dataset.csvIdx)];
-          if (tx) {
-            const cleanTx = { ...tx };
-            delete cleanTx._preUnchecked;
-            chosen.push(cleanTx);
-          }
-        }
+      csvPreviewTxs.forEach((tx, idx) => {
+        if (!csvPreviewChecked[idx]) return;
+        const cleanTx = { ...tx };
+        delete cleanTx._preUnchecked;
+        delete cleanTx._rowKind;
+        delete cleanTx._categoryUncertain;
+        delete cleanTx._merchantKey;
+        chosen.push(cleanTx);
       });
       if (!chosen.length) return showToast('Aktarılacak en az bir satır seçin');
       try {

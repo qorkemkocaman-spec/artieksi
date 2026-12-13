@@ -212,6 +212,7 @@ window.ExportService = (() => {
       assets: window.ExtensionsService ? window.ExtensionsService.getAssets() : [],
       categoryLimits: window.ExtensionsService ? window.ExtensionsService.getCategoryLimits() : {},
       netWorthHistory: window.ExtensionsService ? window.ExtensionsService.getNetWorthHistory() : [],
+      merchantRules: window.ExtensionsService ? window.ExtensionsService.getMerchantRules() : {},
       rates: window.CurrencyService.getRates(),
       baseCurrency: window.CurrencyService.getBaseCurrency()
     };
@@ -240,6 +241,9 @@ window.ExportService = (() => {
               cs && cs.user ? cs.user.id : null
             );
             await window.StorageService.pushCoachToCloud(window.FinanceCoach.getRawState());
+          }
+          if (window.ExtensionsService && parsed.merchantRules && typeof parsed.merchantRules === 'object') {
+            window.ExtensionsService.setMerchantRules({ ...window.ExtensionsService.getMerchantRules(), ...parsed.merchantRules });
           }
           if (window.ExtensionsService && (Array.isArray(parsed.assets) || parsed.categoryLimits || Array.isArray(parsed.netWorthHistory))) {
             const gid = window.StorageService.getActiveGroupId();
