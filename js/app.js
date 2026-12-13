@@ -1734,11 +1734,11 @@
         <div class="form-row">
           <div class="form-group" style="margin-bottom:8px;">
             <label>Aylık Ek Ödeme (${base})</label>
-            <input id="inpPayoffExtra" type="number" min="0" step="500" class="form-control num" value="${payoffState.extraMonthly}" />
+            <input id="inpPayoffExtra" type="number" min="0" step="any" class="form-control num" value="${payoffState.extraMonthly}" />
           </div>
           <div class="form-group" style="margin-bottom:8px;">
             <label>Toplu Elime Geçen Para</label>
-            <input id="inpPayoffLump" type="number" min="0" step="1000" class="form-control num" value="${payoffState.lumpSum}" />
+            <input id="inpPayoffLump" type="number" min="0" step="any" class="form-control num" value="${payoffState.lumpSum}" />
           </div>
         </div>
         <label style="display:flex; align-items:center; gap:8px; font-size:12.5px; font-weight:700; cursor:pointer;">
@@ -1776,7 +1776,7 @@
               </div>
               <div style="display:flex; align-items:center; gap:4px;">
                 <span style="font-size:11px; color:var(--text-muted);">Faiz %</span>
-                <input type="number" step="0.1" min="0" max="25" value="${curRate}" data-payoff-rate="${escapeHtml(d.key)}" class="form-control num" style="width:64px; padding:4px 6px; font-size:12px;" />
+                <input type="number" step="any" min="0" max="25" value="${curRate}" data-payoff-rate="${escapeHtml(d.key)}" class="form-control num" style="width:64px; padding:4px 6px; font-size:12px;" />
               </div>
             </div>
           `;
@@ -1849,7 +1849,7 @@
           <strong style="font-size:13.5px;">${escapeHtml(c.name)}</strong>
         </div>
         <div style="display:flex; align-items:center; gap:5px;">
-          <input type="number" min="0" step="250" data-budget-cat="${escapeHtml(c.name)}" value="${limits[c.name] || ''}" placeholder="Limitsiz" class="form-control num" style="width:112px; padding:6px 8px; font-size:13px;" />
+          <input type="number" min="0" step="any" data-budget-cat="${escapeHtml(c.name)}" value="${limits[c.name] || ''}" placeholder="Limitsiz" class="form-control num" style="width:112px; padding:6px 8px; font-size:13px;" />
           <span style="font-size:12px; color:var(--text-muted); font-weight:700;">${sym}</span>
         </div>
       </div>
