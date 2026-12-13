@@ -1988,3 +1988,47 @@ body.compact-mode .tx-group-body {
   transform: scale(0.94);
   background: var(--primary-soft);
 }
+
+
+/* v3.8 Ekstre Önizleme Satır İçi Kategori Seçici & Belirsiz Vurgusu */
+.csv-preview-row {
+  align-items: flex-start;
+  padding: 7px 6px;
+}
+
+.csv-preview-row.uncertain {
+  background: rgba(245, 158, 11, 0.11);
+  border-radius: 9px;
+  border-bottom-color: rgba(245, 158, 11, 0.35);
+}
+
+.csv-cat-select {
+  margin-top: 4px;
+  padding: 3px 6px;
+  font-size: 11px;
+  font-weight: 700;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  max-width: 175px;
+  cursor: pointer;
+}
+
+.csv-cat-select.uncertain {
+  border-color: #f59e0b;
+  background: rgba(245, 158, 11, 0.14);
+  color: #b45309;
+}
+
+[data-theme="dark"] .csv-cat-select.uncertain {
+  color: #fbbf24;
+}
+
+.csv-filter-bar {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
