@@ -230,7 +230,7 @@
         <div id="homeTagFilterBar" class="tag-filter-bar" style="display:none;"></div>
 
         <div class="search-tools-row">
-          <input id="txtSearch" type="search" class="search-input" placeholder="Ödeme, kart, #etiket veya not ara..." />
+          <input id="txtSearch" type="search" class="search-input" placeholder="Tüm dönem harcama, işyeri (Migros, Trendyol...), kart veya #etiket ara..." />
           <button type="button" id="btnToggleGlobalSearch" class="btn btn-secondary btn-sm" title="Tüm aylarda ara">🌐 Tümü</button>
           <button type="button" id="btnToggleBulkMode" class="btn btn-secondary btn-sm" title="Toplu seçim ve işlem">☑️ Seç</button>
         </div>
@@ -829,6 +829,8 @@
           <div id="txTagSuggestions" style="display:flex; gap:5px; flex-wrap:wrap; margin-top:6px;"></div>
         </div>
 
+        <div id="txStmtInfoSlot" class="hint-text" style="display:none; background:var(--primary-soft); color:var(--text); padding:8px 10px; border-radius:10px; margin-bottom:10px; font-weight:600;"></div>
+
         <div class="form-group">
           <label>Not (İsteğe Bağlı)</label>
           <input id="txNotes" type="text" class="form-control" placeholder="Ek açıklama..." />
@@ -1296,6 +1298,43 @@
             <option value="card">💳 Kredi Kartı Ekstresi (Harcamalar + Ödeme/İade ayrımı)</option>
             <option value="bank">🏦 Vadesiz Hesap Dökümü (Gelen / Giden hareketler)</option>
           </select>
+        </div>
+
+        <!-- Aktarım Biçimi: Tek Ekstre Gideri (Önerilen) vs Ayrı Satırlar -->
+        <div class="form-group" style="margin-bottom:8px;">
+          <label>Aktarım Biçimi</label>
+          <select id="csvImportMode" class="form-control">
+            <option value="statement">📦 Tek Ekstre Gideri Olarak Aktar (Son Ödeme Gününe · Altında Harcama Detaylı)</option>
+            <option value="individual">📋 Ayrı Ayrı İşlem Satırı Olarak Aktar (Vadesiz Hesap / Tekil)</option>
+          </select>
+        </div>
+
+        <!-- Tek Ekstre Gideri Özet Ayarları -->
+        <div id="csvStatementSummaryBox" class="stmt-import-box">
+          <div class="stmt-import-box-title">
+            <span>💳 Ekstre Gider Kaydı (Ana Satır)</span>
+            <span id="lblCsvStmtAutoHint" style="font-size:10.5px; font-weight:600; color:var(--text-muted);"></span>
+          </div>
+          <div class="form-group" style="margin-bottom:7px;">
+            <label>Gider Başlığı</label>
+            <input id="csvStmtTitle" type="text" class="form-control" placeholder="Örn: Ziraat Kredi Kartı Aralık 2026 Ekstre Borcu" />
+          </div>
+          <div class="form-row" style="margin-bottom:7px;">
+            <div class="form-group" style="margin-bottom:0;">
+              <label>Son Ödeme Tarihi</label>
+              <input id="csvStmtDueDate" type="date" class="form-control" />
+            </div>
+            <div class="form-group" style="margin-bottom:0;">
+              <label>Ekstre Dönem Borcu</label>
+              <input id="csvStmtAmount" type="number" step="0.01" min="0" class="form-control" placeholder="0.00" />
+            </div>
+          </div>
+          <div class="form-group" style="margin-bottom:0;">
+            <label>Mevcut Kayda Bağla (İsteğe Bağlı)</label>
+            <select id="csvStmtLinkExisting" class="form-control">
+              <option value="">🆕 Yeni ekstre gideri oluştur</option>
+            </select>
+          </div>
         </div>
 
         <!-- CSV / Excel Sütun Eşleştirme (PDF'de otomatik olduğu için gizlenir) -->
