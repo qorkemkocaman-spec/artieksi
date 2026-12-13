@@ -589,6 +589,20 @@
         </p>
       </div>
 
+      <!-- Öğrenilen İşyeri Kuralları -->
+      <div class="card">
+        <div class="card-title">
+          <span style="display:inline-flex; align-items:center; gap:6px;">
+            🧠 Öğrenilen İşyeri Kuralları
+            <span id="lblMerchantRulesPill" class="pill pill-info">0 kural</span>
+          </span>
+          <button type="button" id="btnOpenMerchantRules" class="btn btn-primary btn-sm">Kuralları Yönet</button>
+        </div>
+        <p class="hint-text" style="margin:0;">
+          Ekstre aktarırken veya detay çekmecesinden öğrettiğiniz işyeri-kategori eşleşmelerini görüntüleyin, yeni kural ekleyin, düzenleyin veya silin.
+        </p>
+      </div>
+
       <!-- Görünüm, Liste & Veri Yönetimi -->
       <div class="card">
         <div class="card-title"><span>⚙️ Görünüm & Veri Yönetimi</span></div>
@@ -1427,6 +1441,59 @@
         <div id="lblCsvSelectedSummary" class="hint-text" style="margin-top:6px; font-weight:700; color:var(--text);"></div>
 
         <button type="button" id="btnConfirmCsvImport" class="btn btn-primary btn-block" style="margin-top:10px;">✓ Seçilenleri ArtıEksi’ye Aktar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL 13: ÖĞRENİLEN İŞYERİ-KATEGORİ KURALLARI -->
+  <div id="merchantRulesModal" class="modal-backdrop">
+    <div class="modal-sheet">
+      <div class="sheet-handle"></div>
+      <div class="modal-header">
+        <h3>🧠 Öğrenilen İşyeri Kuralları</h3>
+        <button class="icon-close" data-close="merchantRulesModal">×</button>
+      </div>
+      <p class="hint-text" style="margin:0 0 10px;">
+        Ekstre aktarırken bu kelimeleri içeren işyerleri otomatik olarak seçtiğiniz kategoriye atanır.
+      </p>
+
+      <!-- Yeni Kural Ekleme Kutusu -->
+      <div class="merchant-rule-add-box">
+        <div class="form-group" style="margin-bottom:7px;">
+          <label>İşyeri / Anahtar Kelime</label>
+          <input id="inpNewRuleMerchant" type="text" class="form-control" placeholder="Örn: Elvan Çakır, Sizin Yufka, Toypa..." />
+        </div>
+        <div class="form-row" style="margin-bottom:8px;">
+          <div class="form-group" style="margin-bottom:0;">
+            <label>Tür</label>
+            <select id="selNewRuleType" class="form-control">
+              <option value="expense">Gider</option>
+              <option value="income">Gelir / İade</option>
+            </select>
+          </div>
+          <div class="form-group" style="margin-bottom:0;">
+            <label>Kategori</label>
+            <select id="selNewRuleCat" class="form-control"></select>
+          </div>
+        </div>
+        <button type="button" id="btnAddMerchantRule" class="btn btn-primary btn-sm btn-block">+ Kural Ekle / Güncelle</button>
+      </div>
+
+      <!-- Arama & Tür Filtresi -->
+      <input id="txtMerchantRuleSearch" type="search" class="search-input" placeholder="Kural veya kategori ara..." style="margin-bottom:8px;" />
+      <div id="merchantRuleTypeFilter" class="filter-chips" style="margin-bottom:8px;">
+        <button type="button" class="chip active" data-rule-type="all">Tümü</button>
+        <button type="button" class="chip" data-rule-type="expense">Gider</button>
+        <button type="button" class="chip" data-rule-type="income">Gelir / İade</button>
+      </div>
+
+      <!-- Kural Listesi -->
+      <div id="merchantRulesList" class="merchant-rule-list"></div>
+
+      <!-- Alt Özet & Tümünü Temizle -->
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-top:10px; padding-top:8px; border-top:1px solid var(--border);">
+        <span id="lblMerchantRulesModalCount" class="hint-text" style="margin:0; font-weight:700;">0 kural</span>
+        <button type="button" id="btnClearAllMerchantRules" class="btn btn-danger btn-sm" style="display:none;">🗑️ Tümünü Temizle</button>
       </div>
     </div>
   </div>
