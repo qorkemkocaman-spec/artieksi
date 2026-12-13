@@ -1405,6 +1405,53 @@
           </div>
         </div>
 
+        <!-- Yeni Kredi Kartı Oluşturma Kutusu (Bağlı Kredi Kartı -> Yeni Kart seçildiğinde açılır) -->
+        <div id="csvNewCardBox" class="stmt-import-box" style="display:none; border-color:var(--info, #2563eb);">
+          <div class="stmt-import-box-title" style="color:var(--info, #2563eb);">
+            <span>🆕 Yeni Kredi Kartı Olarak Ekle</span>
+            <span id="lblCsvNewCardHint" style="font-size:10.5px; font-weight:600; color:var(--text-muted);"></span>
+          </div>
+          <div class="form-row" style="margin-bottom:7px;">
+            <div class="form-group" style="margin-bottom:0; flex:2;">
+              <label>Kart Adı</label>
+              <input id="csvNewCardName" type="text" class="form-control" placeholder="Örn: İş Bankası Maximum" />
+            </div>
+            <div class="form-group" style="margin-bottom:0; flex:1;">
+              <label>Son 4 Hane</label>
+              <input id="csvNewCardLast4" type="text" maxlength="4" inputmode="numeric" class="form-control num" placeholder="3141" />
+            </div>
+          </div>
+          <div class="form-row" style="margin-bottom:7px;">
+            <div class="form-group" style="margin-bottom:0;">
+              <label>Kart Limiti</label>
+              <input id="csvNewCardLimit" type="number" step="any" min="0" class="form-control num" placeholder="100000" />
+            </div>
+            <div class="form-group" style="margin-bottom:0;">
+              <label>Kart Rengi</label>
+              <select id="csvNewCardColor" class="form-control">
+                <option value="#0f172a">⬛ Gece Laciverti</option>
+                <option value="#059669">🟩 Zümrüt Yeşili</option>
+                <option value="#2563eb">🟦 Mavi</option>
+                <option value="#7c3aed">🟪 Mor</option>
+                <option value="#dc2626">🟥 Kırmızı</option>
+                <option value="#d97706">🟧 Amber</option>
+                <option value="#db2777">🩷 Pembe</option>
+                <option value="#0891b2">🩵 Turkuaz</option>
+              </select>
+            </div>
+          </div>
+          <div class="form-row" style="margin-bottom:0;">
+            <div class="form-group" style="margin-bottom:0;">
+              <label>Hesap Kesim Günü</label>
+              <input id="csvNewCardCutoff" type="number" min="1" max="31" value="15" class="form-control num" />
+            </div>
+            <div class="form-group" style="margin-bottom:0;">
+              <label>Son Ödeme Günü</label>
+              <input id="csvNewCardDue" type="number" min="1" max="31" value="25" class="form-control num" />
+            </div>
+          </div>
+        </div>
+
         <div class="form-group" style="margin-bottom:8px;">
           <label>Etiket (Opsiyonel)</label>
           <input id="csvDefaultTags" type="text" class="form-control" placeholder="#isbankasi #ekstre" />
