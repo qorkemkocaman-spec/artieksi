@@ -209,6 +209,9 @@ window.ExportService = (() => {
       goals: window.StorageService.getLocalGoals(),
       financeTestHistory: window.FinanceCoach ? window.FinanceCoach.getTestHistory() : [],
       roadmapState: window.FinanceCoach ? window.FinanceCoach.getRoadmapState() : {},
+      assets: window.ExtensionsService ? window.ExtensionsService.getAssets() : [],
+      categoryLimits: window.ExtensionsService ? window.ExtensionsService.getCategoryLimits() : {},
+      netWorthHistory: window.ExtensionsService ? window.ExtensionsService.getNetWorthHistory() : [],
       rates: window.CurrencyService.getRates(),
       baseCurrency: window.CurrencyService.getBaseCurrency()
     };
@@ -237,6 +240,16 @@ window.ExportService = (() => {
               cs && cs.user ? cs.user.id : null
             );
             await window.StorageService.pushCoachToCloud(window.FinanceCoach.getRawState());
+          }
+          if (window.ExtensionsService && (Array.isArray(parsed.assets) || parsed.categoryLimits || Array.isArray(parsed.netWorthHistory))) {
+            const gid = window.StorageService.getActiveGroupId();
+            window.ExtensionsService.setGroupRawState(gid, {
+              assets: Array.isArray(parsed.assets) ? parsed.assets : window.ExtensionsService.getAssets(gid),
+              category_limits: parsed.categoryLimits || window.ExtensionsService.getCategoryLimits(gid),
+              net_worth_history: Array.isArray(parsed.netWorthHistory) ? parsed.netWorthHistory : window.ExtensionsService.getNetWorthHistory(gid),
+              updated_at: new Date().toISOString()
+            });
+            await window.StorageService.pushExtensionsToCloud(gid, window.ExtensionsService.getGroupRawState(gid));
           }
           resolve(res);
         } catch (err) {

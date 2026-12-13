@@ -619,7 +619,112 @@ window.StorageService = (() => {
   async function togglePaid(id) {
     const item = migrateMissingGroupIds(KEYS.TX).find((t) => t.id === id);
     if (!item) return;
-    await updateTransaction(id, { is_paid: !item.is_paid }, 'single');
+    const nextPaid = !item.is_paid;
+    let nextNotes = item.notes || '';
+    if (window.TxMeta) {
+      const meta = window.TxMeta.parse(item);
+      if (nextPaid && (meta.paidAmount > 0 || meta.partialLogs.length)) {
+        nextNotes = window.TxMeta.compose({
+          cleanNotes: meta.cleanNotes,
+          tags: meta.tags,
+          isPendingAmount: meta.isPendingAmount,
+          paidAmount: 0,
+          partialLogs: []
+        });
+      }
+    }
+    await updateTransaction(id, { is_paid: nextPaid, notes: nextNotes }, 'single');
+  }
+
+  async function recordPartialPayment(id, addAmount, payDate = null) {
+    const item = migrateMissingGroupIds(KEYS.TX).find((t) => t.id === id);
+    if (!item || !window.TxMeta) return null;
+    const add = Number(addAmount);
+    if (isNaN(add) || add <= 0) throw new Error('Geçerli bir kısmi ödeme tutarı girin.');
+
+    const meta = window.TxMeta.parse(item);
+    const totalAmt = Number(item.amount || 0);
+    const newPaid = Number((meta.paidAmount + add).toFixed(2));
+    const dateStr = payDate || todayISO();
+
+    if (totalAmt > 0 && newPaid >= totalAmt - 0.01) {
+      const cleanNotes = window.TxMeta.compose({
+        cleanNotes: meta.cleanNotes,
+        tags: meta.tags,
+        isPendingAmount: false,
+        paidAmount: 0,
+        partialLogs: []
+      });
+      await updateTransaction(id, { is_paid: true, notes: cleanNotes }, 'single');
+      return { completed: true, paidAmount: totalAmt, remaining: 0 };
+    }
+
+    const logs = [...meta.partialLogs, { date: dateStr, amount: Number(add.toFixed(2)) }];
+    const nextNotes = window.TxMeta.compose({
+      cleanNotes: meta.cleanNotes,
+      tags: meta.tags,
+      isPendingAmount: meta.isPendingAmount,
+      paidAmount: newPaid,
+      partialLogs: logs
+    });
+    await updateTransaction(id, { is_paid: false, notes: nextNotes }, 'single');
+    return { completed: false, paidAmount: newPaid, remaining: Math.max(0, Number((totalAmt - newPaid).toFixed(2))) };
+  }
+
+  async function batchUpdateTransactions(patches) {
+    if (!Array.isArray(patches) || !patches.length) return 0;
+    const all = migrateMissingGroupIds(KEYS.TX);
+    const patchMap = new Map(patches.map((p) => [p.id, p]));
+    const updatedRows = [];
+    const nowIso = new Date().toISOString();
+
+    for (let i = 0; i < all.length; i++) {
+      const patch = patchMap.get(all[i].id);
+      if (!patch) continue;
+      const item = all[i];
+      const nextPaid = patch.is_paid !== undefined ? Boolean(patch.is_paid) : item.is_paid;
+      all[i] = {
+        ...item,
+        amount: patch.amount !== undefined ? Number(patch.amount) : item.amount,
+        due_date: patch.due_date !== undefined ? patch.due_date : item.due_date,
+        notes: patch.notes !== undefined ? patch.notes : item.notes,
+        is_paid: nextPaid,
+        paid_at: patch.is_paid !== undefined ? (nextPaid ? nowIso : null) : item.paid_at,
+        updated_at: nowIso
+      };
+      updatedRows.push(all[i]);
+    }
+
+    if (!updatedRows.length) return 0;
+    saveAllRaw(KEYS.TX, all);
+
+    if (cloudState.connected && cloudState.group && supabaseClient) {
+      for (let i = 0; i < updatedRows.length; i += 200) {
+        const chunk = updatedRows.slice(i, i + 200).map((r) => ({ ...r, created_by: cloudState.user.id }));
+        await supabaseClient.from('transactions').upsert(chunk);
+      }
+    }
+    notifyChange();
+    return updatedRows.length;
+  }
+
+  async function batchDeleteTransactions(ids) {
+    if (!Array.isArray(ids) || !ids.length) return 0;
+    const idSet = new Set(ids);
+    const all = migrateMissingGroupIds(KEYS.TX);
+    const remaining = all.filter((t) => !idSet.has(t.id));
+    const removedCount = all.length - remaining.length;
+    if (!removedCount) return 0;
+
+    saveAllRaw(KEYS.TX, remaining);
+    if (cloudState.connected && cloudState.group && supabaseClient) {
+      const idArr = Array.from(idSet);
+      for (let i = 0; i < idArr.length; i += 200) {
+        await supabaseClient.from('transactions').delete().in('id', idArr.slice(i, i + 200));
+      }
+    }
+    notifyChange();
+    return removedCount;
   }
 
   async function deleteTransaction(id, scope = 'single') {
@@ -1513,6 +1618,7 @@ window.StorageService = (() => {
       replaceGroupCategories(gid, cats.map((c) => ({ id: c.id, group_id: gid, type: c.type, name: c.name, subs: c.subcategories || [], color: c.color })));
     }
     await pullCoachFromCloud(false, false);
+    await pullExtensionsFromCloud(gid, false, false);
     notifyChange();
   }
 
@@ -1714,6 +1820,7 @@ window.StorageService = (() => {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'transactions', filter: `group_id=eq.${groupId}` }, () => pullFromCloud())
       .on('postgres_changes', { event: '*', schema: 'public', table: 'credit_cards', filter: `group_id=eq.${groupId}` }, () => pullFromCloud())
       .on('postgres_changes', { event: '*', schema: 'public', table: 'savings_goals', filter: `group_id=eq.${groupId}` }, () => pullFromCloud())
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'group_extensions', filter: `group_id=eq.${groupId}` }, () => pullExtensionsFromCloud(groupId, true, true))
       .subscribe();
   }
 
@@ -1834,6 +1941,103 @@ window.StorageService = (() => {
       .subscribe();
   }
 
+
+  // ==================== VARLIKLAR & KATEGORİ LİMİTLERİ BULUT SENKRONU ====================
+  function isMissingExtTableError(err) {
+    if (!err) return false;
+    const msg = String(err.message || err.details || '').toLowerCase();
+    const code = String(err.code || '');
+    return code === '42P01' || code === 'PGRST205' || (msg.includes('group_extensions') && (msg.includes('does not exist') || msg.includes('not find')));
+  }
+
+  async function pullExtensionsFromCloud(groupId = null, forceCloud = false, shouldNotify = true) {
+    const EXT = window.ExtensionsService;
+    const gid = groupId || (cloudState.group ? cloudState.group.id : null);
+    if (!supabaseClient || !gid || !EXT) return { ok: false };
+
+    try {
+      const { data, error } = await supabaseClient
+        .from('group_extensions')
+        .select('assets, category_limits, net_worth_history, updated_at')
+        .eq('group_id', gid)
+        .maybeSingle();
+
+      if (error) {
+        if (isMissingExtTableError(error)) {
+          EXT.setSyncStatus('table_missing', 'Varlıklar ve kategori limitleri şimdilik cihazınızda saklanıyor.');
+        } else {
+          EXT.setSyncStatus('error', error.message || 'Senkronizasyon hatası');
+        }
+        if (shouldNotify) notifyChange();
+        return { ok: false, error };
+      }
+
+      const local = EXT.getGroupRawState(gid);
+      if (data) {
+        const cloudMs = data.updated_at ? new Date(data.updated_at).getTime() : 0;
+        const localMs = local.updated_at ? new Date(local.updated_at).getTime() : 0;
+        if (forceCloud || !local.updated_at || cloudMs >= localMs) {
+          EXT.setGroupRawState(gid, data);
+          EXT.setSyncStatus('synced', '');
+        } else {
+          await pushExtensionsToCloud(gid, local, false);
+        }
+      } else if (EXT.hasLocalGroupData(gid)) {
+        await pushExtensionsToCloud(gid, local, false);
+      } else {
+        EXT.setSyncStatus('synced', '');
+      }
+
+      if (shouldNotify) notifyChange();
+      return { ok: true };
+    } catch (err) {
+      EXT.setSyncStatus('error', err.message || 'Bağlantı hatası');
+      if (shouldNotify) notifyChange();
+      return { ok: false, error: err };
+    }
+  }
+
+  async function pushExtensionsToCloud(groupId = null, rawState = null, shouldNotify = false) {
+    const EXT = window.ExtensionsService;
+    const gid = groupId || (cloudState.group ? cloudState.group.id : null);
+    if (!EXT) return { ok: false };
+    if (!supabaseClient || !cloudState.connected || !gid) {
+      EXT.setSyncStatus('local', '');
+      return { ok: false, offline: true };
+    }
+
+    const payload = rawState || EXT.getGroupRawState(gid);
+    try {
+      const { error } = await supabaseClient
+        .from('group_extensions')
+        .upsert({
+          group_id: gid,
+          assets: Array.isArray(payload.assets) ? payload.assets : [],
+          category_limits: payload.category_limits && typeof payload.category_limits === 'object' ? payload.category_limits : {},
+          net_worth_history: Array.isArray(payload.net_worth_history) ? payload.net_worth_history : [],
+          updated_at: payload.updated_at || new Date().toISOString()
+        }, { onConflict: 'group_id' });
+
+      if (error) {
+        if (isMissingExtTableError(error)) {
+          EXT.setSyncStatus('table_missing', 'Varlıklar ve kategori limitleri şimdilik cihazınızda saklanıyor.');
+        } else {
+          EXT.setSyncStatus('error', error.message || 'Kaydedilemedi');
+        }
+        if (shouldNotify) notifyChange();
+        return { ok: false, error };
+      }
+
+      EXT.setSyncStatus('synced', '');
+      if (shouldNotify) notifyChange();
+      return { ok: true };
+    } catch (err) {
+      EXT.setSyncStatus('error', err.message || 'Bağlantı hatası');
+      if (shouldNotify) notifyChange();
+      return { ok: false, error: err };
+    }
+  }
+
   function getCloudState() {
     return cloudState;
   }
@@ -1871,6 +2075,9 @@ window.StorageService = (() => {
     addTransaction,
     updateTransaction,
     togglePaid,
+    recordPartialPayment,
+    batchUpdateTransactions,
+    batchDeleteTransactions,
     deleteTransaction,
     saveGoal,
     deleteGoal,
@@ -1897,6 +2104,8 @@ window.StorageService = (() => {
     pullFromCloud,
     pullCoachFromCloud,
     pushCoachToCloud,
+    pullExtensionsFromCloud,
+    pushExtensionsToCloud,
     importActiveGroupData,
     uploadLocalToCloud,
     joinSharedGroup,

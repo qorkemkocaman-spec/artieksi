@@ -90,16 +90,21 @@ window.AnalyticsService = (() => {
     let overdueCount = 0;
     const today = window.StorageService.todayISO();
 
+    const M = window.TxMeta;
     items.forEach((tx) => {
       const val = conv(tx);
+      const meta = M ? M.parse(tx) : { paidAmount: tx.is_paid ? tx.amount : 0, remainingAmount: tx.is_paid ? 0 : tx.amount };
+      const paidVal = tx.is_paid ? val : window.CurrencyService.convert(meta.paidAmount, tx.currency, baseCurrency);
+      const remVal = tx.is_paid ? 0 : Math.max(0, val - paidVal);
+
       if (tx.type === 'income') {
         totalIncome += val;
-        if (tx.is_paid) receivedIncome += val;
+        receivedIncome += paidVal;
       } else {
         totalExpense += val;
-        if (tx.is_paid) paidExpense += val;
-        else {
-          unpaidExpense += val;
+        paidExpense += paidVal;
+        if (!tx.is_paid) {
+          unpaidExpense += remVal;
           if (tx.due_date < today) overdueCount++;
         }
       }
@@ -250,11 +255,14 @@ window.AnalyticsService = (() => {
     // Tüm giderler üzerinden toplam/ödenen/kalan borç
     const allExpenses = transactions.filter((t) => t.type === 'expense');
     let totalDebt = 0, paidDebt = 0, remainingDebt = 0;
+    const M = window.TxMeta;
     allExpenses.forEach((t) => {
       const val = conv(t);
+      const meta = M ? M.parse(t) : { paidAmount: t.is_paid ? t.amount : 0 };
+      const pVal = t.is_paid ? val : window.CurrencyService.convert(meta.paidAmount, t.currency, baseCurrency);
       totalDebt += val;
-      if (t.is_paid) paidDebt += val;
-      else remainingDebt += val;
+      paidDebt += pVal;
+      remainingDebt += Math.max(0, val - pVal);
     });
     const remainingDebtPct = totalDebt > 0 ? Math.round((remainingDebt / totalDebt) * 100) : 0;
 
