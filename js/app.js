@@ -1973,12 +1973,59 @@
     }
   }
 
+  function populateCsvCardSelectOptions(selectedVal = '') {
+    const cards = S.getLocalCards();
+    $('csvCardId').innerHTML =
+      `<option value="">Kart seçilmedi (Genel)</option>` +
+      `<option value="__NEW__">🆕 Bu kartı yeni kredi kartı olarak ekle</option>` +
+      cards.map((c) => `<option value="${c.id}">💳 ${escapeHtml(c.name)}${c.last4 ? ' (••' + escapeHtml(c.last4) + ')' : ''}</option>`).join('');
+    if (selectedVal) $('csvCardId').value = selectedVal;
+  }
+
+  function prefillCsvNewCardFields(parsed) {
+    const p = parsed || {};
+    const autoName = p.statementCardName || (p.bankName ? `${p.bankName} Kredi Kartı` : '');
+    const autoLast4 = p.statementCardLast4 || '';
+    const autoLimit = (p.statementCardLimit && p.statementCardLimit > 0) ? String(p.statementCardLimit) : '';
+    const cutoffDay = (p.statementCutoffDate && /^\d{4}-\d{2}-(\d{2})/.test(p.statementCutoffDate))
+      ? parseInt(p.statementCutoffDate.slice(8, 10), 10)
+      : 15;
+    const dueDay = (p.statementDueDate && /^\d{4}-\d{2}-(\d{2})/.test(p.statementDueDate))
+      ? parseInt(p.statementDueDate.slice(8, 10), 10)
+      : 25;
+    const autoColor = p.statementCardColor || '#0f172a';
+
+    $('csvNewCardName').value = autoName;
+    $('csvNewCardLast4').value = autoLast4;
+    $('csvNewCardLimit').value = autoLimit;
+    $('csvNewCardCutoff').value = String(cutoffDay);
+    $('csvNewCardDue').value = String(dueDay);
+    $('csvNewCardColor').value = autoColor;
+
+    const detectedCount = [autoName, autoLast4, autoLimit, p.statementCutoffDate].filter(Boolean).length;
+    $('lblCsvNewCardHint').textContent = detectedCount >= 2
+      ? 'Ekstreden otomatik dolduruldu ✓'
+      : 'Yeni kart bilgilerini girin';
+  }
+
   function syncCsvImportModeUI() {
     const isStmtMode = $('csvImportMode').value === 'statement';
+    const isCardMethod = $('csvPayMethod').value === 'card';
+    const isNewCard = isCardMethod && $('csvCardId').value === '__NEW__';
+
+    $('csvCardSelectWrap').style.display = isCardMethod ? 'block' : 'none';
+    $('csvNewCardBox').style.display = isNewCard ? 'block' : 'none';
     $('csvStatementSummaryBox').style.display = isStmtMode ? 'block' : 'none';
-    $('btnConfirmCsvImport').textContent = isStmtMode
-      ? '✓ Ekstreyi Tek Gider Olarak Aktar'
-      : '✓ Seçilen Satırları Ayrı Ayrı Aktar';
+
+    if (isStmtMode && isNewCard) {
+      $('btnConfirmCsvImport').textContent = '✓ Yeni Kartı Ekle ve Ekstreyi Aktar';
+    } else if (isStmtMode) {
+      $('btnConfirmCsvImport').textContent = '✓ Ekstreyi Tek Gider Olarak Aktar';
+    } else if (isNewCard) {
+      $('btnConfirmCsvImport').textContent = '✓ Yeni Kartı Ekle ve Satırları Aktar';
+    } else {
+      $('btnConfirmCsvImport').textContent = '✓ Seçilen Satırları Ayrı Ayrı Aktar';
+    }
   }
 
   function openCsvImportModal() {
@@ -1999,16 +2046,14 @@
     $('csvStmtDueDate').value = S.todayISO();
     $('csvStmtAmount').value = '';
     $('lblCsvStmtAutoHint').textContent = '';
+    delete $('csvStmtTitle').dataset.userEdited;
 
     const expCats = S.getAllCategories('expense');
     $('csvDefaultCat').innerHTML = expCats.map((c) => `<option value="${escapeHtml(c.name)}">${escapeHtml(c.name)}</option>`).join('');
     if (expCats.some((c) => c.name === 'Kredi Kartı')) $('csvDefaultCat').value = 'Kredi Kartı';
 
-    const cards = S.getLocalCards();
-    $('csvCardId').innerHTML = `<option value="">Kart seçilmedi (Genel)</option>` +
-      cards.map((c) => `<option value="${c.id}">💳 ${escapeHtml(c.name)}${c.last4 ? ' (••' + escapeHtml(c.last4) + ')' : ''}</option>`).join('');
-    $('csvCardSelectWrap').style.display = $('csvPayMethod').value === 'card' ? 'block' : 'none';
-
+    populateCsvCardSelectOptions('');
+    prefillCsvNewCardFields(null);
     syncCsvImportModeUI();
     $('csvImportModal').classList.add('open');
   }
@@ -2033,32 +2078,44 @@
     $('csvColumnSelectors').style.display = isAutoFormat ? 'none' : 'block';
     $('csvPasteBox').style.display = isAutoFormat ? 'none' : 'block';
 
-    // Kart eşleştirme (son 4 hane veya banka adına göre otomatik seç)
+    // Kart listesini tazele ve son 4 haneye göre mevcut kartı eşleştir; yoksa yeni kart oluşturmayı öner
+    populateCsvCardSelectOptions('');
+    prefillCsvNewCardFields(parsed);
+
     const cards = S.getLocalCards();
     let matchedCard = null;
     if (parsed.statementCardLast4) {
       matchedCard = cards.find((c) => c.last4 && c.last4.trim() === parsed.statementCardLast4);
-    }
-    if (!matchedCard && parsed.bankName) {
+    } else if (parsed.bankName) {
       const bKey = parsed.bankName.toLocaleLowerCase('tr').split(' ')[0];
       matchedCard = cards.find((c) => c.name.toLocaleLowerCase('tr').includes(bKey));
     }
-    if (matchedCard) $('csvCardId').value = matchedCard.id;
 
     if (isAutoFormat) {
       if (parsed.sourceKind === 'pdf') $('selPdfDocType').value = parsed.docType || 'card';
       $('csvPayMethod').value = parsed.docType === 'card' ? 'card' : 'bank';
       $('csvSignMode').value = 'signed';
-      $('csvCardSelectWrap').style.display = $('csvPayMethod').value === 'card' ? 'block' : 'none';
       $('csvImportMode').value = parsed.docType === 'card' ? 'statement' : 'individual';
     } else {
       $('csvImportMode').value = 'statement';
     }
 
+    if (matchedCard) {
+      $('csvCardId').value = matchedCard.id;
+    } else if ($('csvPayMethod').value === 'card' && (parsed.statementCardLast4 || parsed.bankName)) {
+      $('csvCardId').value = '__NEW__';
+    } else {
+      $('csvCardId').value = '';
+    }
+
     // Son ödeme tarihi, dönem borcu ve başlığı otomatik doldur
     const dueIso = parsed.statementDueDate || S.todayISO();
     $('csvStmtDueDate').value = dueIso;
-    $('csvStmtTitle').value = X.buildDefaultStatementTitle(parsed, matchedCard);
+    delete $('csvStmtTitle').dataset.userEdited;
+    $('csvStmtTitle').value = X.buildDefaultStatementTitle(
+      parsed,
+      matchedCard || ($('csvCardId').value === '__NEW__' ? { name: $('csvNewCardName').value.trim() } : null)
+    );
     $('csvStmtAmount').value = (parsed.statementTotal && parsed.statementTotal > 0)
       ? Number(parsed.statementTotal).toFixed(2)
       : '';
@@ -2256,7 +2313,7 @@
       expenseCategory: $('csvDefaultCat').value || 'Kredi Kartı',
       incomeCategory: 'Diğer Gelir',
       paymentMethod: payMethod,
-      cardId: payMethod === 'card' ? ($('csvCardId').value || null) : null,
+      cardId: (payMethod === 'card' && $('csvCardId').value && $('csvCardId').value !== '__NEW__') ? $('csvCardId').value : null,
       autoCategory: Boolean($('csvAutoCategory').checked),
       tags: M.parseTagList($('csvDefaultTags').value),
       markPaid: Boolean($('csvMarkPaid').checked)
@@ -4355,10 +4412,28 @@
       }
     });
 
+    $('csvStmtTitle').addEventListener('input', () => {
+      $('csvStmtTitle').dataset.userEdited = '1';
+    });
+
     $('csvCardId').addEventListener('change', () => {
-      if (csvParsedData && $('csvImportMode').value === 'statement' && !$('csvStmtLinkExisting').value) {
-        const cardObj = S.getLocalCards().find((c) => c.id === $('csvCardId').value) || null;
+      syncCsvImportModeUI();
+      if ($('csvCardId').value === '__NEW__' && !$('csvNewCardName').value.trim() && csvParsedData) {
+        prefillCsvNewCardFields(csvParsedData);
+      }
+      if (csvParsedData && $('csvImportMode').value === 'statement' && !$('csvStmtLinkExisting').value && !$('csvStmtTitle').dataset.userEdited) {
+        const val = $('csvCardId').value;
+        const cardObj = val === '__NEW__'
+          ? { name: $('csvNewCardName').value.trim() }
+          : (S.getLocalCards().find((c) => c.id === val) || null);
         $('csvStmtTitle').value = X.buildDefaultStatementTitle(csvParsedData, cardObj);
+      }
+    });
+
+    $('csvNewCardName').addEventListener('input', () => {
+      if (csvParsedData && $('csvCardId').value === '__NEW__' && $('csvImportMode').value === 'statement' && !$('csvStmtLinkExisting').value && !$('csvStmtTitle').dataset.userEdited) {
+        const nm = $('csvNewCardName').value.trim();
+        $('csvStmtTitle').value = X.buildDefaultStatementTitle(csvParsedData, nm ? { name: nm } : null);
       }
     });
 
@@ -4422,7 +4497,7 @@
     });
 
     $('csvPayMethod').addEventListener('change', () => {
-      $('csvCardSelectWrap').style.display = $('csvPayMethod').value === 'card' ? 'block' : 'none';
+      syncCsvImportModeUI();
       refreshCsvPreview();
     });
 
@@ -4464,12 +4539,46 @@
       if (!selectedRows.length) return showToast('Aktarılacak en az bir harcama satırı seçin');
 
       const importMode = $('csvImportMode').value;
+      const payMethod = $('csvPayMethod').value || 'card';
 
       try {
+        // Eğer "Yeni kredi kartı olarak ekle" seçildiyse önce kartı oluştur ve buluta kaydet
+        let resolvedCardId = (payMethod === 'card' && $('csvCardId').value && $('csvCardId').value !== '__NEW__')
+          ? $('csvCardId').value
+          : null;
+        let createdCard = null;
+
+        if (payMethod === 'card' && $('csvCardId').value === '__NEW__') {
+          const newCardName = $('csvNewCardName').value.trim();
+          if (!newCardName) {
+            $('csvNewCardName').focus();
+            return showToast('Lütfen yeni kart için bir Kart Adı girin');
+          }
+          const newCardLast4 = $('csvNewCardLast4').value.replace(/\D/g, '').slice(-4);
+          const rawLim = parseFloat(String($('csvNewCardLimit').value || '').replace(',', '.'));
+          const newCardLimit = (!isNaN(rawLim) && rawLim >= 0) ? rawLim : 0;
+          const newCardCutoff = Math.min(31, Math.max(1, parseInt($('csvNewCardCutoff').value, 10) || 15));
+          const newCardDue = Math.min(31, Math.max(1, parseInt($('csvNewCardDue').value, 10) || 25));
+          const newCardColor = $('csvNewCardColor').value || '#0f172a';
+
+          createdCard = await S.saveCard({
+            name: newCardName,
+            last4: newCardLast4,
+            credit_limit: newCardLimit,
+            currency: C.getBaseCurrency(),
+            cutoff_day: newCardCutoff,
+            due_day: newCardDue,
+            color: newCardColor
+          });
+          resolvedCardId = createdCard.id;
+        }
+
+        const cardToastPrefix = createdCard ? `Yeni kart "${createdCard.name}" eklendi · ` : '';
+
         if (importMode === 'statement') {
           const stmtTitle = $('csvStmtTitle').value.trim() || 'Kredi Kartı Ekstre Borcu';
           const stmtDueDate = $('csvStmtDueDate').value || S.todayISO();
-          const parsedInputAmt = parseFloat($('csvStmtAmount').value);
+          const parsedInputAmt = parseFloat(String($('csvStmtAmount').value || '').replace(',', '.'));
           let expSum = 0, incSum = 0;
           selectedRows.forEach((r) => {
             if (r.type === 'income') incSum += r.amount;
@@ -4494,8 +4603,6 @@
           const baseNote = `${bankTag}ekstre (${statementItems.length} harcama)`;
           const markPaid = Boolean($('csvMarkPaid').checked);
           const linkId = $('csvStmtLinkExisting').value || '';
-          const payMethod = $('csvPayMethod').value || 'card';
-          const cardId = payMethod === 'card' ? ($('csvCardId').value || null) : null;
 
           let savedId = '';
           if (linkId) {
@@ -4515,7 +4622,7 @@
               title: stmtTitle,
               amount: stmtAmount,
               due_date: stmtDueDate,
-              card_id: cardId || existing.card_id,
+              card_id: resolvedCardId || existing.card_id,
               is_paid: markPaid,
               notes: composedNotes
             });
@@ -4529,7 +4636,7 @@
             const newTx = {
               id: S.uuid(),
               series_id: null,
-              card_id: cardId,
+              card_id: resolvedCardId,
               type: 'expense',
               title: stmtTitle,
               amount: stmtAmount,
@@ -4559,10 +4666,10 @@
           expandedStatementIds.add(savedId);
           $('csvImportModal').classList.remove('open');
           switchView('home');
-          showToast(`Ekstre borcu (${C.format(stmtAmount, C.getBaseCurrency())}) ve ${statementItems.length} harcama aktarıldı!`);
+          showToast(`${cardToastPrefix}Ekstre borcu (${C.format(stmtAmount, C.getBaseCurrency())}) ve ${statementItems.length} harcama aktarıldı!`);
         } else {
           const chosen = selectedRows.map((tx) => {
-            const cleanTx = { ...tx };
+            const cleanTx = { ...tx, card_id: payMethod === 'card' ? resolvedCardId : null };
             delete cleanTx._preUnchecked;
             delete cleanTx._rowKind;
             delete cleanTx._categoryUncertain;
@@ -4573,7 +4680,7 @@
           const res = await S.importActiveGroupData({ transactions: chosen });
           $('csvImportModal').classList.remove('open');
           renderAll();
-          showToast(`${res.txCount} ekstre kaydı aktarıldı!`);
+          showToast(`${cardToastPrefix}${res.txCount} ekstre kaydı aktarıldı!`);
         }
       } catch (err) {
         alert('Ekstre aktarım hatası: ' + (err && err.message ? err.message : err));

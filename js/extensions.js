@@ -859,9 +859,11 @@ window.ExtensionsService = (() => {
         monthLabel = `${MONTH_NAMES_TR[moIdx]} ${yr}`;
       }
     }
-    const prefix = cardObj
+    const prefix = cardObj && cardObj.name
       ? cardObj.name
-      : (parsed && parsed.bankName ? `${parsed.bankName} Kredi Kartı` : 'Kredi Kartı');
+      : (parsed && parsed.statementCardName
+          ? parsed.statementCardName
+          : (parsed && parsed.bankName ? `${parsed.bankName} Kredi Kartı` : 'Kredi Kartı'));
     return monthLabel ? `${prefix} ${monthLabel} Ekstre Borcu` : `${prefix} Ekstre Borcu`;
   }
 
@@ -884,6 +886,73 @@ window.ExtensionsService = (() => {
     if (textLower.includes('vakıf') || textLower.includes('world')) return 'VakıfBank';
     if (textLower.includes('halkbank') || textLower.includes('paraf')) return 'Halkbank';
     return '';
+  }
+
+  function detectCardProductName(textLower, bankName) {
+    const tl = String(textLower || '');
+    if (bankName === 'İş Bankası') {
+      if (tl.includes('maximiles')) return 'İş Bankası Maximiles';
+      if (tl.includes('maximum')) return 'İş Bankası Maximum';
+      return 'İş Bankası Kredi Kartı';
+    }
+    if (bankName === 'Ziraat Bankası') return 'Ziraat Bankkart';
+    if (bankName === 'Yapı Kredi') {
+      if (tl.includes('hepsiburada')) return 'Yapı Kredi Hepsiburada World';
+      if (tl.includes('world eko')) return 'Yapı Kredi World Eko';
+      if (tl.includes('world')) return 'Yapı Kredi World';
+      return 'Yapı Kredi Kredi Kartı';
+    }
+    if (bankName === 'Kuveyt Türk') return 'Kuveyt Türk Sağlam Kart';
+    if (bankName === 'Enpara') return 'Enpara Kredi Kartı';
+    if (bankName === 'Garanti BBVA') return tl.includes('bonus') ? 'Garanti Bonus' : 'Garanti BBVA Kart';
+    if (bankName === 'Akbank') return tl.includes('axess') ? 'Akbank Axess' : 'Akbank Kart';
+    if (bankName === 'QNB') return tl.includes('cardfinans') ? 'QNB CardFinans' : 'QNB Kredi Kartı';
+    if (bankName === 'VakıfBank') return tl.includes('world') ? 'VakıfBank World' : 'VakıfBank Kart';
+    if (bankName === 'Halkbank') return tl.includes('paraf') ? 'Halkbank Paraf' : 'Halkbank Kart';
+    return bankName ? `${bankName} Kredi Kartı` : 'Yeni Kredi Kartı';
+  }
+
+  function getBankDefaultCardColor(bankName) {
+    const colorMap = {
+      'İş Bankası': '#2563eb',
+      'Ziraat Bankası': '#dc2626',
+      'Yapı Kredi': '#0f172a',
+      'Kuveyt Türk': '#059669',
+      'Enpara': '#7c3aed',
+      'Garanti BBVA': '#059669',
+      'Akbank': '#dc2626',
+      'QNB': '#7c3aed',
+      'VakıfBank': '#d97706',
+      'Halkbank': '#0891b2'
+    };
+    return colorMap[bankName] || '#0f172a';
+  }
+
+  function extractMaskedCardLast4(text) {
+    const t = String(text || '');
+    const mFull = t.match(/\b\d{4}[\s-]*(?:\d{2})?(?:\*|#){2,}[\s-]*(?:\*|#)*[\s-]*(\d{4})\b/);
+    if (mFull) return mFull[1];
+    const mHash = t.match(/#{3,4}-(\d{4})\b/);
+    if (mHash) return mHash[1];
+    return null;
+  }
+
+  function extractCardLimitFromText(text) {
+    const tl = String(text || '').toLocaleLowerCase('tr');
+    const re = /\bkart\s+limit[a-zçğıöşü]*\b/gi;
+    let m;
+    while ((m = re.exec(tl)) !== null) {
+      const before = tl.slice(Math.max(0, m.index - 20), m.index);
+      if (/kullan[ıi]labilir\s*$|nakit\s*$/i.test(before)) continue;
+      const tail = tl.slice(m.index + m[0].length);
+      const mVal = tail.match(/^[^0-9]{0,25}?((?:\d{1,3}(?:\.\d{3})+|\d+)(?:,\d{2})?)/);
+      if (mVal) {
+        const v = parseTurkishNumber(mVal[1]);
+        if (!isNaN(v) && v >= 500) return v;
+      }
+      return 'LABEL_ONLY';
+    }
+    return null;
   }
 
   async function extractPdfVisualLines(file, password = null) {
@@ -1028,18 +1097,42 @@ window.ExtensionsService = (() => {
     let statementDueDate = null;
     let statementCutoffDate = null;
     let statementCardLast4 = null;
+    let statementCardLimit = null;
+    const statementCardName = detectCardProductName(fullTextLower, bankName);
+    const statementCardColor = getBankDefaultCardColor(bankName);
 
-    const DUE_INLINE_RE = new RegExp('son\s+[öo]deme\s+tarihi[^0-9]*?' + ANY_DATE_RE.source, 'i');
-    const CUTOFF_INLINE_RE = new RegExp('(?:hesap\s+kesim|ekstre)\s+tarihi[^0-9]*?' + ANY_DATE_RE.source, 'i');
+    const DUE_INLINE_RE = new RegExp('son\\s+[öo]deme\\s+tarihi[^0-9]*?' + ANY_DATE_RE.source, 'i');
+    const CUTOFF_INLINE_RE = new RegExp('(?:hesap\\s+kesim|ekstre)\\s+tarihi[^0-9]*?' + ANY_DATE_RE.source, 'i');
+    const LIMIT_AMT_RE = /((?:\d{1,3}(?:\.\d{3})+|\d+),\d{2})/;
 
     for (let idx = 0; idx < lines.length; idx++) {
       const ln0 = lines[idx];
       const tl0 = ln0.text.toLocaleLowerCase('tr');
       const isNextLine = tl0.includes('sonraki');
 
-      if (!statementCardLast4 && tl0.includes('kart') && (tl0.includes('no') || tl0.includes('numara'))) {
-        const m4 = ln0.text.match(/(?:\*|#){2,}[\s-]*(\d{4})\b/);
-        if (m4) statementCardLast4 = m4[1];
+      if (!statementCardLast4 && !tl0.includes('sanal') && !tl0.includes('dijital')) {
+        const l4 = extractMaskedCardLast4(ln0.text);
+        if (l4) statementCardLast4 = l4;
+      }
+
+      if (statementCardLimit === null) {
+        const limRes = extractCardLimitFromText(ln0.text);
+        if (typeof limRes === 'number') {
+          statementCardLimit = limRes;
+        } else if (limRes === 'LABEL_ONLY') {
+          for (const adj of [idx - 1, idx + 1]) {
+            if (adj >= 0 && adj < lines.length && lines[adj].page === ln0.page && Math.abs(lines[adj].y - ln0.y) <= 8.5) {
+              const mAdj = lines[adj].text.match(LIMIT_AMT_RE);
+              if (mAdj) {
+                const vAdj = parseTurkishNumber(mAdj[1]);
+                if (!isNaN(vAdj) && vAdj >= 500) {
+                  statementCardLimit = vAdj;
+                  break;
+                }
+              }
+            }
+          }
+        }
       }
 
       if (!statementDueDate && !isNextLine) {
@@ -1510,6 +1603,9 @@ window.ExtensionsService = (() => {
       statementDueDate,
       statementCutoffDate,
       statementCardLast4,
+      statementCardLimit,
+      statementCardName,
+      statementCardColor,
       skippedPointsCount,
       headers: ['Tarih', 'Açıklama', 'Tutar', 'Tür'],
       dataRows: rows.map((r) => r.row),
@@ -1542,6 +1638,9 @@ window.ExtensionsService = (() => {
     let statementDueDate = null;
     let statementCutoffDate = null;
     let statementCardLast4 = null;
+    let statementCardLimit = null;
+    const statementCardName = detectCardProductName(bodyTextLower, bankName);
+    const statementCardColor = getBankDefaultCardColor(bankName);
     let skippedPointsCount = 0;
     const rows = [];
 
@@ -1555,9 +1654,13 @@ window.ExtensionsService = (() => {
 
       const joined = cells.join(' ');
       const joinedLower = joined.toLocaleLowerCase('tr');
-      if (!statementCardLast4 && (joinedLower.includes('####') || joinedLower.includes('****'))) {
-        const m4 = joined.match(/(?:\*|#){2,}[\s-]*(\d{4})\b/);
-        if (m4) statementCardLast4 = m4[1];
+      if (!statementCardLast4 && !joinedLower.includes('sanal') && !joinedLower.includes('dijital')) {
+        const l4 = extractMaskedCardLast4(joined);
+        if (l4) statementCardLast4 = l4;
+      }
+      if (statementCardLimit === null) {
+        const limRes = extractCardLimitFromText(joined);
+        if (typeof limRes === 'number') statementCardLimit = limRes;
       }
       if (!statementDueDate && (joinedLower.includes('son ödeme tarihi') || joinedLower.includes('son odeme tarihi')) && !joinedLower.includes('sonraki')) {
         const md = joined.match(new RegExp('son\s+[öo]deme\s+tarihi[^0-9]*?' + ANY_DATE_RE.source, 'i'));
@@ -1655,6 +1758,9 @@ window.ExtensionsService = (() => {
       statementDueDate,
       statementCutoffDate,
       statementCardLast4,
+      statementCardLimit,
+      statementCardName,
+      statementCardColor,
       skippedPointsCount,
       headers: ['Tarih', 'Açıklama', 'Tutar', 'Tür'],
       dataRows: rows.map((r) => r.row),
@@ -2083,6 +2189,8 @@ window.ExtensionsService = (() => {
     parsePdfVisualLines,
     parseHtmlStatementText,
     buildDefaultStatementTitle,
+    detectCardProductName,
+    getBankDefaultCardColor,
     normalizeMerchantKey,
     getMerchantRules,
     setMerchantRules,
