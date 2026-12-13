@@ -673,7 +673,7 @@
           <button id="btnExportPdf" class="btn btn-secondary btn-sm">📄 PDF Rapor</button>
           <button id="btnExportCsv" class="btn btn-secondary btn-sm">📊 Excel / CSV</button>
         </div>
-        <button type="button" id="btnOpenCsvImport" class="btn btn-primary btn-sm btn-block" style="margin-bottom:8px;">📥 Banka Ekstresi İçe Aktar (CSV / Excel)</button>
+        <button type="button" id="btnOpenCsvImport" class="btn btn-primary btn-sm btn-block" style="margin-bottom:8px;">📥 Banka Ekstresi İçe Aktar (PDF / Excel / CSV)</button>
         <div class="form-row" style="margin-bottom:8px;">
           <button id="btnExportJson" class="btn btn-secondary btn-sm">💾 JSON Yedek Al</button>
           <label class="btn btn-secondary btn-sm" style="margin:0;">
@@ -1262,57 +1262,72 @@
     </div>
   </div>
 
-  <!-- MODAL 12: BANKA EKSTRESİ CSV / EXCEL İÇE AKTARMA -->
+  <!-- MODAL 12: BANKA EKSTRESİ PDF / EXCEL / CSV İÇE AKTARMA -->
   <div id="csvImportModal" class="modal-backdrop">
     <div class="modal-sheet">
       <div class="sheet-handle"></div>
       <div class="modal-header">
-        <h3>📥 Banka Ekstresi İçe Aktar (CSV / Excel)</h3>
+        <h3>📥 Banka Ekstresi (PDF / Excel / CSV)</h3>
         <button class="icon-close" data-close="csvImportModal">×</button>
       </div>
       <p class="hint-text" style="margin:0 0 10px;">
-        Bankanızdan indirdiğiniz <strong>.csv / .txt</strong> dosyasını seçin veya Excel’den kopyaladığınız satırları aşağıya yapıştırın.
+        İş Bankası ve diğer bankalardan indirdiğiniz <strong>.pdf</strong>, <strong>.xlsx / .xls</strong> veya <strong>.csv</strong> ekstreyi seçin. Dosya hiçbir sunucuya yüklenmez, <strong>%100 cihazınızda</strong> okunur.
       </p>
 
       <div class="form-row" style="margin-bottom:8px;">
         <label class="btn btn-primary btn-sm" style="margin:0;">
-          📂 CSV / TXT Dosyası Seç
-          <input id="fileStatementCsv" type="file" accept=".csv,.txt,.tsv" style="display:none;" />
+          📂 PDF / Excel / CSV Seç
+          <input id="fileStatementCsv" type="file" accept=".pdf,.xlsx,.xls,.csv,.txt,.tsv" style="display:none;" />
         </label>
         <button type="button" id="btnParsePastedCsv" class="btn btn-secondary btn-sm">📋 Yapıştırılanı Çözümle</button>
       </div>
 
-      <div class="form-group" style="margin-bottom:8px;">
-        <textarea id="txtPasteCsv" rows="3" class="form-control" placeholder="Tarih;Açıklama;Tutar&#10;15.12.2026;Market Harcaması;-1.450,50"></textarea>
+      <div id="pdfStatusBanner" class="hint-text" style="display:none; background:var(--primary-soft); color:var(--text); padding:8px 10px; border-radius:10px; margin-bottom:8px; font-weight:600;"></div>
+
+      <div id="csvPasteBox" class="form-group" style="margin-bottom:8px;">
+        <textarea id="txtPasteCsv" rows="2" class="form-control" placeholder="Veya Excel / tablodan kopyaladığınız satırları buraya yapıştırın..."></textarea>
       </div>
 
       <div id="csvMappingArea" style="display:none;">
-        <div class="form-row">
-          <div class="form-group">
-            <label>Tarih Sütunu</label>
-            <select id="csvColDate" class="form-control"></select>
+        <!-- PDF Belge Türü Seçici (Sadece PDF yüklendiğinde görünür) -->
+        <div id="pdfDocTypeRow" class="form-group" style="display:none; margin-bottom:8px;">
+          <label>PDF Ekstre Türü</label>
+          <select id="selPdfDocType" class="form-control">
+            <option value="card">💳 Kredi Kartı Ekstresi (Harcamalar + Ödeme/İade ayrımı)</option>
+            <option value="bank">🏦 Vadesiz Hesap Dökümü (Gelen / Giden hareketler)</option>
+          </select>
+        </div>
+
+        <!-- CSV / Excel Sütun Eşleştirme (PDF'de otomatik olduğu için gizlenir) -->
+        <div id="csvColumnSelectors">
+          <div class="form-row">
+            <div class="form-group">
+              <label>Tarih Sütunu</label>
+              <select id="csvColDate" class="form-control"></select>
+            </div>
+            <div class="form-group">
+              <label>Açıklama Sütunu</label>
+              <select id="csvColDesc" class="form-control"></select>
+            </div>
           </div>
-          <div class="form-group">
-            <label>Açıklama Sütunu</label>
-            <select id="csvColDesc" class="form-control"></select>
+          <div class="form-row">
+            <div class="form-group">
+              <label>Tutar Sütunu</label>
+              <select id="csvColAmount" class="form-control"></select>
+            </div>
+            <div class="form-group">
+              <label>Tür Sütunu (Opsiyonel)</label>
+              <select id="csvColType" class="form-control"></select>
+            </div>
           </div>
         </div>
-        <div class="form-row">
-          <div class="form-group">
-            <label>Tutar Sütunu</label>
-            <select id="csvColAmount" class="form-control"></select>
-          </div>
-          <div class="form-group">
-            <label>Tür Sütunu (Opsiyonel)</label>
-            <select id="csvColType" class="form-control"></select>
-          </div>
-        </div>
+
         <div class="form-row">
           <div class="form-group">
             <label>İşaret Kuralı</label>
             <select id="csvSignMode" class="form-control">
+              <option value="signed">Otomatik / İşaretli (- Gider, + Gelir)</option>
               <option value="all_expense">Tüm satırlar Gider (Kart ekstresi)</option>
-              <option value="signed">Eksi (-) Gider, Artı (+) Gelir</option>
               <option value="all_income">Tüm satırlar Gelir</option>
             </select>
           </div>
@@ -1321,6 +1336,7 @@
             <select id="csvDefaultCat" class="form-control"></select>
           </div>
         </div>
+
         <div class="form-row">
           <div class="form-group">
             <label>Ödeme Yöntemi</label>
@@ -1330,21 +1346,38 @@
               <option value="cash">💵 Nakit</option>
             </select>
           </div>
-          <div class="form-group">
-            <label>Etiket (Opsiyonel)</label>
-            <input id="csvDefaultTags" type="text" class="form-control" placeholder="#ekstre" />
+          <div class="form-group" id="csvCardSelectWrap">
+            <label>Bağlı Kredi Kartı</label>
+            <select id="csvCardId" class="form-control"></select>
           </div>
         </div>
-        <div class="form-group" style="display:flex; align-items:center; gap:8px; margin-bottom:8px;">
-          <input id="csvMarkPaid" type="checkbox" checked style="width:17px; height:17px; accent-color:var(--primary);" />
-          <label for="csvMarkPaid" style="margin:0; font-size:13px;">Aktarılan satırları Ödendi olarak işaretle</label>
+
+        <div class="form-group" style="margin-bottom:8px;">
+          <label>Etiket (Opsiyonel)</label>
+          <input id="csvDefaultTags" type="text" class="form-control" placeholder="#isbankasi #ekstre" />
         </div>
 
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:5px;">
+        <div style="display:flex; flex-direction:column; gap:6px; margin-bottom:10px;">
+          <label style="display:flex; align-items:center; gap:8px; margin:0; font-size:13px; cursor:pointer;">
+            <input id="csvAutoCategory" type="checkbox" checked style="width:17px; height:17px; accent-color:var(--primary);" />
+            <span>🧠 İşyeri adına göre otomatik kategori tahmin et (Migros, Opet, Eczane...)</span>
+          </label>
+          <label style="display:flex; align-items:center; gap:8px; margin:0; font-size:13px; cursor:pointer;">
+            <input id="csvMarkPaid" type="checkbox" checked style="width:17px; height:17px; accent-color:var(--primary);" />
+            <span>Aktarılan satırları Ödendi olarak işaretle</span>
+          </label>
+        </div>
+
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap; margin-bottom:6px;">
           <strong style="font-size:12.5px;">Önizleme</strong>
-          <span id="lblCsvPreviewCount" class="pill pill-info">0 satır</span>
+          <div style="display:flex; align-items:center; gap:6px;">
+            <button type="button" id="btnCsvSelectAll" class="btn btn-secondary btn-sm" style="padding:3px 8px; font-size:11px;">Tümü</button>
+            <button type="button" id="btnCsvSelectNone" class="btn btn-secondary btn-sm" style="padding:3px 8px; font-size:11px;">Hiçbiri</button>
+            <span id="lblCsvPreviewCount" class="pill pill-info">0 satır</span>
+          </div>
         </div>
         <div id="csvPreviewList" class="csv-preview-list"></div>
+        <div id="lblCsvSelectedSummary" class="hint-text" style="margin-top:6px; font-weight:700; color:var(--text);"></div>
 
         <button type="button" id="btnConfirmCsvImport" class="btn btn-primary btn-block" style="margin-top:10px;">✓ Seçilenleri ArtıEksi’ye Aktar</button>
       </div>
