@@ -1,16 +1,39 @@
 // Dışa Aktarma: CSV (Excel UTF-8), PDF (Türkçe pdfmake), iPhone Takvim (.ics) ve JSON Yedek
 window.ExportService = (() => {
-  function downloadBlob(blob, filename) {
+  function isIOSStandalonePWA() {
+    const ua = navigator.userAgent || '';
+    const isIOS = /iPad|iPhone|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    const isStandalone = Boolean(window.navigator.standalone) || (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
+    return isIOS && isStandalone;
+  }
+
+  async function downloadBlob(blob, filename) {
+    // iPhone Ana Ekran (Standalone PWA) modunda doğrudan Dosyalar / Paylaş menüsünü aç
+    if (isIOSStandalonePWA() && typeof navigator.share === 'function' && typeof File === 'function') {
+      try {
+        const file = new File([blob], filename, { type: blob.type || 'application/octet-stream' });
+        if (!navigator.canShare || navigator.canShare({ files: [file] })) {
+          await navigator.share({ files: [file], title: filename });
+          return 'shared';
+        }
+      } catch (err) {
+        if (err && err.name === 'AbortError') return 'cancelled';
+        // Paylaşım desteklenmiyorsa standart indirme yoluna düş
+      }
+    }
+
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
     a.download = filename;
+    a.style.display = 'none';
     document.body.appendChild(a);
     a.click();
     setTimeout(() => {
-      document.body.removeChild(a);
+      if (a.parentNode) document.body.removeChild(a);
       URL.revokeObjectURL(url);
-    }, 500);
+    }, 10000);
+    return 'downloaded';
   }
 
   function cardNameMap() {
@@ -197,26 +220,35 @@ window.ExportService = (() => {
     downloadBlob(new Blob([lines.join('\r\n')], { type: 'text/calendar;charset=utf-8;' }), 'artieksi-hatirlaticilar.ics');
   }
 
-  function exportJSON() {
+  async function exportJSON() {
     const grp = window.StorageService.getActiveGroup();
+    const fc = window.FinanceCoach;
+    const ext = window.ExtensionsService;
+    const roadmapVal = fc
+      ? (typeof fc.getRoadmapState === 'function'
+          ? fc.getRoadmapState()
+          : (typeof fc.getRawState === 'function' ? (fc.getRawState().roadmap_state || {}) : {}))
+      : {};
+
     const backup = {
       app: 'ArtiEksiPWA',
-      version: 2,
+      version: 3,
       exportedAt: new Date().toISOString(),
       groupName: grp ? grp.name : 'Bütçem',
       transactions: window.StorageService.getLocalTransactions(),
       cards: window.StorageService.getLocalCards(),
       goals: window.StorageService.getLocalGoals(),
-      financeTestHistory: window.FinanceCoach ? window.FinanceCoach.getTestHistory() : [],
-      roadmapState: window.FinanceCoach ? window.FinanceCoach.getRoadmapState() : {},
-      assets: window.ExtensionsService ? window.ExtensionsService.getAssets() : [],
-      categoryLimits: window.ExtensionsService ? window.ExtensionsService.getCategoryLimits() : {},
-      netWorthHistory: window.ExtensionsService ? window.ExtensionsService.getNetWorthHistory() : [],
-      merchantRules: window.ExtensionsService ? window.ExtensionsService.getMerchantRules() : {},
+      financeTestHistory: fc && typeof fc.getTestHistory === 'function' ? fc.getTestHistory() : [],
+      roadmapState: roadmapVal,
+      assets: ext && typeof ext.getAssets === 'function' ? ext.getAssets() : [],
+      categoryLimits: ext && typeof ext.getCategoryLimits === 'function' ? ext.getCategoryLimits() : {},
+      netWorthHistory: ext && typeof ext.getNetWorthHistory === 'function' ? ext.getNetWorthHistory() : [],
+      merchantRules: ext && typeof ext.getMerchantRules === 'function' ? ext.getMerchantRules() : {},
       rates: window.CurrencyService.getRates(),
       baseCurrency: window.CurrencyService.getBaseCurrency()
     };
-    downloadBlob(new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' }), `artieksi-yedek-${window.StorageService.todayISO()}.json`);
+    const jsonStr = JSON.stringify(backup, null, 2);
+    return await downloadBlob(new Blob([jsonStr], { type: 'application/json;charset=utf-8' }), `artieksi-yedek-${window.StorageService.todayISO()}.json`);
   }
 
   function importJSON(file) {
@@ -236,14 +268,16 @@ window.ExportService = (() => {
             const cs = window.StorageService.getCloudState();
             window.FinanceCoach.setRawState(
               Array.isArray(parsed.financeTestHistory) ? parsed.financeTestHistory : window.FinanceCoach.getTestHistory(),
-              parsed.roadmapState || window.FinanceCoach.getRoadmapState(),
+              parsed.roadmapState || (typeof window.FinanceCoach.getRoadmapState === 'function' ? window.FinanceCoach.getRoadmapState() : (window.FinanceCoach.getRawState().roadmap_state || {})),
               nowIso,
               cs && cs.user ? cs.user.id : null
             );
             await window.StorageService.pushCoachToCloud(window.FinanceCoach.getRawState());
           }
           if (window.ExtensionsService && parsed.merchantRules && typeof parsed.merchantRules === 'object') {
-            window.ExtensionsService.setMerchantRules({ ...window.ExtensionsService.getMerchantRules(), ...parsed.merchantRules });
+            if (typeof window.ExtensionsService.setMerchantRules === 'function' && typeof window.ExtensionsService.getMerchantRules === 'function') {
+              window.ExtensionsService.setMerchantRules({ ...window.ExtensionsService.getMerchantRules(), ...parsed.merchantRules });
+            }
           }
           if (window.ExtensionsService && (Array.isArray(parsed.assets) || parsed.categoryLimits || Array.isArray(parsed.netWorthHistory))) {
             const gid = window.StorageService.getActiveGroupId();

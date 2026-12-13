@@ -427,6 +427,7 @@ window.FinanceCoach = (() => {
     evaluateAnswers,
     getTestHistory,
     getLatestTest,
+    getRoadmapState,
     toggleRoadmapTask,
     getRoadmapProgress,
     getRawState,

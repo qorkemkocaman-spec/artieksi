@@ -3578,7 +3578,15 @@
     $('btnExportCsv').addEventListener('click', doCsv);
     $('btnExportCsvTop').addEventListener('click', doCsv);
 
-    $('btnExportJson').addEventListener('click', () => { E.exportJSON(); showToast('JSON yedeği indirildi'); });
+    $('btnExportJson').addEventListener('click', async () => {
+      try {
+        const res = await E.exportJSON();
+        if (res === 'shared') showToast('JSON yedeği paylaşıma hazır');
+        else if (res !== 'cancelled') showToast('JSON yedeği indirildi');
+      } catch (err) {
+        alert('JSON yedek alma hatası: ' + (err && err.message ? err.message : err));
+      }
+    });
     $('fileImportJson').addEventListener('change', async (e) => {
       const file = e.target.files[0];
       if (!file) return;
