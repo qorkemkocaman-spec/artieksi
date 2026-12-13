@@ -909,7 +909,7 @@
         <div class="form-row">
           <div class="form-group">
             <label>Kart Limiti</label>
-            <input id="cardLimit" type="number" step="500" min="0" class="form-control num" required placeholder="100000" />
+            <input id="cardLimit" type="number" step="any" min="0" class="form-control num" required placeholder="100000" />
           </div>
           <div class="form-group">
             <label>Para Birimi</label>
@@ -987,7 +987,7 @@
         <div class="form-row">
           <div class="form-group">
             <label>Hedef Tutar (Bugünün Parasıyla)</label>
-            <input id="goalTarget" type="number" step="100" min="1" class="form-control num" required placeholder="250000" />
+            <input id="goalTarget" type="number" step="any" min="1" class="form-control num" required placeholder="250000" />
           </div>
           <div class="form-group">
             <label>Para Birimi</label>
@@ -997,24 +997,24 @@
         <div class="form-row">
           <div class="form-group">
             <label>Mevcut Birikim</label>
-            <input id="goalCurrent" type="number" step="100" min="0" class="form-control num" value="0" />
+            <input id="goalCurrent" type="number" step="any" min="0" class="form-control num" value="0" />
           </div>
           <div class="form-group">
             <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:5px;">
               <label for="goalMonthly" style="margin:0;">Aylık Katkı</label>
               <button type="button" id="btnGoalMaxMonthly" class="link-btn" style="font-size:11.5px;">⚡ Maksimum</button>
             </div>
-            <input id="goalMonthly" type="number" step="100" min="0" class="form-control num" required placeholder="15000" />
+            <input id="goalMonthly" type="number" step="any" min="0" class="form-control num" required placeholder="15000" />
           </div>
         </div>
         <div class="form-row">
           <div class="form-group">
             <label>Yıllık Enflasyon Beklentisi (%)</label>
-            <input id="goalInflation" type="number" step="0.5" min="0" max="200" class="form-control num" value="32" />
+            <input id="goalInflation" type="number" step="any" min="0" max="200" class="form-control num" value="32" />
           </div>
           <div class="form-group">
             <label>Yıllık Getiri / Faiz Beklentisi (%)</label>
-            <input id="goalReturn" type="number" step="0.5" min="0" max="200" class="form-control num" value="40" />
+            <input id="goalReturn" type="number" step="any" min="0" max="200" class="form-control num" value="40" />
           </div>
         </div>
         <div class="form-group">
@@ -1172,7 +1172,7 @@
         </div>
         <div class="form-group">
           <label>Miktar / Tutar <small style="color:var(--text-muted);">(Örn: Altın için gram sayısı, TL/Döviz için tutar)</small></label>
-          <input id="assetQuantity" type="number" step="0.001" min="0" class="form-control num" required placeholder="0" />
+          <input id="assetQuantity" type="number" step="any" min="0" class="form-control num" required placeholder="0" />
         </div>
         <div class="form-group">
           <label>Not (İsteğe Bağlı)</label>
@@ -1221,14 +1221,14 @@
         </div>
         <div class="form-group">
           <label>Sabit Aylık Ek Gelir</label>
-          <input id="wiExtraIncome" type="number" step="500" value="0" class="form-control num" />
+          <input id="wiExtraIncome" type="number" step="any" value="0" class="form-control num" />
         </div>
       </div>
 
       <div class="form-row">
         <div class="form-group">
           <label>Yeni Taksit (Aylık Tutar)</label>
-          <input id="wiNewInstAmt" type="number" step="100" min="0" value="0" class="form-control num" />
+          <input id="wiNewInstAmt" type="number" step="any" min="0" value="0" class="form-control num" />
         </div>
         <div class="form-group">
           <label>Yeni Taksit Sayısı (Ay)</label>
@@ -1245,7 +1245,7 @@
         </div>
         <div class="form-group">
           <label>Aylık Gider Kesintisi</label>
-          <input id="wiMonthlyCut" type="number" step="250" min="0" value="0" class="form-control num" />
+          <input id="wiMonthlyCut" type="number" step="any" min="0" value="0" class="form-control num" />
         </div>
       </div>
 
