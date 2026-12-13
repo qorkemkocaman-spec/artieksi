@@ -1330,6 +1330,10 @@
     const parts = [`Seçili: ${selCount} işlem`];
     if (expSum > 0) parts.push(`Gider: -${C.format(expSum, base)}`);
     if (incSum > 0) parts.push(`Gelir: +${C.format(incSum, base)}`);
+    if (csvParsedData && csvParsedData.statementTotal) {
+      const match = Math.abs(expSum - csvParsedData.statementTotal) < 0.05;
+      parts.push(`Ekstre Borcu: ${C.format(csvParsedData.statementTotal, base)} ${match ? '✓' : ''}`);
+    }
     $('lblCsvSelectedSummary').textContent = parts.join(' · ');
   }
 
@@ -3329,7 +3333,8 @@
             }
           }
           const docLbl = parsed.docType === 'card' ? 'Kredi Kartı Ekstresi' : 'Vadesiz Hesap Dökümü';
-          applyParsedStatement(parsed, `✅ PDF okundu (${parsed.numPages} sayfa · ${docLbl} · ${parsed.dataRows.length} satır tespit edildi).`);
+          const skipTxt = parsed.skippedPointsCount ? ` · ${parsed.skippedPointsCount} puan satırı elendi` : '';
+          applyParsedStatement(parsed, `✅ PDF okundu (${parsed.numPages} sayfa · ${docLbl} · ${parsed.dataRows.length} işlem${skipTxt}).`);
         } else if (extName === 'xlsx' || extName === 'xls') {
           showToast('Excel dosyası cihazınızda okunuyor...');
           const parsed = await X.parseExcelStatementFile(file);
