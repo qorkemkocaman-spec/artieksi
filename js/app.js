@@ -216,6 +216,14 @@
   }
 
   // ==================== GENEL RENDER ====================
+  function switchView(viewName, skipRender = false) {
+    if (!viewName) return;
+    activeView = viewName;
+    document.querySelectorAll('.nav-item').forEach((b) => b.classList.toggle('active', b.dataset.view === activeView));
+    document.querySelectorAll('.view-section').forEach((sec) => sec.classList.toggle('active', sec.id === `view-${activeView}`));
+    if (!skipRender) renderAll();
+  }
+
   function renderAll() {
     updateAuthVisibility();
     if (S.isRecoveryMode() || !S.getCloudState().connected) return;
@@ -3564,12 +3572,7 @@
   function bindEvents() {
     // Alt menü geçişleri
     document.querySelectorAll('.nav-item').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        activeView = btn.dataset.view;
-        document.querySelectorAll('.nav-item').forEach((b) => b.classList.toggle('active', b === btn));
-        document.querySelectorAll('.view-section').forEach((sec) => sec.classList.toggle('active', sec.id === `view-${activeView}`));
-        renderAll();
-      });
+      btn.addEventListener('click', () => switchView(btn.dataset.view));
     });
 
     // Çoklu grup seçici
@@ -4532,10 +4535,13 @@
 
           // Ekstrenin son ödeme ayına otomatik geç ve harcama çekmecesini aç
           currentYm = A.getCurrentPeriodYm(stmtDueDate);
+          homeSubTab = 'tx';
+          txScope = 'month';
+          syncHomeSubTabs();
+          syncTxScopeButtons();
           expandedStatementIds.add(savedId);
           $('csvImportModal').classList.remove('open');
           switchView('home');
-          renderAll();
           showToast(`Ekstre borcu (${C.format(stmtAmount, C.getBaseCurrency())}) ve ${statementItems.length} harcama aktarıldı!`);
         } else {
           const chosen = selectedRows.map((tx) => {
