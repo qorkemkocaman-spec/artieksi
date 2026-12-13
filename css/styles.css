@@ -2390,3 +2390,119 @@ body.compact-mode .tx-group-body {
   border-radius: 3px;
   padding: 0 2px;
 }
+
+
+/* v3.9.3 Öğrenilen İşyeri-Kategori Kuralları Yönetimi */
+.merchant-rule-add-box {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 10px 11px;
+  margin-bottom: 10px;
+}
+
+.merchant-rule-list {
+  max-height: 310px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg);
+  padding: 4px 8px;
+}
+
+.merchant-rule-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 2px;
+  border-bottom: 1px solid var(--border);
+}
+
+.merchant-rule-row:last-child {
+  border-bottom: none;
+}
+
+.merchant-rule-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.merchant-rule-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+
+.merchant-rule-key {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.merchant-rule-badge {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 99px;
+  flex-shrink: 0;
+}
+
+.merchant-rule-badge.expense {
+  background: rgba(239, 68, 68, 0.12);
+  color: var(--danger);
+}
+
+.merchant-rule-badge.income {
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+
+.merchant-rule-cat-select {
+  width: 100%;
+  max-width: 210px;
+  padding: 4px 7px;
+  font-size: 11.5px;
+  font-weight: 600;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.merchant-rule-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.merchant-rule-icon-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 13px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+}
+
+.merchant-rule-icon-btn:hover {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+}
+
+.merchant-rule-icon-btn.danger:hover {
+  border-color: var(--danger);
+  background: rgba(239, 68, 68, 0.12);
+}
