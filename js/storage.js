@@ -72,8 +72,14 @@ window.StorageService = (() => {
     return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
   }
 
-  function getSettings() {
-    const defaults = {
+  const SETTINGS_SYNC_KEYS = [
+    'theme', 'accentColor', 'privacyMode', 'periodStartDay',
+    'showInstallmentProgress', 'compactLayout', 'excludeCardInAnalytics',
+    'analyticsDateMode', 'defaultInflation', 'baseCurrency', 'updatedAt'
+  ];
+
+  function getDefaultSettings() {
+    return {
       theme: 'system',
       accentColor: '#059669',
       privacyMode: false,
@@ -82,8 +88,13 @@ window.StorageService = (() => {
       compactLayout: false,
       excludeCardInAnalytics: false,
       analyticsDateMode: 'spend',
-      defaultInflation: window.ARTIEKSI_CONFIG.DEFAULT_ANNUAL_INFLATION || 32
+      defaultInflation: window.ARTIEKSI_CONFIG.DEFAULT_ANNUAL_INFLATION || 32,
+      updatedAt: null
     };
+  }
+
+  function getSettings() {
+    const defaults = getDefaultSettings();
     try {
       return { ...defaults, ...JSON.parse(localStorage.getItem(KEYS.SETTINGS) || '{}') };
     } catch (e) {
@@ -91,10 +102,132 @@ window.StorageService = (() => {
     }
   }
 
-  function saveSettings(partial) {
-    const next = { ...getSettings(), ...partial };
+  function hasCustomizedSettings() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(KEYS.SETTINGS) || 'null');
+      if (!raw || typeof raw !== 'object') return false;
+      if (raw.updatedAt) return true;
+      const defs = getDefaultSettings();
+      return Object.keys(defs).some((k) => k !== 'updatedAt' && raw[k] !== undefined && raw[k] !== defs[k]);
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function buildCompactCloudSettings() {
+    const s = getSettings();
+    const out = {};
+    SETTINGS_SYNC_KEYS.forEach((k) => {
+      if (s[k] !== undefined && s[k] !== null) out[k] = s[k];
+    });
+    if (window.CurrencyService && typeof window.CurrencyService.getBaseCurrency === 'function') {
+      out.baseCurrency = window.CurrencyService.getBaseCurrency();
+    }
+    if (!out.updatedAt) out.updatedAt = new Date().toISOString();
+    return out;
+  }
+
+  let settingsCloudPushTimer = null;
+  function scheduleSettingsCloudPush() {
+    if (!supabaseClient || !cloudState.connected) return;
+    if (settingsCloudPushTimer) clearTimeout(settingsCloudPushTimer);
+    settingsCloudPushTimer = setTimeout(() => {
+      settingsCloudPushTimer = null;
+      pushUserSettingsToCloud();
+    }, 280);
+  }
+
+  async function pushUserSettingsToCloud() {
+    if (!supabaseClient || !cloudState.connected || !cloudState.user) return { ok: false };
+    const compact = buildCompactCloudSettings();
+
+    // 1) Auth user_metadata (tüm cihazlarda oturum açıldığı anda hazır)
+    try {
+      const { data } = await supabaseClient.auth.updateUser({
+        data: { artieksi_settings: compact }
+      });
+      if (data && data.user) cloudState.user = data.user;
+    } catch (e) {
+      console.warn('Auth settings sync warning:', e);
+    }
+
+    // 2) group_extensions tablosu (canlı eşitleme + işyeri kuralları & kategori düzenlemeleri)
+    if (cloudState.group && window.ExtensionsService) {
+      const gid = cloudState.group.id;
+      if (typeof window.ExtensionsService.touchGroup === 'function') {
+        window.ExtensionsService.touchGroup(gid, compact.updatedAt);
+      }
+      await pushExtensionsToCloud(gid, null, false);
+    }
+    return { ok: true };
+  }
+
+  function applyCloudSettings(cloudSettings, fallbackUpdatedAt = null) {
+    if (!cloudSettings || typeof cloudSettings !== 'object') return false;
+    const local = getSettings();
+    const localMs = local.updatedAt ? new Date(local.updatedAt).getTime() : 0;
+    const cloudIso = cloudSettings.updatedAt || fallbackUpdatedAt || null;
+    const cloudMs = cloudIso ? new Date(cloudIso).getTime() : 0;
+
+    if (!local.updatedAt || cloudMs >= localMs || !hasCustomizedSettings()) {
+      const merged = { ...local };
+      SETTINGS_SYNC_KEYS.forEach((k) => {
+        if (k === 'baseCurrency') return;
+        if (cloudSettings[k] !== undefined && cloudSettings[k] !== null) {
+          merged[k] = cloudSettings[k];
+        }
+      });
+      if (cloudIso) merged.updatedAt = cloudIso;
+      localStorage.setItem(KEYS.SETTINGS, JSON.stringify(merged));
+      if (cloudSettings.baseCurrency && window.CurrencyService && typeof window.CurrencyService.setBaseCurrency === 'function') {
+        window.CurrencyService.setBaseCurrency(cloudSettings.baseCurrency);
+      }
+      return true;
+    }
+    return false;
+  }
+
+  function hydrateSettingsFromAuthUser(user) {
+    if (!user || !user.user_metadata) return false;
+    const cs = user.user_metadata.artieksi_settings;
+    if (cs && typeof cs === 'object') {
+      return applyCloudSettings(cs, cs.updatedAt || user.updated_at);
+    }
+    return false;
+  }
+
+  function saveSettings(partial, { silent = false } = {}) {
+    const next = {
+      ...getSettings(),
+      ...partial,
+      updatedAt: (partial && partial.updatedAt) || new Date().toISOString()
+    };
     localStorage.setItem(KEYS.SETTINGS, JSON.stringify(next));
+    if (!silent) {
+      scheduleSettingsCloudPush();
+    }
     return next;
+  }
+
+  async function updateGroupBaseCurrency(code) {
+    if (!code) return;
+    if (window.CurrencyService) window.CurrencyService.setBaseCurrency(code);
+    const gid = getActiveGroupId();
+    const { groups } = ensureLocalGroups();
+    const lIdx = groups.findIndex((g) => g.id === gid);
+    if (lIdx >= 0) {
+      groups[lIdx] = { ...groups[lIdx], base_currency: code };
+      localStorage.setItem(KEYS.GROUPS, JSON.stringify(groups));
+    }
+    if (cloudState.connected && cloudState.group && supabaseClient) {
+      cloudState.group = { ...cloudState.group, base_currency: code };
+      cloudState.groups = cloudState.groups.map((g) => (g.id === cloudState.group.id ? { ...g, base_currency: code } : g));
+      saveCachedCloudSnapshot();
+      try {
+        await supabaseClient.from('budget_groups').update({ base_currency: code }).eq('id', cloudState.group.id);
+      } catch (e) {}
+    }
+    saveSettings({ baseCurrency: code });
   }
 
   // ==================== ÇOKLU GRUP YÖNETİMİ ====================
@@ -286,8 +419,17 @@ window.StorageService = (() => {
   function getCategoryOverrides() {
     try { return JSON.parse(localStorage.getItem(KEYS.CAT_OVERRIDES) || '{}'); } catch (e) { return {}; }
   }
-  function saveCategoryOverrides(obj) {
-    localStorage.setItem(KEYS.CAT_OVERRIDES, JSON.stringify(obj));
+  function saveCategoryOverrides(obj, silent = false) {
+    localStorage.setItem(KEYS.CAT_OVERRIDES, JSON.stringify(obj || {}));
+    if (!silent && cloudState.connected && cloudState.group && window.ExtensionsService) {
+      if (typeof window.ExtensionsService.touchGroup === 'function') window.ExtensionsService.touchGroup(cloudState.group.id);
+      pushExtensionsToCloud(cloudState.group.id, null, false);
+    }
+  }
+  function applyCloudCategoryOverrides(obj) {
+    if (obj && typeof obj === 'object') {
+      localStorage.setItem(KEYS.CAT_OVERRIDES, JSON.stringify(obj));
+    }
   }
 
   function getAllCategories(type) {
@@ -406,13 +548,19 @@ window.StorageService = (() => {
   }
 
   function resetDefaultCategories() {
-    localStorage.removeItem(KEYS.CAT_OVERRIDES);
+    saveCategoryOverrides({});
     notifyChange();
   }
 
   // ==================== BİRİKİM HESAPLAMA GEÇMİŞİ ====================
   function getSavingsHistory() {
     try { return JSON.parse(localStorage.getItem(KEYS.SAVINGS_HIST) || '[]'); } catch (e) { return []; }
+  }
+
+  function applyCloudSavingsHistory(list) {
+    if (Array.isArray(list)) {
+      localStorage.setItem(KEYS.SAVINGS_HIST, JSON.stringify(list.slice(0, 15)));
+    }
   }
 
   function addSavingsHistory(entry) {
@@ -423,12 +571,20 @@ window.StorageService = (() => {
       ...entry
     });
     localStorage.setItem(KEYS.SAVINGS_HIST, JSON.stringify(list.slice(0, 15)));
+    if (cloudState.connected && cloudState.group && window.ExtensionsService) {
+      if (typeof window.ExtensionsService.touchGroup === 'function') window.ExtensionsService.touchGroup(cloudState.group.id);
+      pushExtensionsToCloud(cloudState.group.id, null, false);
+    }
     notifyChange();
   }
 
   function deleteSavingsHistory(id) {
     const list = getSavingsHistory().filter((x) => x.id !== id);
     localStorage.setItem(KEYS.SAVINGS_HIST, JSON.stringify(list));
+    if (cloudState.connected && cloudState.group && window.ExtensionsService) {
+      if (typeof window.ExtensionsService.touchGroup === 'function') window.ExtensionsService.touchGroup(cloudState.group.id);
+      pushExtensionsToCloud(cloudState.group.id, null, false);
+    }
     notifyChange();
   }
 
@@ -1627,6 +1783,7 @@ window.StorageService = (() => {
     if (syncInProgress) return;
     syncInProgress = true;
     try {
+      hydrateSettingsFromAuthUser(cloudState.user);
       const { data: memberships, error: memErr } = await supabaseClient
         .from('group_members')
         .select('group_id, role, display_name')
@@ -2070,19 +2227,32 @@ window.StorageService = (() => {
       }
 
       const local = EXT.getGroupRawState(gid);
+      const localHasMeta = typeof EXT.hasLocalMetaData === 'function' && EXT.hasLocalMetaData();
+      const cloudHasMeta = Boolean(data && data.category_limits && typeof data.category_limits === 'object' && data.category_limits.__artieksi_meta__);
+
       if (data) {
         const cloudMs = data.updated_at ? new Date(data.updated_at).getTime() : 0;
         const localMs = local.updated_at ? new Date(local.updated_at).getTime() : 0;
         if (forceCloud || !local.updated_at || cloudMs >= localMs) {
           EXT.setGroupRawState(gid, data);
-          EXT.setSyncStatus('synced', '');
+          if (!cloudHasMeta && localHasMeta) {
+            await pushUserSettingsToCloud();
+          } else {
+            EXT.setSyncStatus('synced', '');
+          }
         } else {
           await pushExtensionsToCloud(gid, local, false);
         }
       } else if (EXT.hasLocalGroupData(gid)) {
         await pushExtensionsToCloud(gid, local, false);
+        if (hasCustomizedSettings()) await pushUserSettingsToCloud();
       } else {
         EXT.setSyncStatus('synced', '');
+      }
+
+      const authHasSettings = Boolean(cloudState.user && cloudState.user.user_metadata && cloudState.user.user_metadata.artieksi_settings);
+      if (!authHasSettings && hasCustomizedSettings()) {
+        await pushUserSettingsToCloud();
       }
 
       if (shouldNotify) notifyChange();
@@ -2145,6 +2315,13 @@ window.StorageService = (() => {
     addMonthsSafe,
     getSettings,
     saveSettings,
+    hasCustomizedSettings,
+    applyCloudSettings,
+    pushUserSettingsToCloud,
+    updateGroupBaseCurrency,
+    getCategoryOverrides,
+    applyCloudCategoryOverrides,
+    applyCloudSavingsHistory,
     getGroups,
     getActiveGroup,
     getActiveGroupId,

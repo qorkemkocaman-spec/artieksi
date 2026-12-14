@@ -11,6 +11,7 @@
   const E = window.ExportService;
 
   const now = new Date();
+  let lastAppliedPeriodStartDay = S.getSettings().periodStartDay || 1;
   let currentYm = A.getCurrentPeriodYm();
   let selectedDay = S.todayISO();
   let activeView = 'home';
@@ -3745,13 +3746,13 @@
 
     // Para birimi seçiciler
     $('selQuickCurrency').addEventListener('change', (e) => {
-      C.setBaseCurrency(e.target.value);
+      S.updateGroupBaseCurrency(e.target.value);
       renderAll();
     });
     $('selSettingsBaseCurrency').addEventListener('change', (e) => {
-      C.setBaseCurrency(e.target.value);
+      S.updateGroupBaseCurrency(e.target.value);
       renderAll();
-      showToast(`Ana para birimi ${e.target.value} olarak güncellendi`);
+      showToast(`Ana para birimi ${e.target.value} olarak güncellendi (buluta kaydedildi)`);
     });
 
     // Özet alt sekmeler (Ödemeler vs Kartlar)
@@ -4279,10 +4280,11 @@
 
     $('selPeriodStartDay').addEventListener('change', (e) => {
       const day = parseInt(e.target.value, 10) || 1;
+      lastAppliedPeriodStartDay = day;
       S.saveSettings({ periodStartDay: day });
       currentYm = A.getCurrentPeriodYm();
       renderAll();
-      showToast(day === 1 ? 'Takvim ayı görünümüne geçildi' : `Bütçe dönemi ayın ${day}. gününe ayarlandı`);
+      showToast(day === 1 ? 'Takvim ayı görünümüne geçildi (buluta kaydedildi)' : `Bütçe dönemi ayın ${day}. gününe ayarlandı (buluta kaydedildi)`);
     });
 
     $('chkShowInstallmentBar').addEventListener('change', (e) => {
@@ -4980,7 +4982,23 @@
     const savedEmail = S.getRememberedEmail();
     if (savedEmail) $('authInputEmail').value = savedEmail;
 
-    S.onChange(() => renderAll());
+    const syncVisualsAndPeriodFromSettings = () => {
+      const st = S.getSettings();
+      applyTheme(st.theme || 'system');
+      applyAccentColor(st.accentColor || '#059669');
+      applyPrivacyMode(Boolean(st.privacyMode));
+      applyCompactLayout(Boolean(st.compactLayout));
+      const nextStartDay = Number(st.periodStartDay || 1);
+      if (nextStartDay !== lastAppliedPeriodStartDay) {
+        lastAppliedPeriodStartDay = nextStartDay;
+        currentYm = A.getCurrentPeriodYm();
+      }
+    };
+
+    S.onChange(() => {
+      syncVisualsAndPeriodFromSettings();
+      renderAll();
+    });
 
     // Kayıtlı oturum varsa 0 ms içinde doğrudan uygulamayı aç (giriş ekranı gösterme)
     const restoredInstantly = S.restoreCachedSessionSync();
@@ -4991,6 +5009,7 @@
 
     C.fetchLiveRates().then(() => renderAll());
     await S.initSupabase();
+    syncVisualsAndPeriodFromSettings();
     if (S.getCloudState().connected && X.isPinEnabled() && !pinUnlocked) {
       showPinOverlay('unlock');
     }

@@ -244,6 +244,9 @@ window.ExportService = (() => {
       categoryLimits: ext && typeof ext.getCategoryLimits === 'function' ? ext.getCategoryLimits() : {},
       netWorthHistory: ext && typeof ext.getNetWorthHistory === 'function' ? ext.getNetWorthHistory() : [],
       merchantRules: ext && typeof ext.getMerchantRules === 'function' ? ext.getMerchantRules() : {},
+      settings: window.StorageService.getSettings(),
+      categoryOverrides: typeof window.StorageService.getCategoryOverrides === 'function' ? window.StorageService.getCategoryOverrides() : {},
+      savingsHistory: typeof window.StorageService.getSavingsHistory === 'function' ? window.StorageService.getSavingsHistory() : [],
       rates: window.CurrencyService.getRates(),
       baseCurrency: window.CurrencyService.getBaseCurrency()
     };
@@ -274,10 +277,25 @@ window.ExportService = (() => {
             );
             await window.StorageService.pushCoachToCloud(window.FinanceCoach.getRawState());
           }
+          if (parsed.settings && typeof parsed.settings === 'object') {
+            window.StorageService.saveSettings(parsed.settings);
+          }
+          if (parsed.baseCurrency && typeof window.StorageService.updateGroupBaseCurrency === 'function') {
+            await window.StorageService.updateGroupBaseCurrency(parsed.baseCurrency);
+          }
+          if (parsed.categoryOverrides && typeof parsed.categoryOverrides === 'object' && typeof window.StorageService.applyCloudCategoryOverrides === 'function') {
+            window.StorageService.applyCloudCategoryOverrides(parsed.categoryOverrides);
+          }
+          if (Array.isArray(parsed.savingsHistory) && typeof window.StorageService.applyCloudSavingsHistory === 'function') {
+            window.StorageService.applyCloudSavingsHistory(parsed.savingsHistory);
+          }
           if (window.ExtensionsService && parsed.merchantRules && typeof parsed.merchantRules === 'object') {
             if (typeof window.ExtensionsService.setMerchantRules === 'function' && typeof window.ExtensionsService.getMerchantRules === 'function') {
               window.ExtensionsService.setMerchantRules({ ...window.ExtensionsService.getMerchantRules(), ...parsed.merchantRules });
             }
+          }
+          if (typeof window.StorageService.pushUserSettingsToCloud === 'function') {
+            await window.StorageService.pushUserSettingsToCloud();
           }
           if (window.ExtensionsService && (Array.isArray(parsed.assets) || parsed.categoryLimits || Array.isArray(parsed.netWorthHistory))) {
             const gid = window.StorageService.getActiveGroupId();

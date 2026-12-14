@@ -177,7 +177,14 @@ window.ExtensionsService = (() => {
   function getCategoryLimits(gid = null) {
     const targetGid = gid || getGid();
     const all = readJson(KEYS.CAT_LIMITS, {});
-    return all[targetGid] && typeof all[targetGid] === 'object' ? all[targetGid] : {};
+    const raw = all[targetGid] && typeof all[targetGid] === 'object' ? all[targetGid] : {};
+    const clean = {};
+    Object.entries(raw).forEach(([k, v]) => {
+      if (k.startsWith('__')) return;
+      const num = Number(v);
+      if (!isNaN(num) && num > 0) clean[k] = num;
+    });
+    return clean;
   }
 
   function saveCategoryLimits(limitsMap, gid = null, silent = false) {
@@ -1814,9 +1821,14 @@ window.ExtensionsService = (() => {
     return readJson(KEYS.MERCHANT_RULES, {});
   }
 
-  function setMerchantRules(map) {
+  function setMerchantRules(map, silent = false) {
     if (map && typeof map === 'object') {
       writeJson(KEYS.MERCHANT_RULES, map);
+      if (!silent) {
+        const gid = getGid();
+        touchGroup(gid);
+        triggerCloudPush(gid);
+      }
     }
   }
 
@@ -1840,6 +1852,9 @@ window.ExtensionsService = (() => {
     const map = getMerchantRules();
     map[`${safeType}::${key}`] = category;
     writeJson(KEYS.MERCHANT_RULES, map);
+    const gid = getGid();
+    touchGroup(gid);
+    triggerCloudPush(gid);
     return key;
   }
 
@@ -1877,6 +1892,9 @@ window.ExtensionsService = (() => {
     }
     map[newFullKey] = nextCat;
     writeJson(KEYS.MERCHANT_RULES, map);
+    const gid = getGid();
+    touchGroup(gid);
+    triggerCloudPush(gid);
     return { fullKey: newFullKey, type: nextType, merchantKey: nextKey, category: nextCat };
   }
 
@@ -1885,6 +1903,9 @@ window.ExtensionsService = (() => {
     if (fullKey && Object.prototype.hasOwnProperty.call(map, fullKey)) {
       delete map[fullKey];
       writeJson(KEYS.MERCHANT_RULES, map);
+      const gid = getGid();
+      touchGroup(gid);
+      triggerCloudPush(gid);
       return true;
     }
     return false;
@@ -1892,6 +1913,9 @@ window.ExtensionsService = (() => {
 
   function clearMerchantRules() {
     writeJson(KEYS.MERCHANT_RULES, {});
+    const gid = getGid();
+    touchGroup(gid);
+    triggerCloudPush(gid);
   }
 
   function classifyTransactionTitle(title, type, fallbackCat) {
@@ -2153,25 +2177,82 @@ window.ExtensionsService = (() => {
   }
 
   // ==================== BULUT SENKRON YARDIMCILARI ====================
+  function buildSyncMetaEnvelope() {
+    const S = window.StorageService;
+    const C = window.CurrencyService;
+    const settingsObj = S && typeof S.getSettings === 'function' ? S.getSettings() : {};
+    const catOverrides = S && typeof S.getCategoryOverrides === 'function' ? S.getCategoryOverrides() : {};
+    const savingsHist = S && typeof S.getSavingsHistory === 'function' ? S.getSavingsHistory() : [];
+    const baseCur = C && typeof C.getBaseCurrency === 'function' ? C.getBaseCurrency() : 'TRY';
+    return {
+      v: 1,
+      settings: { ...settingsObj, baseCurrency: baseCur },
+      merchantRules: getMerchantRules(),
+      categoryOverrides: catOverrides,
+      savingsHistory: savingsHist,
+      updatedAt: settingsObj.updatedAt || new Date().toISOString()
+    };
+  }
+
+  function hasLocalMetaData() {
+    const S = window.StorageService;
+    const hasRules = Object.keys(getMerchantRules()).length > 0;
+    const hasOverrides = S && typeof S.getCategoryOverrides === 'function' && Object.keys(S.getCategoryOverrides()).length > 0;
+    const hasSavHist = S && typeof S.getSavingsHistory === 'function' && S.getSavingsHistory().length > 0;
+    const hasCustomSettings = S && typeof S.hasCustomizedSettings === 'function' && S.hasCustomizedSettings();
+    return hasRules || hasOverrides || hasSavHist || hasCustomSettings;
+  }
+
   function getGroupRawState(gid = null) {
     const targetGid = gid || getGid();
     const updMap = getUpdatedMap();
+    const cleanLimits = getCategoryLimits(targetGid);
     return {
       assets: getAssets(targetGid),
-      category_limits: getCategoryLimits(targetGid),
+      category_limits: {
+        ...cleanLimits,
+        __artieksi_meta__: buildSyncMetaEnvelope()
+      },
       net_worth_history: getNetWorthHistory(targetGid),
       updated_at: updMap[targetGid] || null
     };
   }
 
   function setGroupRawState(gid, data) {
-    if (!gid || !data) return;
+    if (!gid || !data) return { hadCloudMeta: false };
     if (Array.isArray(data.assets)) setGroupAssets(gid, data.assets, true);
+
+    let hadCloudMeta = false;
     if (data.category_limits && typeof data.category_limits === 'object') {
+      const meta = data.category_limits.__artieksi_meta__;
       saveCategoryLimits(data.category_limits, gid, true);
+
+      if (meta && typeof meta === 'object') {
+        hadCloudMeta = true;
+        const S = window.StorageService;
+        const C = window.CurrencyService;
+
+        if (meta.settings && typeof meta.settings === 'object' && S && typeof S.applyCloudSettings === 'function') {
+          S.applyCloudSettings(meta.settings, meta.updatedAt || data.updated_at);
+        }
+        if (meta.settings && meta.settings.baseCurrency && C && typeof C.setBaseCurrency === 'function') {
+          C.setBaseCurrency(meta.settings.baseCurrency);
+        }
+        if (meta.merchantRules && typeof meta.merchantRules === 'object') {
+          writeJson(KEYS.MERCHANT_RULES, meta.merchantRules);
+        }
+        if (meta.categoryOverrides && typeof meta.categoryOverrides === 'object' && S && typeof S.applyCloudCategoryOverrides === 'function') {
+          S.applyCloudCategoryOverrides(meta.categoryOverrides);
+        }
+        if (Array.isArray(meta.savingsHistory) && S && typeof S.applyCloudSavingsHistory === 'function') {
+          S.applyCloudSavingsHistory(meta.savingsHistory);
+        }
+      }
     }
+
     if (Array.isArray(data.net_worth_history)) setGroupNetWorthHistory(gid, data.net_worth_history, true);
     if (data.updated_at) touchGroup(gid, data.updated_at);
+    return { hadCloudMeta };
   }
 
   function hasLocalGroupData(gid = null) {
@@ -2179,7 +2260,8 @@ window.ExtensionsService = (() => {
     return (
       getAssets(targetGid).length > 0 ||
       Object.keys(getCategoryLimits(targetGid)).length > 0 ||
-      getNetWorthHistory(targetGid).length > 0
+      getNetWorthHistory(targetGid).length > 0 ||
+      hasLocalMetaData()
     );
   }
 
@@ -2232,9 +2314,11 @@ window.ExtensionsService = (() => {
     setPin,
     verifyPin,
     clearPin,
+    touchGroup,
     getGroupRawState,
     setGroupRawState,
     hasLocalGroupData,
+    hasLocalMetaData,
     setSyncStatus,
     getSyncStatus
   };
