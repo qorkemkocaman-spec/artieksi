@@ -614,7 +614,8 @@
 
     // Kategori Harcama Limiti Uyarı Bandı (%80+ veya Aşım)
     const budgetSlot = $('budgetAlertSlot');
-    const lims = !isAllScope ? X.evaluateCategoryLimits(txs, currentYm, base, false) : [];
+    const homeDateMode = S.getSettings().analyticsDateMode || 'spend';
+    const lims = !isAllScope ? X.evaluateCategoryLimits(A.buildAnalyticsTransactions(txs, homeDateMode), currentYm, base, false) : [];
     const riskyLims = lims.filter((l) => l.status === 'over' || l.status === 'warn');
     if (riskyLims.length) {
       const top = riskyLims[0];
@@ -2657,8 +2658,17 @@
   function renderAnalytics() {
     const rawTxs = S.getLocalTransactions();
     const base = C.getBaseCurrency();
-    const excludeCard = Boolean(S.getSettings().excludeCardInAnalytics);
+    const settings = S.getSettings();
+    const excludeCard = Boolean(settings.excludeCardInAnalytics);
+    const analyticsDateMode = settings.analyticsDateMode || 'spend';
     $('chkExcludeCardAnalytics').checked = excludeCard;
+
+    document.querySelectorAll('#analyticsDateModeControl .seg-btn').forEach((b) => {
+      b.classList.toggle('active', b.dataset.admode === analyticsDateMode);
+    });
+    $('lblAnalyticsDateModeHint').innerHTML = analyticsDateMode === 'spend'
+      ? 'Ekstre harcamaları son ödeme gününe değil, <strong>gerçek işlem tarihinin</strong> düştüğü döneme sayılır (taksitler ekstrenin ait olduğu önceki döneme yazılır).'
+      : 'Ekstre harcamaları, dönem borcunun <strong>son ödeme tarihine</strong> göre maaş dönemine sayılır (nakit çıkışı görünümü).';
 
     // Etiket filtresi seçicisini doldur
     const allTags = M.getAllTagsFromTransactions(rawTxs);
@@ -2670,9 +2680,27 @@
       allTags.map((t) => `<option value="${escapeHtml(t.key)}">#${escapeHtml(t.name)} (${t.count})</option>`).join('');
     tagSel.value = analyticsTagFilter;
 
-    const txs = analyticsTagFilter === 'all'
+    const tagFilteredTxs = analyticsTagFilter === 'all'
       ? rawTxs
       : rawTxs.filter((t) => M.hasTag(t, analyticsTagFilter));
+
+    const txs = A.buildAnalyticsTransactions(tagFilteredTxs, analyticsDateMode);
+
+    // Harcama Tarihi modunda, seçili dönemde ödenen ekstrelerin önceki döneme aktarıldığını açıklayan akıllı bilgi bandı
+    const noteEl = $('analyticsSpendModeNote');
+    if (analyticsDateMode === 'spend') {
+      const paidStatementsInCur = A.filterByPeriod(tagFilteredTxs, currentYm).filter((t) => t.type === 'expense' && M.parse(t).hasStatementDetails);
+      const spendItemsInCur = A.filterByPeriod(txs, currentYm).filter((t) => t._fromStatement);
+      if (paidStatementsInCur.length > 0 && spendItemsInCur.length === 0) {
+        const prevLbl = A.getPeriodRange(A.shiftMonthKey(currentYm, -1)).shortLabel;
+        noteEl.textContent = `ℹ️ Bu dönemde ödenen ${paidStatementsInCur.length} ekstrenin harcamaları gerçek işlem tarihlerine (ağırlıklı ${prevLbl} dönemine) aktarıldı. Bir sonraki ekstre içeri aktarıldığında bu dönemin kart harcamaları da otomatik tamamlanır.`;
+        noteEl.style.display = 'block';
+      } else {
+        noteEl.style.display = 'none';
+      }
+    } else {
+      noteEl.style.display = 'none';
+    }
 
     const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
     const textColor = isDark ? '#cbd5e1' : '#334155';
@@ -2682,7 +2710,7 @@
     document.querySelectorAll('#cmpModeControl .seg-btn').forEach((b) => {
       b.classList.toggle('active', b.dataset.cmpmode === cmpMode);
     });
-    const cmp = X.comparePeriods(rawTxs, currentYm, cmpMode, base, excludeCard, analyticsTagFilter);
+    const cmp = X.comparePeriods(txs, currentYm, cmpMode, base, excludeCard, 'all');
     const fmtPctBadge = (pct, invertGood = false) => {
       const good = invertGood ? pct <= 0 : pct >= 0;
       const color = pct === 0 ? 'var(--text-muted)' : good ? 'var(--primary)' : 'var(--danger)';
@@ -4154,6 +4182,18 @@
     $('txDate').addEventListener('change', recalcInstallmentsFromDates);
     $('txEndDate').addEventListener('change', recalcInstallmentsFromDates);
     $('txRecurrence').addEventListener('change', recalcInstallmentsFromDates);
+
+    // Analiz Tarih Modu Geçişi (Harcama Tarihine Göre vs Ödeme Tarihine Göre)
+    document.querySelectorAll('#analyticsDateModeControl .seg-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const mode = btn.dataset.admode === 'payment' ? 'payment' : 'spend';
+        S.saveSettings({ analyticsDateMode: mode });
+        renderAnalytics();
+        showToast(mode === 'spend'
+          ? 'Analiz: Harcama tarihine göre gösteriliyor'
+          : 'Analiz: Ödeme tarihine göre gösteriliyor');
+      });
+    });
 
     // Analizde Kart Hariç Filtresi
     $('chkExcludeCardAnalytics').addEventListener('change', (e) => {

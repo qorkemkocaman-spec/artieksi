@@ -81,6 +81,7 @@ window.StorageService = (() => {
       showInstallmentProgress: true,
       compactLayout: false,
       excludeCardInAnalytics: false,
+      analyticsDateMode: 'spend',
       defaultInflation: window.ARTIEKSI_CONFIG.DEFAULT_ANNUAL_INFLATION || 32
     };
     try {

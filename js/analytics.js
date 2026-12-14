@@ -88,10 +88,218 @@ window.AnalyticsService = (() => {
     const M = window.TxMeta;
     return transactions.filter((t) => {
       if (t.type !== 'expense') return true;
-      const isStatementBill = t.category === 'Kredi Kartı' || Boolean(M && M.parse(t).hasStatementDetails);
+      const isStatementBill = t.category === 'Kredi Kartı' || Boolean(t._fromStatement) || Boolean(M && M.parse(t).hasStatementDetails);
       if (isStatementBill) return true;
       return !(t.payment_method === 'card' || Boolean(t.card_id));
     });
+  }
+
+
+  // Analiz Tarih Modu Dönüştürücüsü:
+  // 'payment' -> Ekstre borçları son ödeme tarihinin düştüğü dönemde kalır (nakit çıkışı görünümü).
+  // 'spend'   -> Ekstre altındaki peşin harcamalar kendi gerçek işlem tarihine, taksitler ise ekstrenin ait olduğu döneme açılır.
+  function buildAnalyticsTransactions(transactions, dateMode = 'payment', startDay = null) {
+    if (dateMode !== 'spend' || !Array.isArray(transactions) || !transactions.length) {
+      return transactions;
+    }
+    const M = window.TxMeta;
+    if (!M) return transactions;
+
+    const sDay = startDay || getPeriodStartDay();
+    const out = [];
+
+    transactions.forEach((tx) => {
+      if (!tx || tx.type !== 'expense') {
+        out.push(tx);
+        return;
+      }
+
+      const meta = M.parse(tx);
+      if (!meta.hasStatementDetails) {
+        out.push(tx);
+        return;
+      }
+
+      const txAmount = Number(tx.amount || 0);
+      if (txAmount <= 0) {
+        out.push(tx);
+        return;
+      }
+
+      const parentYm = getEffectivePeriodYm(tx, sDay);
+      const prevYm = shiftMonthKey(parentYm, -1);
+      const prevRange = getPeriodRange(prevYm, sDay);
+      const tagOnlyNotes = meta.tags && meta.tags.length
+        ? meta.tags.map((t) => `#${t}`).join(' ')
+        : '';
+
+      const expBuckets = [];
+      const refunds = [];
+
+      meta.statementItems.forEach((it, idx) => {
+        const amt = Number(it.amount || 0);
+        if (isNaN(amt) || amt <= 0) return;
+
+        const hasValidDate = Boolean(it.date && /^\d{4}-\d{2}-\d{2}$/.test(it.date));
+        let targetDate = prevRange.start;
+        let targetYm = prevYm;
+
+        if (it.instTot > 1) {
+          // Taksitli işlemlerde banka ilk alışveriş tarihini yazar; taksit daima ekstrenin ait olduğu önceki döneme yazılır
+          targetYm = prevYm;
+          targetDate = (hasValidDate && getCurrentPeriodYm(it.date, sDay) === prevYm)
+            ? it.date
+            : prevRange.start;
+        } else if (hasValidDate) {
+          // Peşin harcamalar kendi gerçek işlem tarihinin düştüğü döneme yazılır
+          targetDate = it.date;
+          targetYm = getCurrentPeriodYm(it.date, sDay);
+        }
+
+        if (it.type === 'income') {
+          refunds.push({
+            amount: amt,
+            category: it.category || 'Diğer Gelir',
+            targetYm,
+            targetDate
+          });
+        } else {
+          expBuckets.push({
+            idx,
+            title: it.title || tx.title,
+            category: it.category || 'Kredi Kartı',
+            amount: amt,
+            remaining: amt,
+            targetYm,
+            targetDate,
+            instIdx: it.instIdx || 1,
+            instTot: it.instTot || 1
+          });
+        }
+      });
+
+      if (!expBuckets.length) {
+        // Sadece iade içeren ekstrede yapay gider üretme
+        return;
+      }
+
+      // 1) İadeleri önce aynı dönem + aynı kategori harcamalarından düş
+      const unmatchedRefunds = [];
+      refunds.forEach((ref) => {
+        let left = ref.amount;
+        expBuckets.forEach((b) => {
+          if (left <= 0.0001) return;
+          if (b.targetYm === ref.targetYm && b.category === ref.category && b.remaining > 0) {
+            const cut = Math.min(b.remaining, left);
+            b.remaining -= cut;
+            left -= cut;
+          }
+        });
+        if (left > 0.005) {
+          unmatchedRefunds.push({ ...ref, amount: left });
+        }
+      });
+
+      // 2) Kalan iadeleri aynı dönemdeki diğer harcamalardan orantılı düş
+      const crossPeriodRefunds = [];
+      unmatchedRefunds.forEach((ref) => {
+        const samePeriodSum = expBuckets
+          .filter((b) => b.targetYm === ref.targetYm && b.remaining > 0)
+          .reduce((acc, b) => acc + b.remaining, 0);
+        if (samePeriodSum > 0.005) {
+          const cutTotal = Math.min(samePeriodSum, ref.amount);
+          const factor = (samePeriodSum - cutTotal) / samePeriodSum;
+          expBuckets.forEach((b) => {
+            if (b.targetYm === ref.targetYm && b.remaining > 0) {
+              b.remaining *= factor;
+            }
+          });
+          if (ref.amount - cutTotal > 0.005) {
+            crossPeriodRefunds.push(ref.amount - cutTotal);
+          }
+        } else {
+          crossPeriodRefunds.push(ref.amount);
+        }
+      });
+
+      // 3) Hâlâ artan iade varsa ekstrenin kalan harcamalarından orantılı düş
+      const extraRefundSum = crossPeriodRefunds.reduce((a, b) => a + b, 0);
+      if (extraRefundSum > 0.005) {
+        const allLeftSum = expBuckets.reduce((acc, b) => acc + b.remaining, 0);
+        if (allLeftSum > 0.005) {
+          const factor = Math.max(0, (allLeftSum - extraRefundSum) / allLeftSum);
+          expBuckets.forEach((b) => { b.remaining *= factor; });
+        }
+      }
+
+      const activeItems = expBuckets.filter((b) => b.remaining > 0.005);
+      const activeSum = activeItems.reduce((acc, b) => acc + b.remaining, 0);
+
+      if (activeSum <= 0.005) {
+        return;
+      }
+
+      const scale = activeSum > txAmount + 0.5 ? (txAmount / activeSum) : 1;
+      let allocated = 0;
+
+      activeItems.forEach((b) => {
+        const finalAmt = Number((b.remaining * scale).toFixed(2));
+        if (finalAmt <= 0) return;
+        allocated += finalAmt;
+        out.push({
+          id: `${tx.id}__sp_${b.idx}`,
+          group_id: tx.group_id,
+          series_id: null,
+          card_id: tx.card_id || null,
+          type: 'expense',
+          title: b.title,
+          amount: finalAmt,
+          currency: tx.currency,
+          category: b.category,
+          subcategory: tx.title,
+          payment_method: tx.payment_method,
+          due_date: b.targetDate,
+          is_paid: tx.is_paid,
+          paid_at: tx.paid_at || null,
+          recurrence: 'none',
+          installment_index: b.instIdx,
+          installment_total: b.instTot,
+          notes: tagOnlyNotes,
+          _fromStatement: true,
+          _parentStatementId: tx.id,
+          updated_at: tx.updated_at
+        });
+      });
+
+      const remainder = Number((txAmount - allocated).toFixed(2));
+      if (remainder > 0.5) {
+        out.push({
+          id: `${tx.id}__sp_rem`,
+          group_id: tx.group_id,
+          series_id: null,
+          card_id: tx.card_id || null,
+          type: 'expense',
+          title: `${tx.title} (Diğer / Fark)`,
+          amount: remainder,
+          currency: tx.currency,
+          category: tx.category || 'Kredi Kartı',
+          subcategory: tx.title,
+          payment_method: tx.payment_method,
+          due_date: prevRange.start,
+          is_paid: tx.is_paid,
+          paid_at: tx.paid_at || null,
+          recurrence: 'none',
+          installment_index: 1,
+          installment_total: 1,
+          notes: tagOnlyNotes,
+          _fromStatement: true,
+          _parentStatementId: tx.id,
+          updated_at: tx.updated_at
+        });
+      }
+    });
+
+    return out;
   }
 
   function summarizeList(items, baseCurrency) {
@@ -674,6 +882,7 @@ window.AnalyticsService = (() => {
     getEffectivePeriodYm,
     filterByPeriod,
     filterForAnalytics,
+    buildAnalyticsTransactions,
     summarizeList,
     summarizeMonth,
     summarizeAllTime,

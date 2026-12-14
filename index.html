@@ -333,7 +333,16 @@
 
     <!-- 3. ANALİZ, KART HARİÇ, TREEMAP, SANKEY & 5 YILLIK PROJEKSİYON -->
     <section id="view-analytics" class="view-section">
-      <div class="card" style="padding:10px 14px;">
+      <div class="card" style="padding:12px 14px;">
+        <div style="margin-bottom:10px; padding-bottom:10px; border-bottom:1px solid var(--border);">
+          <div style="font-size:12px; font-weight:800; color:var(--text); margin-bottom:6px;">📅 Ekstre Harcamalarını Hangi Tarihe Göre Analiz Edelim?</div>
+          <div class="seg-control" id="analyticsDateModeControl" style="margin:0;">
+            <button type="button" class="seg-btn active" data-admode="spend" style="font-size:12px; padding:7px 8px;">📅 Harcama Tarihine Göre</button>
+            <button type="button" class="seg-btn" data-admode="payment" style="font-size:12px; padding:7px 8px;">💳 Ödeme Tarihine Göre</button>
+          </div>
+          <div id="lblAnalyticsDateModeHint" class="hint-text" style="margin:6px 0 0;"></div>
+          <div id="analyticsSpendModeNote" class="hint-text" style="display:none; margin:7px 0 0; padding:7px 9px; border-radius:8px; background:rgba(59,130,246,0.10); color:var(--text); font-weight:600;"></div>
+        </div>
         <div class="switch-row" style="padding:2px 0; border:none;">
           <div>
             <div class="switch-label">💳 Kredi Kartı Hariç Analiz</div>
