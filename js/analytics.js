@@ -69,10 +69,17 @@ window.AnalyticsService = (() => {
     return { ym, startDay: sDay, start, end, shortLabel, fullLabel };
   }
 
+  // Bir işlemin gerçekte hangi bütçe dönemine (YYYY-MM) sayılacağını hesaplar (Ek Ders vb. için [Donem:+1] desteğiyle)
+  function getEffectivePeriodYm(tx, startDay = null) {
+    if (!tx || !tx.due_date) return getCurrentPeriodYm(null, startDay);
+    const baseYm = getCurrentPeriodYm(tx.due_date, startDay);
+    const shift = window.TxMeta ? window.TxMeta.parse(tx).periodShift : 0;
+    return shift ? shiftMonthKey(baseYm, shift) : baseYm;
+  }
+
   function filterByPeriod(transactions, ym, startDay = null) {
     if (ym === 'ALL') return transactions.slice();
-    const range = getPeriodRange(ym, startDay);
-    return transactions.filter((t) => t.due_date >= range.start && t.due_date <= range.end);
+    return transactions.filter((t) => getEffectivePeriodYm(t, startDay) === ym);
   }
 
   // Analizde "Kart Hariç" filtresi (ekstre çift sayımını önlemek için tekil kart harcamalarını çıkarır; ekstre borcu ödemelerini korur)
@@ -146,33 +153,51 @@ window.AnalyticsService = (() => {
     const cutoff = Math.min(31, Math.max(1, Number(card.cutoff_day) || 15));
     const due = Math.min(31, Math.max(1, Number(card.due_day) || 25));
 
-    let endY = ry, endM = rm - 1;
-    if (rd > cutoff) {
-      endM += 1;
-      if (endM > 11) { endM = 0; endY += 1; }
-    }
-    const cycleEnd = clampDate(endY, endM, cutoff);
+    const buildCycle = (year, monthIndex) => {
+      const cEnd = clampDate(year, monthIndex, cutoff);
+      let pY = year, pM = monthIndex - 1;
+      if (pM < 0) { pM = 11; pY -= 1; }
+      const pEnd = clampDate(pY, pM, cutoff);
+      const [py, pm, pd] = pEnd.split('-').map(Number);
+      const sDt = new Date(py, pm - 1, pd + 1);
+      const cStart = `${sDt.getFullYear()}-${String(sDt.getMonth() + 1).padStart(2, '0')}-${String(sDt.getDate()).padStart(2, '0')}`;
 
-    // Başlangıç: önceki dönemin kesim gününün ertesi günü
-    let prevY = endY, prevM = endM - 1;
-    if (prevM < 0) { prevM = 11; prevY -= 1; }
-    const prevEnd = clampDate(prevY, prevM, cutoff);
-    const [py, pm, pd] = prevEnd.split('-').map(Number);
-    const startDt = new Date(py, pm - 1, pd + 1);
-    const cycleStart = `${startDt.getFullYear()}-${String(startDt.getMonth() + 1).padStart(2, '0')}-${String(startDt.getDate()).padStart(2, '0')}`;
+      let dY = year, dM = monthIndex;
+      if (due < cutoff) {
+        dM += 1;
+        if (dM > 11) { dM = 0; dY += 1; }
+      }
+      const dDate = clampDate(dY, dM, due);
+      return { cycleStart: cStart, cycleEnd: cEnd, statementDueDate: dDate };
+    };
 
-    // Son ödeme tarihi
-    let dueY = endY, dueM = endM;
-    if (due < cutoff) {
-      dueM += 1;
-      if (dueM > 11) { dueM = 0; dueY += 1; }
+    // En son kesilmiş dönem (cycleEnd <= todayStr) ve bir sonraki açık (biriken) dönem
+    let closedY = ry, closedM = rm - 1;
+    if (rd < cutoff) {
+      closedM -= 1;
+      if (closedM < 0) { closedM = 11; closedY -= 1; }
     }
-    const statementDueDate = clampDate(dueY, dueM, due);
+    const closedCycle = buildCycle(closedY, closedM);
+
+    let openY = closedY, openM = closedM + 1;
+    if (openM > 11) { openM = 0; openY += 1; }
+    const openCycle = buildCycle(openY, openM);
 
     const cardCur = card.currency || window.CurrencyService.getBaseCurrency();
     const cardTxs = transactions.filter((t) => t.card_id === card.id && t.type === 'expense');
 
+    const hasUnpaidInClosed = cardTxs.some((t) => !t.is_paid && t.due_date <= closedCycle.statementDueDate);
+    const hasPaidInClosed = cardTxs.some((t) => t.is_paid && t.due_date >= closedCycle.cycleStart && t.due_date <= closedCycle.statementDueDate);
+
+    // Kesilmiş ekstrenin ödenmemiş borcu varsa VEYA kesim-son ödeme penceresindeysek (ve ödenmemişse) kesilmiş dönemi baz al!
+    const useClosedCycle = hasUnpaidInClosed || (todayStr <= closedCycle.statementDueDate && !hasPaidInClosed);
+    const activeCycle = useClosedCycle ? closedCycle : openCycle;
+    const cycleStart = activeCycle.cycleStart;
+    const cycleEnd = activeCycle.cycleEnd;
+    let statementDueDate = activeCycle.statementDueDate;
+
     let cycleTotal = 0, cycleUnpaid = 0, pastUnpaid = 0, totalUnpaidDebt = 0, cycleCount = 0;
+    let earliestUnpaidBillDue = null;
 
     const M = window.TxMeta;
     cardTxs.forEach((t) => {
@@ -181,7 +206,12 @@ window.AnalyticsService = (() => {
       const unpaidVal = t.is_paid ? 0 : (meta ? window.CurrencyService.convert(meta.remainingAmount, t.currency, cardCur) : val);
       const isStatementBill = t.category === 'Kredi Kartı' || Boolean(meta && meta.hasStatementDetails);
 
-      if (!t.is_paid) totalUnpaidDebt += unpaidVal;
+      if (!t.is_paid) {
+        totalUnpaidDebt += unpaidVal;
+        if (isStatementBill && (!earliestUnpaidBillDue || t.due_date < earliestUnpaidBillDue)) {
+          earliestUnpaidBillDue = t.due_date;
+        }
+      }
 
       const inActiveCycle = (t.due_date >= cycleStart && t.due_date <= cycleEnd)
         || (isStatementBill && t.due_date > cycleEnd && t.due_date <= statementDueDate);
@@ -194,6 +224,11 @@ window.AnalyticsService = (() => {
         pastUnpaid += unpaidVal;
       }
     });
+
+    // Eğer kartta açık bir ekstre faturası varsa ve son ödeme tarihi daha yakınsa (ör. hafta sonu kayması) onu baz al
+    if (earliestUnpaidBillDue && earliestUnpaidBillDue <= statementDueDate) {
+      statementDueDate = earliestUnpaidBillDue;
+    }
 
     const limit = Number(card.credit_limit) || 0;
     const usedRatio = limit > 0 ? Math.min(100, Math.round((totalUnpaidDebt / limit) * 100)) : 0;
@@ -636,6 +671,7 @@ window.AnalyticsService = (() => {
     getPeriodStartDay,
     getCurrentPeriodYm,
     getPeriodRange,
+    getEffectivePeriodYm,
     filterByPeriod,
     filterForAnalytics,
     summarizeList,

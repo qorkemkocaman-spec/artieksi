@@ -98,20 +98,24 @@ create table if not exists public.custom_categories (
   color text not null default '#10b981'
 );
 
--- 7. Arka Plan Web Push Bildirim Abonelikleri (iOS 16.4+ PWA & Masaüstü)
-create table if not exists public.push_subscriptions (
-  id uuid primary key default gen_random_uuid(),
-  user_id uuid not null references auth.users(id) on delete cascade,
-  endpoint text not null unique,
-  p256dh text not null,
-  auth text not null,
-  reminder_days_before integer not null default 1 check (reminder_days_before between 0 and 7),
-  reminder_hour integer not null default 9 check (reminder_hour between 0 and 23),
-  enabled boolean not null default true,
+
+-- 7. Kişisel Finans Testi & 5 Adımlı Finansal Denge Yolculuğu (Kullanıcı Bazlı Bulut Senkron)
+create table if not exists public.finance_coach_state (
+  user_id uuid primary key references auth.users(id) on delete cascade,
+  test_history jsonb not null default '[]'::jsonb,
+  roadmap_state jsonb not null default '{}'::jsonb,
   updated_at timestamptz not null default now()
 );
 
-create index if not exists idx_push_subs_user on public.push_subscriptions(user_id);
+
+-- 8. Varlıklar, Net Servet Geçmişi & Kategori Harcama Limitleri (v3.6 Grup Bazlı Bulut Senkron)
+create table if not exists public.group_extensions (
+  group_id uuid primary key references public.budget_groups(id) on delete cascade,
+  assets jsonb not null default '[]'::jsonb,
+  category_limits jsonb not null default '{}'::jsonb,
+  net_worth_history jsonb not null default '[]'::jsonb,
+  updated_at timestamptz not null default now()
+);
 
 -- ============================================================
 -- ROW LEVEL SECURITY (RLS) POLİTİKALARI
@@ -122,7 +126,8 @@ alter table public.credit_cards enable row level security;
 alter table public.transactions enable row level security;
 alter table public.savings_goals enable row level security;
 alter table public.custom_categories enable row level security;
-alter table public.push_subscriptions enable row level security;
+alter table public.finance_coach_state enable row level security;
+alter table public.group_extensions enable row level security;
 
 create or replace function public.is_group_member(target_group_id uuid)
 returns boolean
@@ -184,10 +189,18 @@ create policy "cats_all_members" on public.custom_categories
   for all using (public.is_group_member(group_id))
   with check (public.is_group_member(group_id));
 
-drop policy if exists "push_subs_owner" on public.push_subscriptions;
-create policy "push_subs_owner" on public.push_subscriptions
+drop policy if exists "coach_state_owner" on public.finance_coach_state;
+create policy "coach_state_owner" on public.finance_coach_state
   for all using (user_id = auth.uid())
   with check (user_id = auth.uid());
+
+drop policy if exists "group_ext_members" on public.group_extensions;
+create policy "group_ext_members" on public.group_extensions
+  for all using (public.is_group_member(group_id))
+  with check (public.is_group_member(group_id));
+
+
+
 
 -- ============================================================
 -- DAVET KODU İLE ORTAK BÜTÇEYE KATILMA (RPC)
@@ -229,6 +242,8 @@ do $$ begin alter publication supabase_realtime add table public.transactions; e
 do $$ begin alter publication supabase_realtime add table public.savings_goals; exception when duplicate_object then null; end $$;
 do $$ begin alter publication supabase_realtime add table public.credit_cards; exception when duplicate_object then null; end $$;
 do $$ begin alter publication supabase_realtime add table public.custom_categories; exception when duplicate_object then null; end $$;
+do $$ begin alter publication supabase_realtime add table public.finance_coach_state; exception when duplicate_object then null; end $$;
+do $$ begin alter publication supabase_realtime add table public.group_extensions; exception when duplicate_object then null; end $$;
 
 -- ============================================================
 -- TABLO VE FONKSİYON ERİŞİM İZİNLERİ (GRANT)

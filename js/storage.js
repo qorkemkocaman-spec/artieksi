@@ -528,6 +528,21 @@ window.StorageService = (() => {
       }
 
       const isFirstPaid = i === 0 ? Boolean(payload.is_paid) : false;
+      const isFuturePending = i > 0 && Boolean(payload.pendingFutureOnly);
+      let rowAmount = isFuturePending ? 0 : Number(payload.amount);
+      let rowNotes = payload.notes || '';
+      if (isFuturePending && window.TxMeta) {
+        const pm = window.TxMeta.parse(rowNotes);
+        rowNotes = window.TxMeta.compose({
+          cleanNotes: pm.cleanNotes,
+          tags: pm.tags,
+          isPendingAmount: true,
+          paidAmount: 0,
+          partialLogs: [],
+          statementItems: [],
+          periodShift: pm.periodShift
+        });
+      }
       records.push({
         id: uuid(),
         group_id: gid,
@@ -535,7 +550,7 @@ window.StorageService = (() => {
         card_id: payload.card_id || null,
         type: payload.type || 'expense',
         title: payload.title.trim(),
-        amount: Number(payload.amount),
+        amount: rowAmount,
         currency: payload.currency || 'TRY',
         category: payload.category || (payload.type === 'income' ? 'Maaş' : 'Diğer Gider'),
         subcategory: payload.subcategory || '',
@@ -546,7 +561,7 @@ window.StorageService = (() => {
         recurrence: recurrence,
         installment_index: count > 1 ? i + 1 : 1,
         installment_total: count > 1 ? count : 1,
-        notes: payload.notes || '',
+        notes: rowNotes,
         updated_at: new Date().toISOString()
       });
     }
@@ -614,6 +629,83 @@ window.StorageService = (() => {
     notifyChange();
   }
 
+
+  async function extendSeriesWithPending(txId, extraMonths = 11) {
+    const all = migrateMissingGroupIds(KEYS.TX);
+    const idx = all.findIndex((t) => t.id === txId);
+    if (idx < 0) return 0;
+
+    const baseTx = all[idx];
+    const gid = baseTx.group_id || getActiveGroupId();
+    const seriesId = baseTx.series_id || uuid();
+    const nowIso = new Date().toISOString();
+
+    // Mevcut kayda series_id ve aylık tekrar bağla
+    all[idx] = {
+      ...baseTx,
+      series_id: seriesId,
+      recurrence: baseTx.recurrence && baseTx.recurrence !== 'none' ? baseTx.recurrence : 'monthly',
+      updated_at: nowIso
+    };
+
+    const meta = window.TxMeta ? window.TxMeta.parse(all[idx]) : { cleanNotes: '', tags: [], periodShift: 0 };
+    const futureNotes = window.TxMeta
+      ? window.TxMeta.compose({
+          cleanNotes: meta.cleanNotes,
+          tags: meta.tags,
+          isPendingAmount: true,
+          paidAmount: 0,
+          partialLogs: [],
+          statementItems: [],
+          periodShift: meta.periodShift
+        })
+      : '[TutarBekleniyor]';
+
+    const existingDates = new Set(
+      all.filter((t) => t.series_id === seriesId).map((t) => t.due_date)
+    );
+    const created = [];
+    const stepCount = Math.max(1, parseInt(extraMonths, 10) || 11);
+
+    for (let i = 1; i <= stepCount; i++) {
+      const nextDate = addMonthsSafe(baseTx.due_date, i);
+      if (existingDates.has(nextDate)) continue;
+      created.push({
+        id: uuid(),
+        group_id: gid,
+        series_id: seriesId,
+        card_id: baseTx.card_id || null,
+        type: baseTx.type || 'expense',
+        title: baseTx.title,
+        amount: 0,
+        currency: baseTx.currency || 'TRY',
+        category: baseTx.category,
+        subcategory: baseTx.subcategory || '',
+        payment_method: baseTx.payment_method || 'bank',
+        due_date: nextDate,
+        is_paid: false,
+        paid_at: null,
+        recurrence: 'monthly',
+        installment_index: 1,
+        installment_total: 1,
+        notes: futureNotes,
+        updated_at: nowIso
+      });
+    }
+
+    if (!created.length) return 0;
+    all.push(...created);
+    saveAllRaw(KEYS.TX, all);
+
+    if (cloudState.connected && cloudState.group && supabaseClient) {
+      const uid = cloudState.user ? cloudState.user.id : null;
+      const toUpsert = [all[idx], ...created].map((r) => ({ ...r, created_by: uid }));
+      await supabaseClient.from('transactions').upsert(toUpsert);
+    }
+    notifyChange();
+    return created.length;
+  }
+
   async function togglePaid(id) {
     const item = migrateMissingGroupIds(KEYS.TX).find((t) => t.id === id);
     if (!item) return;
@@ -628,7 +720,8 @@ window.StorageService = (() => {
           isPendingAmount: meta.isPendingAmount,
           paidAmount: 0,
           partialLogs: [],
-          statementItems: meta.statementItems
+          statementItems: meta.statementItems,
+          periodShift: meta.periodShift
         });
       }
     }
@@ -653,7 +746,8 @@ window.StorageService = (() => {
         isPendingAmount: false,
         paidAmount: 0,
         partialLogs: [],
-        statementItems: meta.statementItems
+        statementItems: meta.statementItems,
+        periodShift: meta.periodShift
       });
       await updateTransaction(id, { is_paid: true, notes: cleanNotes }, 'single');
       return { completed: true, paidAmount: totalAmt, remaining: 0 };
@@ -666,7 +760,8 @@ window.StorageService = (() => {
       isPendingAmount: meta.isPendingAmount,
       paidAmount: newPaid,
       partialLogs: logs,
-      statementItems: meta.statementItems
+      statementItems: meta.statementItems,
+      periodShift: meta.periodShift
     });
     await updateTransaction(id, { is_paid: false, notes: nextNotes }, 'single');
     return { completed: false, paidAmount: newPaid, remaining: Math.max(0, Number((totalAmt - newPaid).toFixed(2))) };
@@ -2075,6 +2170,7 @@ window.StorageService = (() => {
     getSeriesTransactions,
     addTransaction,
     updateTransaction,
+    extendSeriesWithPending,
     togglePaid,
     recordPartialPayment,
     batchUpdateTransactions,

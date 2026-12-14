@@ -48,6 +48,7 @@
   const stmtDrawerSearch = {};
   let merchantRuleSearchQuery = '';
   let merchantRuleTypeFilter = 'all';
+  let pendingModalScope = 'month';
   let pinUnlocked = false;
   let pinFlowMode = 'unlock'; // 'unlock' | 'setup1' | 'setup2' | 'disable'
   let pinBuffer = '';
@@ -910,7 +911,7 @@
       filtered.sort((a, b) => b.due_date.localeCompare(a.due_date));
       const grouped = {};
       filtered.forEach((tx) => {
-        const ym = A.getMonthKey(tx.due_date);
+        const ym = A.getEffectivePeriodYm(tx);
         if (!grouped[ym]) grouped[ym] = [];
         grouped[ym].push(tx);
       });
@@ -1195,6 +1196,12 @@
       ? `<span class="pill pill-pending-amt">⏳ Tutar Bekleniyor</span>`
       : '';
 
+    const shiftPill = meta.periodShift === 1
+      ? `<span class="pill pill-info">⏭️ Sonraki dönem</span>`
+      : meta.periodShift === -1
+        ? `<span class="pill pill-info">⏮️ Önceki dönem</span>`
+        : '';
+
     let partialPill = '';
     if (meta.isPartiallyPaid) {
       const pPct = Math.min(99, Math.round((meta.paidAmount / tx.amount) * 100));
@@ -1235,6 +1242,7 @@
             ${stmtPill}
             ${instHtml}
             ${pendingPill}
+            ${shiftPill}
             ${partialPill}
             ${tagsHtml}
           </div>
@@ -1288,7 +1296,8 @@
           isPendingAmount: meta.isPendingAmount,
           paidAmount: meta.paidAmount,
           partialLogs: meta.partialLogs,
-          statementItems: items
+          statementItems: items,
+          periodShift: meta.periodShift
         });
 
         await S.updateTransaction(txId, { notes: nextNotes });
@@ -1445,10 +1454,12 @@
       const cyc = A.getCardCycleSummary(card, txs);
       const cur = cyc.cardCur;
       const dueBadge = cyc.daysToDue < 0
-        ? `Son ödeme geçti!`
+        ? `${Math.abs(cyc.daysToDue)} gün gecikti!`
         : cyc.daysToDue === 0
           ? `Son ödeme BUGÜN`
-          : `Son ödemeye ${cyc.daysToDue} gün`;
+          : cyc.daysToDue === 1
+            ? `Son ödeme YARIN`
+            : `Son ödemeye ${cyc.daysToDue} gün`;
       return `
         <div class="cc-card" style="background:linear-gradient(135deg, ${card.color} 0%, #0f172a 120%);">
           <div class="cc-top">
@@ -1479,7 +1490,7 @@
           </div>
 
           <div class="cc-actions">
-            <button type="button" class="cc-btn solid" data-pay-cycle="${card.id}" data-cycle-end="${cyc.cycleEnd}">✓ Ekstreyi Ödedim</button>
+            <button type="button" class="cc-btn solid" data-pay-cycle="${card.id}" data-cycle-end="${cyc.statementDueDate}">✓ Ekstreyi Ödedim</button>
             <button type="button" class="cc-btn" data-card-txs="${card.id}">Harcamalar</button>
             <button type="button" class="cc-btn" data-edit-card="${card.id}">Düzenle</button>
           </div>
@@ -1798,13 +1809,17 @@
 
   // ==================== TUTAR BEKLENİYOR SERİ GÜNCELLEME MODALI ====================
   function openPendingAmountModal() {
+    pendingModalScope = txScope === 'all' ? 'upcoming' : 'month';
+    document.querySelectorAll('#pendingScopeControl .seg-btn').forEach((b) => {
+      b.classList.toggle('active', b.dataset.pscope === pendingModalScope);
+    });
     renderPendingAmountModalList();
     $('pendingAmountModal').classList.add('open');
   }
 
   function renderPendingAmountModalList() {
     const txs = S.getLocalTransactions();
-    const periodItems = txScope === 'all' ? txs : A.filterByPeriod(txs, currentYm);
+    const periodItems = pendingModalScope === 'upcoming' ? txs : A.filterByPeriod(txs, currentYm);
     const includeOne = Boolean($('chkIncludeOneTl').checked);
 
     const list = periodItems.filter((t) => {
@@ -1817,22 +1832,27 @@
     $('lblPendingModalCount').textContent = `${list.length} kayıt`;
     const box = $('pendingAmountList');
     if (!list.length) {
-      box.innerHTML = `<div class="empty-state" style="padding:18px;">Bu dönemde bekleyen değişken tutar kaydı bulunmuyor.</div>`;
+      box.innerHTML = `<div class="empty-state" style="padding:18px;">${pendingModalScope === 'upcoming' ? 'Hiçbir dönemde bekleyen değişken tutar kaydı bulunmuyor.' : 'Bu dönemde bekleyen tutar yok. Gelecek ayları görmek için yukarıdan "Tüm Aylar" sekmesine dokunabilirsiniz.'}</div>`;
       return;
     }
 
-    box.innerHTML = list.map((t) => `
-      <div class="hist-row" style="gap:10px;">
-        <div style="min-width:0; flex:1;">
-          <div style="font-weight:800; font-size:13.5px;">${escapeHtml(t.title)}</div>
-          <div class="hint-text" style="margin:0;">${t.due_date.slice(8,10)}.${t.due_date.slice(5,7)}.${t.due_date.slice(0,4)} · ${escapeHtml(t.category)} · ${t.type === 'income' ? 'Gelir' : 'Gider'}</div>
+    box.innerHTML = list.map((t) => {
+      const effYm = A.getEffectivePeriodYm(t);
+      const effLabel = A.formatMonthLabel(effYm, false);
+      const shiftTag = M.parse(t).periodShift === 1 ? ' · ⏭️ Sonraki dönem' : '';
+      return `
+        <div class="hist-row" style="gap:10px;">
+          <div style="min-width:0; flex:1;">
+            <div style="font-weight:800; font-size:13.5px;">${escapeHtml(t.title)}</div>
+            <div class="hint-text" style="margin:0;">${t.due_date.slice(8,10)}.${t.due_date.slice(5,7)}.${t.due_date.slice(0,4)} (${effLabel}) · ${escapeHtml(t.category)} · ${t.type === 'income' ? 'Gelir' : 'Gider'}${shiftTag}</div>
+          </div>
+          <div style="display:flex; align-items:center; gap:5px;">
+            <input type="number" step="any" min="0" data-pending-input="${t.id}" placeholder="Tutar girin" value="${Number(t.amount) > 1 ? t.amount : ''}" class="form-control num" style="width:108px; padding:6px 8px; font-size:13.5px; font-weight:800;" />
+            <span style="font-size:12px; font-weight:700; color:var(--text-muted);">${window.CURRENCY_META[t.currency]?.symbol || t.currency}</span>
+          </div>
         </div>
-        <div style="display:flex; align-items:center; gap:5px;">
-          <input type="number" step="0.01" min="0" data-pending-input="${t.id}" placeholder="${t.amount}" value="${Number(t.amount) > 1 ? t.amount : ''}" class="form-control num" style="width:108px; padding:6px 8px; font-size:13.5px; font-weight:800;" />
-          <span style="font-size:12px; font-weight:700; color:var(--text-muted);">${window.CURRENCY_META[t.currency]?.symbol || t.currency}</span>
-        </div>
-      </div>
-    `).join('');
+      `;
+    }).join('');
   }
 
   // ==================== KATEGORİ HARCAMA LİMİTLERİ MODALI ====================
@@ -3292,6 +3312,10 @@
     $('txCurrency').value = C.getBaseCurrency();
     $('txDate').value = opts.date || S.todayISO();
     $('txPendingAmount').checked = false;
+    $('txPendingHint').style.display = 'none';
+    $('txPendingExtendWrap').style.display = 'none';
+    $('txPendingExtendFuture').checked = false;
+    $('txPeriodShift').value = '0';
     $('txTags').value = '';
     if ($('txStmtInfoSlot')) $('txStmtInfoSlot').style.display = 'none';
     $('txPartialBox').style.display = 'none';
@@ -3414,6 +3438,12 @@
     populateCardSelect(tx.card_id || '');
     const meta = M.parse(tx);
     $('txPendingAmount').checked = meta.isPendingAmount;
+    $('txPeriodShift').value = String(meta.periodShift || 0);
+    const seriesItems = tx.series_id ? S.getSeriesTransactions(tx.series_id) : [];
+    const hasFutureInSeries = seriesItems.some((s) => s.due_date > tx.due_date);
+    $('txPendingHint').style.display = meta.isPendingAmount ? 'block' : 'none';
+    $('txPendingExtendWrap').style.display = (meta.isPendingAmount && !hasFutureInSeries) ? 'flex' : 'none';
+    $('txPendingExtendFuture').checked = false;
     $('txTags').value = meta.tags.map((t) => `#${t}`).join(' ');
     $('txNotes').value = meta.cleanNotes;
     if ($('txStmtInfoSlot')) {
@@ -3751,7 +3781,26 @@
     $('txMethod').addEventListener('change', toggleCardPickerVisibility);
 
     $('txPendingAmount').addEventListener('change', (e) => {
-      if (e.target.checked && !$('txAmount').value) $('txAmount').value = '0';
+      const checked = Boolean(e.target.checked);
+      const editId = $('txId').value;
+      $('txPendingHint').style.display = checked ? 'block' : 'none';
+      if (checked && !$('txAmount').value) $('txAmount').value = '0';
+
+      if (!editId) {
+        // Yeni kayıtta "Tutar Bekleniyor" açılırsa otomatik Aylık Tekrar (12 ay) seçilir
+        if (checked && $('txRecurrence').value === 'none') {
+          $('txRecurrence').value = 'monthly';
+        }
+        $('txPendingExtendWrap').style.display = 'none';
+      } else {
+        const curTx = S.getLocalTransactions().find((t) => t.id === editId);
+        const sItems = curTx && curTx.series_id ? S.getSeriesTransactions(curTx.series_id) : [];
+        const hasFuture = sItems.some((s) => s.due_date > curTx.due_date);
+        $('txPendingExtendWrap').style.display = (checked && !hasFuture) ? 'flex' : 'none';
+        if (checked && !hasFuture) {
+          $('txPendingExtendFuture').checked = true;
+        }
+      }
     });
 
     $('btnAddPartialPayment').addEventListener('click', async () => {
@@ -3799,13 +3848,24 @@
           }
         }
 
+        const periodShiftVal = parseInt($('txPeriodShift').value, 10) || 0;
+        const recurrenceVal = $('txRecurrence').value;
+        const instTotalVal = parseInt($('txInstallments').value, 10) || 1;
+        const isCreatingSeries = !id && (recurrenceVal !== 'none' || instTotalVal > 1);
+        const extendFutureChecked = Boolean(id && isPending && $('txPendingExtendWrap').style.display !== 'none' && $('txPendingExtendFuture').checked);
+
+        // İlk ay için gerçek bir tutar girildiyse (> 1 ₺) ve gelecek aylar oluşturuluyorsa ilk ay normal kalır, sonraki aylar Tutar Bekleniyor olur
+        const pendingFutureOnly = isPending && safeAmt > 1 && (isCreatingSeries || extendFutureChecked);
+        const markCurrentPending = isPending && !isPaidNow && !pendingFutureOnly;
+
         const composedNotes = M.compose({
           cleanNotes: $('txNotes').value,
           tags: M.parseTagList($('txTags').value),
-          isPendingAmount: isPending && !isPaidNow,
+          isPendingAmount: markCurrentPending,
           paidAmount: isPaidNow ? 0 : prevPaid,
           partialLogs: isPaidNow ? [] : prevLogs,
-          statementItems: existingMeta ? existingMeta.statementItems : []
+          statementItems: existingMeta ? existingMeta.statementItems : [],
+          periodShift: periodShiftVal
         });
 
         const payload = {
@@ -3818,19 +3878,29 @@
           due_date: $('txDate').value,
           payment_method: $('txMethod').value,
           card_id: ($('txCardPickerBox').style.display !== 'none') ? ($('txCardId').value || null) : null,
-          recurrence: $('txRecurrence').value,
-          installment_total: parseInt($('txInstallments').value, 10) || 1,
+          recurrence: recurrenceVal,
+          installment_total: instTotalVal,
           notes: composedNotes,
-          is_paid: isPaidNow
+          is_paid: isPaidNow,
+          pendingFutureOnly
         };
 
         if (id) {
           const scope = $('txSeriesId').value ? $('txEditScope').value : 'single';
           await S.updateTransaction(id, payload, scope);
-          showToast('Kayıt güncellendi');
+          if (extendFutureChecked) {
+            const added = await S.extendSeriesWithPending(id, 11);
+            showToast(added ? `Kayıt güncellendi ve sonraki ${added} ay “Tutar Bekleniyor” olarak eklendi!` : 'Kayıt güncellendi');
+          } else {
+            showToast('Kayıt güncellendi');
+          }
         } else {
           const created = await S.addTransaction(payload);
-          showToast(created.length > 1 ? `${created.length} taksit/tekrar oluşturuldu` : 'Kayıt eklendi');
+          if (created.length > 1 && isPending) {
+            showToast(`${created.length} aylık kayıt oluşturuldu — gelecek aylar “Tutar Bekleniyor” olarak eklendi!`);
+          } else {
+            showToast(created.length > 1 ? `${created.length} taksit/tekrar oluşturuldu` : 'Kayıt eklendi');
+          }
         }
         $('txModal').classList.remove('open');
       } catch (err) {
@@ -4257,7 +4327,7 @@
         const tx = all.find((t) => t.id === id);
         if (!tx) return null;
         const meta = M.parse(tx);
-        const notes = M.compose({ cleanNotes: meta.cleanNotes, tags: meta.tags, isPendingAmount: false, paidAmount: 0, partialLogs: [], statementItems: meta.statementItems });
+        const notes = M.compose({ cleanNotes: meta.cleanNotes, tags: meta.tags, isPendingAmount: false, paidAmount: 0, partialLogs: [], statementItems: meta.statementItems, periodShift: meta.periodShift });
         return { id, is_paid: true, notes };
       }).filter(Boolean);
       const cnt = await S.batchUpdateTransactions(patches);
@@ -4311,6 +4381,15 @@
     });
 
     // Bekleyen Tutarlar Seri Güncelleme
+    document.querySelectorAll('#pendingScopeControl .seg-btn').forEach((b) => {
+      b.addEventListener('click', () => {
+        pendingModalScope = b.dataset.pscope || 'month';
+        document.querySelectorAll('#pendingScopeControl .seg-btn').forEach((x) => {
+          x.classList.toggle('active', x.dataset.pscope === pendingModalScope);
+        });
+        renderPendingAmountModalList();
+      });
+    });
     $('chkIncludeOneTl').addEventListener('change', renderPendingAmountModalList);
     $('btnSavePendingBatch').addEventListener('click', async () => {
       const inputs = $('pendingAmountList').querySelectorAll('[data-pending-input]');
@@ -4330,7 +4409,8 @@
           isPendingAmount: false,
           paidAmount: meta.paidAmount,
           partialLogs: meta.partialLogs,
-          statementItems: meta.statementItems
+          statementItems: meta.statementItems,
+          periodShift: meta.periodShift
         });
         patches.push({ id: tx.id, amount: num, notes: nextNotes });
       });
@@ -4645,7 +4725,8 @@
               isPendingAmount: false,
               paidAmount: markPaid ? 0 : prevMeta.paidAmount,
               partialLogs: markPaid ? [] : prevMeta.partialLogs,
-              statementItems
+              statementItems,
+              periodShift: prevMeta.periodShift
             });
             await S.updateTransaction(linkId, {
               title: stmtTitle,

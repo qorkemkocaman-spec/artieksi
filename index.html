@@ -764,9 +764,18 @@
           </div>
         </div>
 
-        <div class="form-group" style="display:flex; align-items:center; gap:8px; margin-top:-4px;">
-          <input id="txPendingAmount" type="checkbox" style="width:17px; height:17px; accent-color:#f59e0b;" />
-          <label for="txPendingAmount" style="margin:0; font-size:13px; color:var(--text);">⏳ Tutar Bekleniyor (Ekstre / değişken tutar olarak işaretle)</label>
+        <div class="form-group" style="margin-top:-4px;">
+          <div style="display:flex; align-items:center; gap:8px;">
+            <input id="txPendingAmount" type="checkbox" style="width:17px; height:17px; accent-color:#f59e0b;" />
+            <label for="txPendingAmount" style="margin:0; font-size:13px; color:var(--text);">⏳ Değişken Tutar / Sonraki Aylar Tutar Bekleniyor</label>
+          </div>
+          <div id="txPendingHint" class="hint-text" style="display:none; margin-top:4px; color:#d97706;">
+            İlk ayın tutarını girdiyseniz o ay korunur; önümüzdeki aylar otomatik <strong>Tutar Bekleniyor</strong> olarak oluşturulur.
+          </div>
+          <div id="txPendingExtendWrap" style="display:none; align-items:center; gap:8px; margin-top:6px; padding:7px 9px; background:rgba(245,158,11,0.10); border-radius:8px;">
+            <input id="txPendingExtendFuture" type="checkbox" style="width:16px; height:16px; accent-color:#f59e0b;" />
+            <label for="txPendingExtendFuture" style="margin:0; font-size:12.5px; color:var(--text); font-weight:600;">Sonraki 11 ay için de “Tutar Bekleniyor” kaydı oluştur</label>
+          </div>
         </div>
 
         <div class="form-row">
@@ -800,6 +809,17 @@
         <div id="txCardPickerBox" class="form-group">
           <label id="lblTxCardPicker">Hangi Kredi Kartı? (Ekstre takibi için)</label>
           <select id="txCardId" class="form-control"></select>
+        </div>
+
+        <!-- Bütçe / Maaş Dönemi Eşleştirmesi (Örn: Ayın 5-10'unda yatan Ek Ders → 15'i Maaş Dönemine dahil et) -->
+        <div class="form-group">
+          <label>Bütçe Dönemi (Maaş Dönemi Eşleştirmesi)</label>
+          <select id="txPeriodShift" class="form-control">
+            <option value="0">Otomatik (İşlem tarihine göre)</option>
+            <option value="1">⏭️ Sonraki Maaş Dönemine Dahil Et (Örn: 5–10’u Ek Ders → 15’i Dönemi)</option>
+            <option value="-1">⏮️ Önceki Maaş Dönemine Dahil Et</option>
+          </select>
+          <div class="hint-text">Takvimde gerçek ödeme gününde görünür, bütçe ve analizde seçtiğiniz döneme sayılır.</div>
         </div>
 
         <div id="txRecurrenceBox">
@@ -1125,6 +1145,10 @@
       <div class="modal-header">
         <h3>⏳ Bekleyen Tutarları Hızlı Güncelle</h3>
         <button class="icon-close" data-close="pendingAmountModal">×</button>
+      </div>
+      <div class="seg-control" id="pendingScopeControl" style="margin-bottom:8px;">
+        <button type="button" class="seg-btn active" data-pscope="month">Bu Dönem</button>
+        <button type="button" class="seg-btn" data-pscope="upcoming">Tüm Aylar (Gelecek Dahil)</button>
       </div>
       <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:10px;">
         <label style="display:flex; align-items:center; gap:7px; font-size:12.5px; font-weight:700; cursor:pointer; margin:0;">

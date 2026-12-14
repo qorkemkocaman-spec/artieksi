@@ -5,6 +5,7 @@ window.TxMeta = (() => {
   const PARTIAL_RE = /\[Kismi:([0-9]+(?:\.[0-9]+)?)\]/i;
   const PARTIAL_LOG_RE = /\[KismiLog:([^\]]*)\]/i;
   const STMT_DETAIL_RE = /\[EkstreDetay:([A-Za-z0-9+/=_-]+)\]/;
+  const PERIOD_SHIFT_RE = /\[Donem:([+-]?1)\]/i;
   const TAG_RE = /(?:^|\s)#([A-Za-zÇĞİÖŞÜçğıöşü0-9_-]{1,28})/g;
 
   function toBase64Utf8(str) {
@@ -150,9 +151,17 @@ window.TxMeta = (() => {
       statementItems = decodeStatementItems(sm[1]);
     }
 
+    let periodShift = 0;
+    const psm = raw.match(PERIOD_SHIFT_RE);
+    if (psm && psm[1]) {
+      const sv = parseInt(psm[1], 10);
+      if (sv === 1 || sv === -1) periodShift = sv;
+    }
+
     // Metadata bloklarını çıkarıp etiketleri ve temiz notu ayır
     const stripped = raw
       .replace(STMT_DETAIL_RE, ' ')
+      .replace(PERIOD_SHIFT_RE, ' ')
       .replace(PENDING_RE, ' ')
       .replace(PARTIAL_RE, ' ')
       .replace(PARTIAL_LOG_RE, ' ');
@@ -189,14 +198,16 @@ window.TxMeta = (() => {
       isPartiallyPaid,
       partialLogs,
       statementItems,
-      hasStatementDetails: statementItems.length > 0
+      hasStatementDetails: statementItems.length > 0,
+      periodShift
     };
   }
 
-  function compose({ cleanNotes = '', tags = [], isPendingAmount = false, paidAmount = 0, partialLogs = [], statementItems = [] }) {
+  function compose({ cleanNotes = '', tags = [], isPendingAmount = false, paidAmount = 0, partialLogs = [], statementItems = [], periodShift = 0 }) {
     const parts = [];
     const note = String(cleanNotes || '')
       .replace(STMT_DETAIL_RE, ' ')
+      .replace(PERIOD_SHIFT_RE, ' ')
       .replace(PENDING_RE, ' ')
       .replace(PARTIAL_RE, ' ')
       .replace(PARTIAL_LOG_RE, ' ')
@@ -226,6 +237,10 @@ window.TxMeta = (() => {
         .join('|');
       if (logStr) parts.push(`[KismiLog:${logStr}]`);
     }
+
+    const shiftVal = parseInt(periodShift, 10) || 0;
+    if (shiftVal === 1) parts.push('[Donem:+1]');
+    else if (shiftVal === -1) parts.push('[Donem:-1]');
 
     if (Array.isArray(statementItems) && statementItems.length) {
       const b64 = encodeStatementItems(statementItems);
