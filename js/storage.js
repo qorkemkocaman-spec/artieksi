@@ -532,7 +532,7 @@ window.StorageService = (() => {
         id: uuid(),
         group_id: gid,
         series_id: seriesId,
-        card_id: payload.payment_method === 'card' && payload.card_id ? payload.card_id : null,
+        card_id: payload.card_id || null,
         type: payload.type || 'expense',
         title: payload.title.trim(),
         amount: Number(payload.amount),
@@ -583,9 +583,7 @@ window.StorageService = (() => {
 
       if (matchSingle || matchFuture) {
         const nextMethod = updates.payment_method !== undefined ? updates.payment_method : item.payment_method;
-        const nextCardId = nextMethod === 'card'
-          ? (updates.card_id !== undefined ? (updates.card_id || null) : item.card_id)
-          : null;
+        const nextCardId = updates.card_id !== undefined ? (updates.card_id || null) : item.card_id;
 
         all[i] = {
           ...item,

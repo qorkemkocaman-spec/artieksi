@@ -75,11 +75,14 @@ window.AnalyticsService = (() => {
     return transactions.filter((t) => t.due_date >= range.start && t.due_date <= range.end);
   }
 
-  // Analizde "Kart Hariç" filtresi (kredi kartıyla yapılan gider harcamalarını çıkarır)
+  // Analizde "Kart Hariç" filtresi (ekstre çift sayımını önlemek için tekil kart harcamalarını çıkarır; ekstre borcu ödemelerini korur)
   function filterForAnalytics(transactions, excludeCard = false) {
     if (!excludeCard) return transactions;
+    const M = window.TxMeta;
     return transactions.filter((t) => {
       if (t.type !== 'expense') return true;
+      const isStatementBill = t.category === 'Kredi Kartı' || Boolean(M && M.parse(t).hasStatementDetails);
+      if (isStatementBill) return true;
       return !(t.payment_method === 'card' || Boolean(t.card_id));
     });
   }
@@ -171,16 +174,24 @@ window.AnalyticsService = (() => {
 
     let cycleTotal = 0, cycleUnpaid = 0, pastUnpaid = 0, totalUnpaidDebt = 0, cycleCount = 0;
 
+    const M = window.TxMeta;
     cardTxs.forEach((t) => {
       const val = window.CurrencyService.convert(t.amount, t.currency, cardCur);
-      if (!t.is_paid) totalUnpaidDebt += val;
+      const meta = M ? M.parse(t) : null;
+      const unpaidVal = t.is_paid ? 0 : (meta ? window.CurrencyService.convert(meta.remainingAmount, t.currency, cardCur) : val);
+      const isStatementBill = t.category === 'Kredi Kartı' || Boolean(meta && meta.hasStatementDetails);
 
-      if (t.due_date >= cycleStart && t.due_date <= cycleEnd) {
+      if (!t.is_paid) totalUnpaidDebt += unpaidVal;
+
+      const inActiveCycle = (t.due_date >= cycleStart && t.due_date <= cycleEnd)
+        || (isStatementBill && t.due_date > cycleEnd && t.due_date <= statementDueDate);
+
+      if (inActiveCycle) {
         cycleTotal += val;
         cycleCount++;
-        if (!t.is_paid) cycleUnpaid += val;
+        if (!t.is_paid) cycleUnpaid += unpaidVal;
       } else if (t.due_date < cycleStart && !t.is_paid) {
-        pastUnpaid += val;
+        pastUnpaid += unpaidVal;
       }
     });
 

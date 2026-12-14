@@ -796,9 +796,9 @@
           </div>
         </div>
 
-        <!-- Kredi Kartı Seçici (Sadece Kart seçiliyken görünür) -->
+        <!-- Kredi Kartı Seçici (Kart harcamaları ve Kredi Kartı ekstre ödemeleri için) -->
         <div id="txCardPickerBox" class="form-group">
-          <label>Hangi Kredi Kartı? (Ekstre takibi için)</label>
+          <label id="lblTxCardPicker">Hangi Kredi Kartı? (Ekstre takibi için)</label>
           <select id="txCardId" class="form-control"></select>
         </div>
 
@@ -1394,8 +1394,9 @@
           <div class="form-group">
             <label>Ödeme Yöntemi</label>
             <select id="csvPayMethod" class="form-control">
-              <option value="card">💳 Kredi Kartı</option>
               <option value="bank">🏦 Banka / EFT</option>
+              <option value="auto">⚡ Otomatik Talimat</option>
+              <option value="card">💳 Kredi Kartı</option>
               <option value="cash">💵 Nakit</option>
             </select>
           </div>

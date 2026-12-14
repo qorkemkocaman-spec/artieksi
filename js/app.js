@@ -2011,9 +2011,10 @@
   function syncCsvImportModeUI() {
     const isStmtMode = $('csvImportMode').value === 'statement';
     const isCardMethod = $('csvPayMethod').value === 'card';
-    const isNewCard = isCardMethod && $('csvCardId').value === '__NEW__';
+    const allowCardLink = isStmtMode || isCardMethod;
+    const isNewCard = allowCardLink && $('csvCardId').value === '__NEW__';
 
-    $('csvCardSelectWrap').style.display = isCardMethod ? 'block' : 'none';
+    $('csvCardSelectWrap').style.display = allowCardLink ? 'block' : 'none';
     $('csvNewCardBox').style.display = isNewCard ? 'block' : 'none';
     $('csvStatementSummaryBox').style.display = isStmtMode ? 'block' : 'none';
 
@@ -2093,16 +2094,19 @@
 
     if (isAutoFormat) {
       if (parsed.sourceKind === 'pdf') $('selPdfDocType').value = parsed.docType || 'card';
-      $('csvPayMethod').value = parsed.docType === 'card' ? 'card' : 'bank';
-      $('csvSignMode').value = 'signed';
+      // Ekstre borcu bankadan EFT/Havale ile ödenir; tekil satır modunda kart harcaması seçilebilir
       $('csvImportMode').value = parsed.docType === 'card' ? 'statement' : 'individual';
+      $('csvPayMethod').value = 'bank';
+      $('csvSignMode').value = 'signed';
     } else {
       $('csvImportMode').value = 'statement';
+      $('csvPayMethod').value = 'bank';
     }
 
-    if (matchedCard) {
+    const canLinkCard = $('csvImportMode').value === 'statement' || $('csvPayMethod').value === 'card';
+    if (matchedCard && canLinkCard) {
       $('csvCardId').value = matchedCard.id;
-    } else if ($('csvPayMethod').value === 'card' && (parsed.statementCardLast4 || parsed.bankName)) {
+    } else if (canLinkCard && (parsed.statementCardLast4 || parsed.bankName)) {
       $('csvCardId').value = '__NEW__';
     } else {
       $('csvCardId').value = '';
@@ -2313,7 +2317,7 @@
       expenseCategory: $('csvDefaultCat').value || 'Kredi Kartı',
       incomeCategory: 'Diğer Gelir',
       paymentMethod: payMethod,
-      cardId: (payMethod === 'card' && $('csvCardId').value && $('csvCardId').value !== '__NEW__') ? $('csvCardId').value : null,
+      cardId: (($('csvImportMode').value === 'statement' || payMethod === 'card') && $('csvCardId').value && $('csvCardId').value !== '__NEW__') ? $('csvCardId').value : null,
       autoCategory: Boolean($('csvAutoCategory').checked),
       tags: M.parseTagList($('csvDefaultTags').value),
       markPaid: Boolean($('csvMarkPaid').checked)
@@ -3217,8 +3221,18 @@
   }
 
   function toggleCardPickerVisibility() {
-    const show = modalTxType === 'expense' && $('txMethod').value === 'card';
+    const methodVal = $('txMethod').value;
+    const catVal = $('txCategory') ? $('txCategory').value : '';
+    const hasLinkedCard = Boolean($('txCardId') && $('txCardId').value);
+    const hasStmtInfo = Boolean($('txStmtInfoSlot') && $('txStmtInfoSlot').style.display !== 'none');
+    const isCardCategory = catVal === 'Kredi Kartı';
+    const show = modalTxType === 'expense' && (methodVal === 'card' || isCardCategory || hasLinkedCard || hasStmtInfo);
     $('txCardPickerBox').style.display = show ? 'block' : 'none';
+    if ($('lblTxCardPicker')) {
+      $('lblTxCardPicker').textContent = methodVal === 'card'
+        ? 'Hangi Kredi Kartı? (Harcama takibi için)'
+        : 'İlgili Kredi Kartı (Ekstre borcu hangi karta ait?)';
+    }
   }
 
   function setModalTxType(type) {
@@ -3414,6 +3428,7 @@
     $('txPaid').checked = Boolean(tx.is_paid);
     $('txEditScope').value = 'single';
 
+    toggleCardPickerVisibility();
     renderTxTagSuggestions();
     renderTxPartialSection(tx);
     renderSeriesHistoryPanel(tx.series_id, tx.id);
@@ -3729,7 +3744,10 @@
     document.querySelectorAll('[data-txtype]').forEach((b) => {
       b.addEventListener('click', () => setModalTxType(b.dataset.txtype));
     });
-    $('txCategory').addEventListener('change', (e) => updateSubcategorySelect(modalTxType, e.target.value));
+    $('txCategory').addEventListener('change', (e) => {
+      updateSubcategorySelect(modalTxType, e.target.value);
+      toggleCardPickerVisibility();
+    });
     $('txMethod').addEventListener('change', toggleCardPickerVisibility);
 
     $('txPendingAmount').addEventListener('change', (e) => {
@@ -3799,7 +3817,7 @@
           subcategory: $('txSubcategory').value,
           due_date: $('txDate').value,
           payment_method: $('txMethod').value,
-          card_id: $('txMethod').value === 'card' ? ($('txCardId').value || null) : null,
+          card_id: ($('txCardPickerBox').style.display !== 'none') ? ($('txCardId').value || null) : null,
           recurrence: $('txRecurrence').value,
           installment_total: parseInt($('txInstallments').value, 10) || 1,
           notes: composedNotes,
@@ -4392,7 +4410,17 @@
     // Banka Ekstresi PDF / HTML / Excel / CSV İçe Aktarma
     $('btnOpenCsvImport').addEventListener('click', openCsvImportModal);
 
-    $('csvImportMode').addEventListener('change', syncCsvImportModeUI);
+    $('csvImportMode').addEventListener('change', () => {
+      if (csvParsedData && csvParsedData.docType === 'card') {
+        if ($('csvImportMode').value === 'statement' && $('csvPayMethod').value === 'card') {
+          $('csvPayMethod').value = 'bank';
+        } else if ($('csvImportMode').value === 'individual' && $('csvPayMethod').value === 'bank') {
+          $('csvPayMethod').value = 'card';
+        }
+      }
+      syncCsvImportModeUI();
+      refreshCsvPreview();
+    });
 
     $('csvStmtDueDate').addEventListener('change', () => {
       populateExistingStatementLinkOptions($('csvStmtDueDate').value);
@@ -4542,13 +4570,14 @@
       const payMethod = $('csvPayMethod').value || 'card';
 
       try {
-        // Eğer "Yeni kredi kartı olarak ekle" seçildiyse önce kartı oluştur ve buluta kaydet
-        let resolvedCardId = (payMethod === 'card' && $('csvCardId').value && $('csvCardId').value !== '__NEW__')
+        // Tek Ekstre modunda ödeme yöntemi Banka/EFT olsa bile bağlı kredi kartı kaydedilir (veya yeni kart oluşturulur)
+        const allowCardLink = importMode === 'statement' || payMethod === 'card';
+        let resolvedCardId = (allowCardLink && $('csvCardId').value && $('csvCardId').value !== '__NEW__')
           ? $('csvCardId').value
           : null;
         let createdCard = null;
 
-        if (payMethod === 'card' && $('csvCardId').value === '__NEW__') {
+        if (allowCardLink && $('csvCardId').value === '__NEW__') {
           const newCardName = $('csvNewCardName').value.trim();
           if (!newCardName) {
             $('csvNewCardName').focus();
@@ -4642,7 +4671,7 @@
               amount: stmtAmount,
               currency: C.getBaseCurrency(),
               category: 'Kredi Kartı',
-              subcategory: '',
+              subcategory: 'Ekstre Ödemesi',
               payment_method: payMethod,
               due_date: stmtDueDate,
               is_paid: markPaid,
