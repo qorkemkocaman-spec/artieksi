@@ -819,6 +819,10 @@ window.ExtensionsService = (() => {
     let s = String(raw || '').trim();
     if (!s) return NaN;
     let negative = false;
+    if (/\(-\)\s*$/.test(s)) {
+      negative = true;
+      s = s.replace(/\(-\)\s*$/, '').trim();
+    }
     if (s.startsWith('(') && s.endsWith(')')) {
       negative = true;
       s = s.slice(1, -1);
@@ -886,10 +890,12 @@ window.ExtensionsService = (() => {
   // Hem Türkçe (2.659,96) hem İngilizce/QNB (2,659.96) kuruşlu tutar biçimlerini eşleştirir
   const ANY_AMT_STR = '(?:\\d{1,3}(?:\\.\\d{3})+,\\d{2}|\\d{1,3}(?:,\\d{3})+\\.\\d{2}|\\d+[.,]\\d{2})(?![.,\\d])';
   const ANY_AMT_RE = new RegExp('(' + ANY_AMT_STR + ')');
-  const SIGNED_AMT_RE = new RegExp('([+-]?\\s*' + ANY_AMT_STR + ')');
+  const SIGNED_AMT_RE = new RegExp('([+-]?\\s*' + ANY_AMT_STR + '(?:\\s*\\([+-]\\))?)');
 
-  const REPAYMENT_ONLY_RE = /(hesaptan\s*aktarım|hesaptan\s*aktarim|hesaptan\s*ödeme|hesaptan\s*odeme|kredi\s*kartı\s*borç\s*ödeme|kredi\s*karti\s*borc\s*odeme|borç\s*ödeme|borc\s*odeme|ödeme\s*[-–]\s*enpara|odeme\s*[-–]\s*enpara|ödeme\s*[-–]\s*internet|odeme\s*[-–]\s*internet|otomatik\s*ödeme|kart\s*ödeme|şube[- ]*hesaptan|sube[- ]*hesaptan|teşekkür\s*ederiz|tesekkur\s*ederiz|tesekk[üu\s]?r\s*ederiz|deme\s*[-–]\s*tesekk|eft.*kart|havale.*kart|atm.*ödeme|gişe.*ödeme)/i;
-  const REFUND_ONLY_RE = /(iade|iptal|satis\s*iade|satış\s*iade|nakit\s*iade|ücret\s*iptal|ucret\s*iptal|hediye\s*para|al[şs\s]?v\s*ind)/i;
+  const REPAYMENT_ONLY_RE = /(hesaptan\s*aktarım|hesaptan\s*aktarim|hesaptan\s*ödeme|hesaptan\s*odeme|kredi\s*kartı\s*borç\s*ödeme|kredi\s*karti\s*borc\s*odeme|borç\s*ödeme|borc\s*odeme|ödeme\s*[-–]\s*enpara|odeme\s*[-–]\s*enpara|ödeme\s*[-–]\s*internet|odeme\s*[-–]\s*internet|otomatik\s*ödeme|kart\s*ödeme|şube[- ]*hesaptan|sube[- ]*hesaptan|teşekkür\s*ederiz|tesekkur\s*ederiz|tesekk[üu\s]?r\s*ederiz|deme\s*[-–]\s*tesekk|ödemeniz\s*için\s*te[şs]ekkür|odemeniz\s*icin\s*tesekkur|eft.*kart|havale.*kart|atm.*ödeme|gişe.*ödeme)/i;
+  const REFUND_ONLY_RE = /(iade|iptal|satis\s*iade|satış\s*iade|nakit\s*iade|ücret\s*iptal|ucret\s*iptal|hediye\s*para|al[şs\s]?v\s*ind|kazan[ıi]lan\s+indirim|chip-para\s+ile\s+ödeme)/i;
+  // Pozitif (borç artıran) puan/indirim iptalleri gider sayılır (ör. Akbank "Chip-Para ile Ödeme İptali")
+  const REVERSAL_EXPENSE_RE = /(chip-para\s+ile\s+ödeme\s+iptal|indirim\s+iptal|iade\s+iptal|puan\s+ile\s+ödeme\s+iptal)/i;
 
   function repairBrokenBankText(str) {
     let s = String(str || '');
@@ -906,7 +912,7 @@ window.ExtensionsService = (() => {
     if (textLower.includes('ziraat') || textLower.includes('bankkart')) return 'Ziraat Bankası';
     if (textLower.includes('isbank') || textLower.includes('maxipuan') || textLower.includes('maximum')) return 'İş Bankası';
     if (textLower.includes('garanti') || textLower.includes('bonus')) return 'Garanti BBVA';
-    if (textLower.includes('akbank') || textLower.includes('axess')) return 'Akbank';
+    if (textLower.includes('akbank') || textLower.includes('axess') || textLower.includes('axe ss') || textLower.includes('wings') || textLower.includes('chip-para') || textLower.includes('chip para') || textLower.includes('juzdan')) return 'Akbank';
     if (textLower.includes('qnb') || textLower.includes('cardfinans') || textLower.includes('parapuan')) return 'QNB';
     if (textLower.includes('vakıf') || textLower.includes('world')) return 'VakıfBank';
     if (textLower.includes('halkbank') || textLower.includes('paraf')) return 'Halkbank';
@@ -930,7 +936,13 @@ window.ExtensionsService = (() => {
     if (bankName === 'Kuveyt Türk') return 'Kuveyt Türk Sağlam Kart';
     if (bankName === 'Enpara') return 'Enpara Kredi Kartı';
     if (bankName === 'Garanti BBVA') return tl.includes('bonus') ? 'Garanti Bonus' : 'Garanti BBVA Kart';
-    if (bankName === 'Akbank') return tl.includes('axess') ? 'Akbank Axess' : 'Akbank Kart';
+    if (bankName === 'Akbank') {
+      const hasAxess = tl.includes('axess') || tl.includes('axe ss');
+      if (hasAxess && (tl.includes('platinum') || tl.includes('platinu m'))) return 'Akbank Axess Platinum';
+      if (hasAxess) return 'Akbank Axess';
+      if (tl.includes('wings')) return 'Akbank Wings';
+      return 'Akbank Kart';
+    }
     if (bankName === 'QNB') {
       if (tl.includes('qnb go')) return 'QNB GO';
       return tl.includes('cardfinans') ? 'QNB CardFinans' : 'QNB Kredi Kartı';
@@ -982,6 +994,421 @@ window.ExtensionsService = (() => {
       return 'LABEL_ONLY';
     }
     return null;
+  }
+
+  // ==================== AKBANK AXESS EBCDIC (TYPE3 AFP) PDF ÇÖZÜCÜ ====================
+  const CP037_TABLE = ["\u0000", "\u0001", "\u0002", "\u0003", "\u009c", "\t", "\u0086", "\u007f", "\u0097", "\u008d", "\u008e", "\u000b", "\f", "\r", "\u000e", "\u000f", "\u0010", "\u0011", "\u0012", "\u0013", "\u009d", "\u0085", "\b", "\u0087", "\u0018", "\u0019", "\u0092", "\u008f", "\u001c", "\u001d", "\u001e", "\u001f", "\u0080", "\u0081", "\u0082", "\u0083", "\u0084", "\n", "\u0017", "\u001b", "\u0088", "\u0089", "\u008a", "\u008b", "\u008c", "\u0005", "\u0006", "\u0007", "\u0090", "\u0091", "\u0016", "\u0093", "\u0094", "\u0095", "\u0096", "\u0004", "\u0098", "\u0099", "\u009a", "\u009b", "\u0014", "\u0015", "\u009e", "\u001a", " ", "\u00a0", "\u00e2", "\u00e4", "\u00e0", "\u00e1", "\u00e3", "\u00e5", "\u00e7", "\u00f1", "\u00a2", ".", "<", "(", "+", "|", "&", "\u00e9", "\u00ea", "\u00eb", "\u00e8", "\u00ed", "\u00ee", "\u00ef", "\u00ec", "\u00df", "!", "$", "*", ")", ";", "\u00ac", "-", "/", "\u00c2", "\u00c4", "\u00c0", "\u00c1", "\u00c3", "\u00c5", "\u00c7", "\u00d1", "\u00a6", ",", "%", "_", ">", "?", "\u00f8", "\u00c9", "\u00ca", "\u00cb", "\u00c8", "\u00cd", "\u00ce", "\u00cf", "\u00cc", "`", ":", "#", "@", "'", "=", "\"", "\u00d8", "a", "b", "c", "d", "e", "f", "g", "h", "i", "\u00ab", "\u00bb", "\u00f0", "\u00fd", "\u00fe", "\u00b1", "\u00b0", "j", "k", "l", "m", "n", "o", "p", "q", "r", "\u00aa", "\u00ba", "\u00e6", "\u00b8", "\u00c6", "\u00a4", "\u00b5", "~", "s", "t", "u", "v", "w", "x", "y", "z", "\u00a1", "\u00bf", "\u00d0", "\u00dd", "\u00de", "\u00ae", "^", "\u00a3", "\u00a5", "\u00b7", "\u00a9", "\u00a7", "\u00b6", "\u00bc", "\u00bd", "\u00be", "[", "]", "\u00af", "\u00a8", "\u00b4", "\u00d7", "{", "A", "B", "C", "D", "E", "F", "G", "H", "I", "\u00ad", "\u00f4", "\u00f6", "\u00f2", "\u00f3", "\u00f5", "}", "J", "K", "L", "M", "N", "O", "P", "Q", "R", "\u00b9", "\u00fb", "\u00fc", "\u00f9", "\u00fa", "\u00ff", "\\", "\u00f7", "S", "T", "U", "V", "W", "X", "Y", "Z", "\u00b2", "\u00d4", "\u00d6", "\u00d2", "\u00d3", "\u00d5", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "\u00b3", "\u00db", "\u00dc", "\u00d9", "\u00da", "\u009f"];
+  const AKBANK_SUPP_TR_MAP = {
+    0x3D: 'ş',
+    0xA4: 'İ', 0xA5: 'ı', 0xA6: 'ş', 0xA7: 'ğ', 0xA8: 'ı', 0xA9: 'Ş',
+    0xAA: 'İ', 0xAB: 'ş', 0xAC: 'ı', 0xAD: 'Ş', 0xAE: 'Ğ', 0xAF: 'ş',
+    0xB0: 'ı', 0xB1: 'ğ', 0xB3: 'ı', 0xB4: 'ğ', 0xB5: 'ş', 0xB6: 'İ',
+    0xB7: 'ğ', 0xB8: 'ı', 0xB9: 'ğ', 0xBA: 'ş', 0xBB: 'İ',
+    0xBC: 'ı', 0xBD: 'ğ', 0xBE: 'ş', 0xBF: 'İ', 0xC0: 'Ş', 0xC1: 'Ğ',
+    0xC7: 'Ş', 0xCC: 'Ş'
+  };
+
+  function needsEbcdicFallback(lines) {
+    if (!Array.isArray(lines) || !lines.length) return true;
+    const txt = lines.map((l) => l.text.toLocaleLowerCase('tr')).join('\n');
+    const hasYear = /\b202\d\b/.test(txt);
+    const hasKw = (
+      txt.includes('dönem borcu') ||
+      /d[öo\s]?nem\s+borcu/.test(txt) ||
+      txt.includes('hesap kesim') ||
+      txt.includes('son ödeme') ||
+      /son\s+[öo\s]?deme/.test(txt) ||
+      txt.includes('kart limiti') ||
+      txt.includes('işlem tarihi') ||
+      txt.includes('lem tarihi') ||
+      txt.includes('genel toplam')
+    );
+    if (hasYear && hasKw) return false;
+    let atCount = 0;
+    for (let i = 0; i < txt.length; i++) {
+      if (txt.charCodeAt(i) === 64) atCount++;
+    }
+    return !hasYear || (atCount > 20 && !hasKw);
+  }
+
+  function isReadableBankStatementLines(lines) {
+    if (!Array.isArray(lines) || !lines.length) return false;
+    const txt = lines.map((l) => l.text.toLocaleLowerCase('tr')).join('\n');
+    const hasYear = /\b202\d\b/.test(txt);
+    const hasKw = (
+      txt.includes('dönem borcu') ||
+      txt.includes('kart limiti') ||
+      txt.includes('hesap kesim') ||
+      txt.includes('son ödeme') ||
+      txt.includes('genel toplam') ||
+      txt.includes('axess') ||
+      txt.includes('axe ss') ||
+      txt.includes('akbank')
+    );
+    return hasYear && hasKw;
+  }
+
+  function mulPdfMat(m1, m2) {
+    return [
+      m1[0] * m2[0] + m1[2] * m2[1],
+      m1[1] * m2[0] + m1[3] * m2[1],
+      m1[0] * m2[2] + m1[2] * m2[3],
+      m1[1] * m2[2] + m1[3] * m2[3],
+      m1[0] * m2[4] + m1[2] * m2[5] + m1[4],
+      m1[1] * m2[4] + m1[3] * m2[5] + m1[5]
+    ];
+  }
+
+  function getPdfJsGlyphByte(g) {
+    if (!g || typeof g !== 'object') return -1;
+    if (typeof g.originalCharCode === 'number' && g.originalCharCode >= 0 && g.originalCharCode <= 255) {
+      return g.originalCharCode;
+    }
+    if (typeof g.fontChar === 'string') {
+      const m = g.fontChar.match(/^\/?C([0-9a-f]{1,2})$/i);
+      if (m) return parseInt(m[1], 16);
+      if (g.fontChar.length === 1) {
+        const cc = g.fontChar.charCodeAt(0);
+        if (cc >= 0 && cc <= 255) return cc;
+      }
+    }
+    if (typeof g.unicode === 'string' && g.unicode.length === 1) {
+      const cc = g.unicode.charCodeAt(0);
+      if (cc >= 0 && cc <= 255) return cc;
+    }
+    return -1;
+  }
+
+  function groupEbcdicRunsIntoLines(pageNum, rawRuns, fontCodesMap) {
+    const suppFonts = new Set();
+    fontCodesMap.forEach((codes, fnt) => {
+      let hasStd = codes.has(0x40);
+      if (!hasStd) {
+        for (let c = 0xF0; c <= 0xF9; c++) if (codes.has(c)) { hasStd = true; break; }
+      }
+      if (!hasStd) {
+        for (let c = 0x81; c <= 0x89; c++) if (codes.has(c)) { hasStd = true; break; }
+      }
+      if (!hasStd) suppFonts.add(fnt);
+    });
+
+    const rowBuckets = [];
+    rawRuns.forEach((run) => {
+      const isSupp = suppFonts.has(run.font);
+      let txt = '';
+      for (let i = 0; i < run.bytes.length; i++) {
+        const b = run.bytes[i];
+        if (isSupp) {
+          txt += AKBANK_SUPP_TR_MAP[b] || '';
+        } else if (b >= 0x40 && b <= 0xFF) {
+          txt += CP037_TABLE[b] || '';
+        }
+      }
+      if (!txt) return;
+      const w = run.width > 0 ? run.width : Math.max(3.5, txt.length * 4.3);
+      const isSpace = !txt.trim();
+
+      let bucket = rowBuckets.find((b) => Math.abs(b.y - run.y) <= 3.2);
+      if (!bucket) {
+        bucket = { y: run.y, page: pageNum, items: [] };
+        rowBuckets.push(bucket);
+      }
+      bucket.items.push({ str: txt, isSpace, x: run.x, x1: run.x + w, fs: run.fs || 8 });
+    });
+
+    rowBuckets.sort((a, b) => b.y - a.y);
+
+    const pageLines = [];
+    rowBuckets.forEach((b) => {
+      b.items.sort((a, c) => a.x - c.x);
+      const cells = [];
+      let pendingSpace = false;
+
+      b.items.forEach((it) => {
+        if (it.isSpace) {
+          if (cells.length) pendingSpace = true;
+          return;
+        }
+        if (!cells.length) {
+          cells.push({ text: it.str, x0: it.x, x1: it.x1, fs: it.fs });
+          pendingSpace = false;
+          return;
+        }
+        const prev = cells[cells.length - 1];
+        const gap = it.x - prev.x1;
+        const refFs = Math.max(prev.fs, it.fs, 7);
+
+        if (gap > refFs * 1.4) {
+          cells.push({ text: it.str, x0: it.x, x1: it.x1, fs: it.fs });
+        } else if (pendingSpace || gap > refFs * 0.45) {
+          const needsSpace = !/\s$/.test(prev.text) && !/^\s/.test(it.str);
+          prev.text += (needsSpace ? ' ' : '') + it.str;
+          prev.x1 = Math.max(prev.x1, it.x1);
+        } else {
+          prev.text += it.str;
+          prev.x1 = Math.max(prev.x1, it.x1);
+        }
+        pendingSpace = false;
+      });
+
+      const cleanCells = cells
+        .map((c) => ({
+          text: c.text.replace(/\s{2,}/g, ' ').trim(),
+          x0: c.x0,
+          x1: c.x1,
+          cx: (c.x0 + c.x1) / 2
+        }))
+        .filter((c) => c.text.length > 0);
+
+      if (!cleanCells.length) return;
+      const joined = cleanCells.map((c) => c.text).join(' ').replace(/\s{2,}/g, ' ').trim();
+      pageLines.push({ page: pageNum, y: b.y, cells: cleanCells, text: joined });
+    });
+    return pageLines;
+  }
+
+  async function extractEbcdicLinesViaOperatorList(pdf, pdfjsLib) {
+    const OPS = pdfjsLib.OPS || {};
+    const allLines = [];
+
+    for (let p = 1; p <= pdf.numPages; p++) {
+      const page = await pdf.getPage(p);
+      const opList = await page.getOperatorList();
+      const fnArr = opList.fnArray || [];
+      const argsArr = opList.argsArray || [];
+
+      const ctmStack = [[1, 0, 0, 1, 0, 0]];
+      let ctm = [1, 0, 0, 1, 0, 0];
+      let tm = [1, 0, 0, 1, 0, 0];
+      let tlm = [1, 0, 0, 1, 0, 0];
+      let curFont = '';
+      let curFontSize = 8;
+      let leading = 0;
+
+      const fontCodesMap = new Map();
+      const rawRuns = [];
+
+      for (let i = 0; i < fnArr.length; i++) {
+        const fn = fnArr[i];
+        const args = argsArr[i];
+
+        if (fn === OPS.save) {
+          ctmStack.push([...ctm]);
+        } else if (fn === OPS.restore) {
+          ctm = ctmStack.length > 1 ? ctmStack.pop() : [1, 0, 0, 1, 0, 0];
+        } else if (fn === OPS.transform && Array.isArray(args) && args.length >= 6) {
+          ctm = mulPdfMat(ctm, args);
+        } else if (fn === OPS.beginText) {
+          tm = [1, 0, 0, 1, 0, 0];
+          tlm = [1, 0, 0, 1, 0, 0];
+        } else if (fn === OPS.endText) {
+          tm = [1, 0, 0, 1, 0, 0];
+          tlm = [1, 0, 0, 1, 0, 0];
+        } else if (fn === OPS.setFont && Array.isArray(args)) {
+          curFont = String(args[0] || '');
+          const sz = Math.abs(Number(args[1]) || 8);
+          curFontSize = sz;
+        } else if (fn === OPS.setLeading && Array.isArray(args)) {
+          leading = Number(args[0]) || 0;
+        } else if (fn === OPS.setTextMatrix && Array.isArray(args) && args.length >= 6) {
+          tm = [args[0], args[1], args[2], args[3], args[4], args[5]];
+          tlm = [...tm];
+        } else if ((fn === OPS.moveText || fn === OPS.setLeadingMoveText) && Array.isArray(args) && args.length >= 2) {
+          if (fn === OPS.setLeadingMoveText) leading = -Number(args[1] || 0);
+          tlm = mulPdfMat(tlm, [1, 0, 0, 1, Number(args[0]) || 0, Number(args[1]) || 0]);
+          tm = [...tlm];
+        } else if (fn === OPS.nextLine) {
+          tlm = mulPdfMat(tlm, [1, 0, 0, 1, 0, -leading]);
+          tm = [...tlm];
+        } else if ((fn === OPS.showText || fn === OPS.showSpacedText) && Array.isArray(args) && Array.isArray(args[0])) {
+          const glyphs = args[0];
+          const bytes = [];
+          for (let gIdx = 0; gIdx < glyphs.length; gIdx++) {
+            const g = glyphs[gIdx];
+            if (!g || typeof g !== 'object') continue;
+            const code = getPdfJsGlyphByte(g);
+            if (code >= 0 && code <= 255) bytes.push(code);
+          }
+          if (bytes.length) {
+            const combined = mulPdfMat(ctm, tm);
+            if (Math.abs(combined[1]) <= 0.05 && Math.abs(combined[2]) <= 0.05) {
+              let set = fontCodesMap.get(curFont);
+              if (!set) {
+                set = new Set();
+                fontCodesMap.set(curFont, set);
+              }
+              bytes.forEach((b) => set.add(b));
+              const effFs = curFontSize < 1 ? 8 : Math.max(5, Math.min(24, curFontSize));
+              rawRuns.push({
+                font: curFont,
+                fs: effFs,
+                x: combined[4],
+                y: combined[5],
+                width: Math.max(3.5, bytes.length * 4.3),
+                bytes
+              });
+            }
+          }
+        }
+      }
+
+      allLines.push(...groupEbcdicRunsIntoLines(p, rawRuns, fontCodesMap));
+    }
+
+    return allLines;
+  }
+
+  function unescapePdfLiteralBytes(latinStr) {
+    const out = [];
+    for (let i = 0; i < latinStr.length; i++) {
+      const ch = latinStr.charCodeAt(i);
+      if (ch === 0x5C && i + 1 < latinStr.length) {
+        const nxt = latinStr.charCodeAt(i + 1);
+        if (nxt >= 0x30 && nxt <= 0x37) {
+          let oct = latinStr[i + 1];
+          i += 1;
+          for (let k = 0; k < 2 && i + 1 < latinStr.length; k++) {
+            const d = latinStr.charCodeAt(i + 1);
+            if (d >= 0x30 && d <= 0x37) {
+              oct += latinStr[i + 1];
+              i += 1;
+            } else break;
+          }
+          out.push(parseInt(oct, 8) & 0xFF);
+          continue;
+        }
+        i += 1;
+        if (nxt === 110) out.push(10);
+        else if (nxt === 114) out.push(13);
+        else if (nxt === 116) out.push(9);
+        else if (nxt === 98) out.push(8);
+        else if (nxt === 102) out.push(12);
+        else out.push(nxt & 0xFF);
+        continue;
+      }
+      out.push(ch & 0xFF);
+    }
+    return out;
+  }
+
+  async function inflateZlibChunk(u8) {
+    if (typeof DecompressionStream === 'undefined') return null;
+    try {
+      const ds = new DecompressionStream('deflate');
+      const writer = ds.writable.getWriter();
+      writer.write(u8);
+      writer.close();
+      const ab = await new Response(ds.readable).arrayBuffer();
+      return new Uint8Array(ab);
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function bytesToLatin1(u8) {
+    let out = '';
+    const CHUNK = 16384;
+    for (let i = 0; i < u8.length; i += CHUNK) {
+      out += String.fromCharCode.apply(null, u8.subarray(i, Math.min(u8.length, i + CHUNK)));
+    }
+    return out;
+  }
+
+  async function extractEbcdicLinesFromRawPdfBytes(u8) {
+    const latin = bytesToLatin1(u8);
+    const streams = [];
+    let pos = 0;
+    while (pos < latin.length) {
+      const sIdx = latin.indexOf('stream', pos);
+      if (sIdx < 0) break;
+      const prevCh = sIdx > 0 ? latin[sIdx - 1] : ' ';
+      if (prevCh !== ' ' && prevCh !== '\t' && prevCh !== '\r' && prevCh !== '\n' && prevCh !== '>') {
+        pos = sIdx + 6;
+        continue;
+      }
+      let start = sIdx + 6;
+      if (latin[start] === '\r' && latin[start + 1] === '\n') start += 2;
+      else if (latin[start] === '\n' || latin[start] === '\r') start += 1;
+      else { pos = sIdx + 6; continue; }
+
+      const eIdx = latin.indexOf('endstream', start);
+      if (eIdx < 0) break;
+      let end = eIdx;
+      while (end > start && (latin[end - 1] === '\r' || latin[end - 1] === '\n')) end--;
+      pos = eIdx + 9;
+
+      const slice = u8.subarray(start, end);
+      let textStream = null;
+      if (slice.length >= 2 && slice[0] === 0x78) {
+        const inflated = await inflateZlibChunk(slice);
+        if (inflated) textStream = bytesToLatin1(inflated);
+      }
+      if (!textStream) {
+        const rawTry = latin.slice(start, end);
+        if (rawTry.includes('BT') && (rawTry.includes('TJ') || rawTry.includes('Tj'))) textStream = rawTry;
+      }
+      if (textStream && textStream.includes('BT') && (textStream.includes('TJ') || textStream.includes('Tj'))) {
+        streams.push(textStream);
+      }
+    }
+
+    if (!streams.length) return [];
+
+    const allLines = [];
+    const btRe = /BT\b([\s\S]*?)\bET\b/g;
+    const tokRe = /(\/[^\s\/\[\]()<>]+)\s+([0-9.-]+)\s+Tf|([0-9.-]+)\s+([0-9.-]+)\s+([0-9.-]+)\s+([0-9.-]+)\s+([0-9.-]+)\s+([0-9.-]+)\s+Tm|([0-9.-]+)\s+([0-9.-]+)\s+Td|\[([\s\S]*?)\]\s*TJ|\(([^()]*(?:\\.[^()]*)*)\)\s*Tj/g;
+    const strRe = /\(([^()]*(?:\\.[^()]*)*)\)/g;
+
+    streams.forEach((strm, sIdx) => {
+      const fontCodesMap = new Map();
+      const rawRuns = [];
+      btRe.lastIndex = 0;
+      let bm;
+      while ((bm = btRe.exec(strm)) !== null) {
+        const block = bm[1];
+        let curFont = '';
+        let curFs = 8;
+        let curX = 0;
+        let curY = 0;
+        tokRe.lastIndex = 0;
+        let tm;
+        while ((tm = tokRe.exec(block)) !== null) {
+          if (tm[1]) {
+            curFont = tm[1];
+            const fv = Math.abs(parseFloat(tm[2]) || 8);
+            curFs = fv < 1 ? 8 : Math.max(5, Math.min(24, fv));
+          } else if (tm[3]) {
+            curX = parseFloat(tm[7]) || 0;
+            curY = parseFloat(tm[8]) || 0;
+          } else if (tm[9]) {
+            curX += parseFloat(tm[9]) || 0;
+            curY += parseFloat(tm[10]) || 0;
+          } else if (tm[11] !== undefined || tm[12] !== undefined) {
+            const bytes = [];
+            if (tm[11] !== undefined) {
+              strRe.lastIndex = 0;
+              let sm;
+              while ((sm = strRe.exec(tm[11])) !== null) {
+                bytes.push(...unescapePdfLiteralBytes(sm[1]));
+              }
+            } else {
+              bytes.push(...unescapePdfLiteralBytes(tm[12]));
+            }
+            if (bytes.length) {
+              let set = fontCodesMap.get(curFont);
+              if (!set) {
+                set = new Set();
+                fontCodesMap.set(curFont, set);
+              }
+              bytes.forEach((b) => set.add(b));
+              rawRuns.push({ font: curFont, fs: curFs, x: curX, y: curY, width: Math.max(3.5, bytes.length * 4.3), bytes });
+            }
+          }
+        }
+      }
+      allLines.push(...groupEbcdicRunsIntoLines(sIdx + 1, rawRuns, fontCodesMap));
+    });
+    return allLines;
   }
 
   async function extractPdfVisualLines(file, password = null) {
@@ -1084,6 +1511,24 @@ window.ExtensionsService = (() => {
       allLines.push(...pageLines);
     }
 
+    // Akbank Axess gibi EBCDIC / Type3 (ToUnicode'suz) PDF'lerde otomatik EBCDIC çözücüyü devreye al
+    if (needsEbcdicFallback(allLines)) {
+      try {
+        let ebcdicLines = await extractEbcdicLinesViaOperatorList(pdf, pdfjsLib);
+        if (!isReadableBankStatementLines(ebcdicLines)) {
+          const rawLines = await extractEbcdicLinesFromRawPdfBytes(new Uint8Array(buf));
+          if (isReadableBankStatementLines(rawLines)) {
+            ebcdicLines = rawLines;
+          }
+        }
+        if (isReadableBankStatementLines(ebcdicLines)) {
+          return { numPages: pdf.numPages, lines: ebcdicLines };
+        }
+      } catch (ebErr) {
+        console.warn('EBCDIC PDF decode fallback skipped:', ebErr);
+      }
+    }
+
     return { numPages: pdf.numPages, lines: allLines };
   }
 
@@ -1113,6 +1558,10 @@ window.ExtensionsService = (() => {
             fullTextLower.includes('world') ||
             fullTextLower.includes('bonus') ||
             fullTextLower.includes('axess') ||
+            fullTextLower.includes('axe ss') ||
+            fullTextLower.includes('akbank') ||
+            fullTextLower.includes('chip-para') ||
+            fullTextLower.includes('en az ödeme') ||
             fullTextLower.includes('paraf') ||
             fullTextLower.includes('qnb') ||
             fullTextLower.includes('parapuan') ||
@@ -1216,7 +1665,7 @@ window.ExtensionsService = (() => {
           const m = ln.text.match(ANY_AMT_RE);
           if (m) {
             const v = parseTurkishNumber(m[1]);
-            if (!isNaN(v) && v > 0) statementTotal = v;
+            if (!isNaN(v) && (v > 0 || (v === 0 && /d[öo\s]?nem\s+borcu/.test(tl)))) statementTotal = v;
           } else {
             for (const adj of [idx - 1, idx + 1]) {
               if (adj >= 0 && adj < lines.length && lines[adj].page === ln.page && Math.abs(lines[adj].y - ln.y) <= 8) {
@@ -1248,7 +1697,7 @@ window.ExtensionsService = (() => {
       for (const adj of [idx - 1, idx + 1]) {
         if (adj >= 0 && adj < lines.length && lines[adj].page === ln.page && Math.abs(lines[adj].y - ln.y) <= 12) {
           const al = lines[adj].text.toLocaleLowerCase('tr');
-          if (al.includes('bankkart') || al.includes('lira') || al.includes('puan') || al.includes('taksit') || al.includes('tutar') || al.includes('tarih')) {
+          if (al.includes('bankkart') || al.includes('lira') || al.includes('puan') || al.includes('chip') || al.includes('taksit') || al.includes('tutar') || al.includes('tarih')) {
             hdrCells.push(...(lines[adj].cells || []));
           }
         }
@@ -1300,10 +1749,10 @@ window.ExtensionsService = (() => {
       lineCols[idx] = curCols;
     }
 
-    const SKIP_RE = /(bir\s+önceki|önceki\s+hesap|önceki\s+aydan|önceki\s+dönem|nceki\s+d[öo\s]?nem|donem\s+borcu|d[öo\s]?nem\s+borcu|hesap\s+özeti\s+borcu|ekstre\s+borcu|asgari\s+[öo\s]?deme|minimum\s+[öo\s]?deme|son\s+[öo\s]?deme\s+tarihi|hesap\s+kesim\s+tarihi|kullanılabilir\s+limit|kart\s+limiti|toplam\s+limit|toplam\s+harcama|toplam\s+borç|genel\s+toplam|aylık\s+taksitli|kalan\s+taksitli|kalan\s+toplam\s+taksit|devreden\s+bakiye|açılış\s+bakiyesi|kapanış\s+bakiyesi|sanal\s+kart|asıl\s+kart|asil\s+kart|kart\s+no\s*:|kart\s+numarası|ile\s+yapılan\s+işlemler|numaralı\s+sanal|ödemeleriniz\s+için|odemeleriniz\s+icin|sözleşme\s+değişikliği|sayfa\s*\d|mersis|vergi\s+dairesi|büyük\s+mükellefler|müşteri\s+hizmetleri|çağrı\s+merkezi|www\.isbank|maximum\.com|www\.kuveytturk|www\.yapikredi|www\.worldcard|www\.qnb|iban\s*:|hesap\s+no\s*:|akdi\s+faiz|gecikme\s+faiz|kkdf|bsmv\s+oran|puan\s+özeti|worldpuan\s+bilgileri|belirli\s+üye|harcama\s+dağılımı|bir\s+sonraki\s+ekstrenizin|bir\s+sonraki\s+hesap|güncel\s+akdi\s+faiz|faiz\s+ve\s+ücretler|yapacağınız\s+alışverişlerde|bankamıza\s+ulaşan|temassız\s+işlem|ekstre\s+ile\s+ilgili|bu\s+i[şs\s]?leminizi.*taksitlendirdiniz|ekstrenizden\s+silinen)/i;
-    const PUAN_DESC_RE = /(maxipuan|parapuan|bankkart\s+lira\s+ile\s+ödeme|puan\s+yükleme|puan\s+yukleme|puan\s+kazan|kampanya\s+puan|chip-para|worldpuan|bonus\s+yükleme)/i;
-    const CELL_AMOUNT_RE = new RegExp('^([+-]?\\s*' + ANY_AMT_STR + '\\s*[+-]?(?:\\s*(?:TL|TRY|USD|EUR|GBP|B|A))?)$', 'i');
-    const INLINE_AMOUNT_RE = new RegExp('([+-]?\\s*' + ANY_AMT_STR + '\\s*[+-]?(?:\\s*(?:TL|TRY|USD|EUR|GBP|B|A))?)', 'gi');
+    const SKIP_RE = /(bir\s+önceki|önceki\s+hesap|önceki\s+aydan|önceki\s+dönem|nceki\s+d[öo\s]?nem|donem\s+borcu|d[öo\s]?nem\s+borcu|hesap\s+özeti\s+borcu|ekstre\s+borcu|asgari\s+[öo\s]?deme|en\s+az\s+[öo\s]?deme|minimum\s+[öo\s]?deme|son\s+[öo\s]?deme\s+tarihi|hesap\s+kesim\s+tarihi|kullanılabilir\s+limit|kullanılabilir\s+kart\s+limiti|kart\s+limiti|toplam\s+limit|toplam\s+harcama|toplam\s+borç|genel\s+toplam|aylık\s+taksitli|kalan\s+taksitli|kalan\s+toplam\s+taksit|devreden\s+bakiye|açılış\s+bakiyesi|kapanış\s+bakiyesi|sanal\s+kart|asıl\s+kart|asil\s+kart|\*{4}\s+\d{4}.*harcamalar|kart\s+no\s*:|kart\s+numarası|ile\s+yapılan\s+işlemler|numaralı\s+sanal|ödemeleriniz\s+için|odemeleriniz\s+icin|sözleşme\s+değişikliği|sayfa\s*\d|mersis|vergi\s+dairesi|büyük\s+mükellefler|müşteri\s+hizmetleri|çağrı\s+merkezi|www\.isbank|maximum\.com|www\.kuveytturk|www\.yapikredi|www\.worldcard|www\.qnb|www\.axess|www\.akbank|iban\s*:|hesap\s+no\s*:|akdi\s+faiz|gecikme\s+faiz|kkdf|bsmv\s+oran|puan\s+özeti|worldpuan\s+bilgileri|belirli\s+üye|harcama\s+dağılımı|bir\s+sonraki\s+ekstrenizin|bir\s+sonraki\s+hesap|güncel\s+akdi\s+faiz|faiz\s+ve\s+ücretler|yapacağınız\s+alışverişlerde|bankamıza\s+ulaşan|temassız\s+işlem|ekstre\s+ile\s+ilgili|bu\s+i[şs\s]?leminizi.*taksitlendirdiniz|ekstrenizden\s+silinen|chip-para\s+ile\s+ödediniz|sanalkartınız\s+ile)/i;
+    const PUAN_DESC_RE = /(maxipuan|parapuan|bankkart\s+lira\s+ile\s+ödeme|puan\s+yükleme|puan\s+yukleme|puan\s+kazan|kampanya\s+puan|worldpuan|bonus\s+yükleme)/i;
+    const CELL_AMOUNT_RE = new RegExp('^([+-]?\\s*' + ANY_AMT_STR + '\\s*(?:\\([+-]\\)|[+-])?(?:\\s*(?:TL|TRY|USD|EUR|GBP|B|A))?)$', 'i');
+    const INLINE_AMOUNT_RE = new RegExp('([+-]?\\s*' + ANY_AMT_STR + '\\s*(?:\\([+-]\\)|[+-])?(?:\\s*(?:TL|TRY|USD|EUR|GBP|B|A))?)', 'gi');
 
     const lineHasTutar = (ln, cc) => {
       if (!cc || !cc.tutar || !ln.cells) return false;
@@ -1560,29 +2009,42 @@ window.ExtensionsService = (() => {
         continue;
       }
 
-      // Taksit bilgisi çıkarımı (Yapı Kredi "7 / 9 taksidi", Enpara "4/6", Ziraat "İşlemin 1/9 Taksidi", Kuveyt Türk "İşlemin 6 / 6 Taksidi")
+      // Taksit bilgisi çıkarımı (Akbank ters "6/4.taksit", Yapı Kredi "7 / 9 taksidi", Enpara "4/6", Ziraat & Kuveyt Türk "İşlemin 1/9 Taksidi")
       let instIdx = 1, instTot = 1;
       const taksitJoined = taksitParts.join(' ');
       const tjl = taksitJoined.toLocaleLowerCase('tr');
-      let im = tjl.match(/(?:işlemin|iadenin)\s+(\d{1,2})\s*\/\s*(\d{1,2})/)
-        || tjl.match(/(?:^|\s)(\d{1,2})\s*\/\s*(\d{1,2})(?:\s|$|taksid)/);
-      if (!im) {
-        const dl = desc.toLocaleLowerCase('tr');
-        im = dl.match(/(?:işlemin|iadenin|taksit)\s+(\d{1,2})\s*\/\s*(\d{1,2})/)
-          || dl.match(/(\d{1,2})\s*\/\s*(\d{1,2})\s*\.?\s*taksid/);
-      }
-      if (im) {
-        const a = parseInt(im[1], 10), b = parseInt(im[2], 10);
-        if (b >= 2 && b <= 36 && a >= 1 && a <= b) {
+      const dl = desc.toLocaleLowerCase('tr');
+      const imAkb = dl.match(/(\d{1,2})\s*\/\s*(\d{1,2})\s*\.\s*taksit/);
+      if (imAkb) {
+        const a = parseInt(imAkb[1], 10), b = parseInt(imAkb[2], 10);
+        if (a >= b && a >= 2 && a <= 36 && b >= 1) {
+          instIdx = b;
+          instTot = a;
+        } else if (b >= a && b >= 2 && b <= 36 && a >= 1) {
           instIdx = a;
           instTot = b;
+        }
+      } else {
+        let im = tjl.match(/(?:işlemin|iadenin)\s+(\d{1,2})\s*\/\s*(\d{1,2})/)
+          || tjl.match(/(?:^|\s)(\d{1,2})\s*\/\s*(\d{1,2})(?:\s|$|taksid)/);
+        if (!im) {
+          im = dl.match(/(?:işlemin|iadenin|taksit)\s+(\d{1,2})\s*\/\s*(\d{1,2})/)
+            || dl.match(/(\d{1,2})\s*\/\s*(\d{1,2})\s*\.?\s*taksid/);
+        }
+        if (im) {
+          const a = parseInt(im[1], 10), b = parseInt(im[2], 10);
+          if (b >= 2 && b <= 36 && a >= 1 && a <= b) {
+            instIdx = a;
+            instTot = b;
+          }
         }
       }
 
       // Yön & Kart Borç Ödemesi vs İade ayrımı
       const isCreditSign = chosen.hasA || chosen.hasMinus || chosen.hasPlus || chosen.val < 0;
       const isRepayment = isCardDoc && REPAYMENT_ONLY_RE.test(desc);
-      const isRefund = isCardDoc && (REFUND_ONLY_RE.test(desc) || REFUND_ONLY_RE.test(taksitJoined));
+      const isReversalExpense = isCardDoc && !isCreditSign && REVERSAL_EXPENSE_RE.test(desc);
+      const isRefund = isCardDoc && !isReversalExpense && (REFUND_ONLY_RE.test(desc) || REFUND_ONLY_RE.test(taksitJoined));
 
       let direction = 'Gider';
       let preUnchecked = false;
@@ -1593,6 +2055,9 @@ window.ExtensionsService = (() => {
           direction = 'Gelir';
           preUnchecked = true;
           rowKind = 'repayment';
+        } else if (isReversalExpense) {
+          direction = 'Gider';
+          rowKind = 'expense';
         } else if (isRefund || isCreditSign) {
           direction = 'Gelir';
           preUnchecked = false;
