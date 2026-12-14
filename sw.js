@@ -1,4 +1,4 @@
-const CACHE_NAME = 'artieksi-pwa-v3.9.11';
+const CACHE_NAME = 'artieksi-pwa-v3.9.12';
 const APP_SHELL = [
   './',
   './index.html',
