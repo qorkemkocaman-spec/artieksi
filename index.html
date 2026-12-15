@@ -153,6 +153,7 @@
       </div>
 
       <div style="display:flex; align-items:center; gap:5px;">
+        <button id="btnOpenHelpTop" class="icon-pill-btn" title="Kullanım Kılavuzu & SSS" style="font-weight:900; font-size:14px;">?</button>
         <button id="btnTogglePrivacy" class="icon-pill-btn" title="Gizlilik Modu (Tutarları Gizle)">👁️</button>
         <button id="btnSyncBadge" class="sync-badge" title="Bulut Durumu">
           <span class="sync-dot"></span>
@@ -760,6 +761,21 @@
           <button id="btnClearSample" class="btn btn-secondary btn-sm">🧹 Örnek Verileri Temizle</button>
         </div>
         <button id="btnClearLocal" class="btn btn-danger btn-sm btn-block">🗑️ Aktif Grubu Tamamen Temizle</button>
+      </div>
+
+      <!-- KULLANIM KILAVUZU, SSS & SÜRÜM BİLGİSİ -->
+      <div class="card">
+        <div class="card-title">
+          <span>📖 Yardım, Kılavuz &amp; Uygulama Bilgisi</span>
+          <span id="lblAppVersionBadge" class="pill pill-primary" style="font-size:11px;">v3.9.19</span>
+        </div>
+        <p class="hint-text" style="margin-top:-4px; margin-bottom:10px;">
+          ArtıEksi PWA’nın tüm özellikleri (7 banka ekstre aktarımı, maaş dönemi, Ek Hesap/KMH, analiz modları ve bulut eşitleme) hakkında adım adım kılavuz ve sıkça sorulan sorular.
+        </p>
+        <div class="form-row">
+          <button type="button" id="btnOpenGuideFromSettings" class="btn btn-primary btn-sm">📖 Kullanım Kılavuzu</button>
+          <button type="button" id="btnOpenFaqFromSettings" class="btn btn-secondary btn-sm">❓ Sıkça Sorulan Sorular</button>
+        </div>
       </div>
     </section>
   </main>
@@ -1905,6 +1921,31 @@
           <button type="button" class="btn btn-secondary" data-close="periodCloseModal">Vazgeç</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- MODAL 17: KAPSAMLI KULLANIM KILAVUZU & SIKÇA SORULAN SORULAR (SSS) -->
+  <div id="helpGuideModal" class="modal-backdrop">
+    <div class="modal-sheet">
+      <div class="sheet-handle"></div>
+      <div class="modal-header">
+        <div>
+          <h3>📖 Kılavuz &amp; Sıkça Sorulan Sorular</h3>
+          <div class="hint-text" style="margin:2px 0 0; font-size:11.5px;">ArtıEksi PWA · v3.9.19 Güncel Rehber</div>
+        </div>
+        <button class="icon-close" data-close="helpGuideModal">×</button>
+      </div>
+
+      <div class="seg-control" id="helpTabControl" style="margin-bottom:10px;">
+        <button type="button" class="seg-btn active" data-htab="guide">📖 Kullanım Kılavuzu</button>
+        <button type="button" class="seg-btn" data-htab="faq">❓ Sıkça Sorulan Sorular</button>
+      </div>
+
+      <div class="form-group" style="margin-bottom:10px;">
+        <input id="txtHelpSearch" type="search" class="form-control" placeholder="🔍 Konu veya soru ara (ör. ekstre, ek ders, kmh, taksit, yedek)..." style="font-size:13.5px; padding:8px 11px;" />
+      </div>
+
+      <div id="helpContentContainer"></div>
     </div>
   </div>
 
