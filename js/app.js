@@ -50,6 +50,8 @@
   let merchantRuleSearchQuery = '';
   let merchantRuleTypeFilter = 'all';
   let pendingModalScope = 'month';
+  let csvAllowDuplicateOnce = false;
+  let stmtSplitTotalAmt = 0;
   let pinUnlocked = false;
   let pinFlowMode = 'unlock'; // 'unlock' | 'setup1' | 'setup2' | 'disable'
   let pinBuffer = '';
@@ -1170,9 +1172,16 @@
               ${instPill}${refPill}
             </div>
           </div>
-          <strong class="num num-mask" style="white-space:nowrap; color:${it.type === 'income' ? 'var(--income-color)' : 'var(--expense-color)'};">
-            ${it.type === 'income' ? '+' : '-'}${C.format(it.amount, tx.currency)}
-          </strong>
+          <div class="stmt-item-right">
+            <strong class="num num-mask" style="white-space:nowrap; color:${it.type === 'income' ? 'var(--income-color)' : 'var(--expense-color)'};">
+              ${it.type === 'income' ? '+' : '-'}${C.format(it.amount, tx.currency)}
+            </strong>
+            <div class="stmt-item-actions">
+              ${it.type === 'expense' && it.amount >= 1 ? `<button type="button" class="stmt-mini-btn" data-stmt-split-tx="${tx.id}" data-stmt-split-idx="${origIdx}" title="İki kategoriye böl">✂️</button>` : ''}
+              <button type="button" class="stmt-mini-btn" data-stmt-edit-item-tx="${tx.id}" data-stmt-edit-item-idx="${origIdx}" title="Harcamayı düzenle">✏️</button>
+              <button type="button" class="stmt-mini-btn danger" data-stmt-del-item-tx="${tx.id}" data-stmt-del-item-idx="${origIdx}" title="Harcamayı sil">🗑️</button>
+            </div>
+          </div>
         </div>
       `;
     }).join('');
@@ -1241,8 +1250,11 @@
         <div class="stmt-item-list" data-stmt-list-tx="${tx.id}">
           ${itemsHtml}
         </div>
-        <div class="stmt-drawer-footer">
-          <button type="button" class="btn btn-secondary btn-sm" data-stmt-edit="${tx.id}" style="padding:5px 10px; font-size:11.5px;">✏️ Ekstreyi Düzenle / Öde</button>
+        <div class="stmt-drawer-footer" style="flex-wrap:wrap;">
+          <div style="display:flex; gap:6px; flex-wrap:wrap;">
+            <button type="button" class="btn btn-primary btn-sm" data-stmt-add-item="${tx.id}" style="padding:5px 10px; font-size:11.5px;">+ Kalem Ekle</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-stmt-edit="${tx.id}" style="padding:5px 10px; font-size:11.5px;">✏️ Ekstreyi Düzenle / Öde</button>
+          </div>
           <button type="button" class="btn btn-secondary btn-sm" data-stmt-close="${tx.id}" style="padding:5px 10px; font-size:11.5px;">▲ Kapat</button>
         </div>
       </div>
@@ -1350,6 +1362,112 @@
     `;
   }
 
+  function populateStmtItemCategorySelect(selId, type, selectedCat = '') {
+    const cats = S.getAllCategories(type === 'income' ? 'income' : 'expense');
+    const el = $(selId);
+    if (!el) return;
+    const hasCur = selectedCat && cats.some((c) => c.name === selectedCat);
+    el.innerHTML = (hasCur || !selectedCat ? '' : `<option value="${escapeHtml(selectedCat)}">${escapeHtml(selectedCat)}</option>`)
+      + cats.map((c) => `<option value="${escapeHtml(c.name)}" ${c.name === selectedCat ? 'selected' : ''}>${escapeHtml(c.name)}</option>`).join('');
+    if (selectedCat) el.value = selectedCat;
+  }
+
+  function openStmtItemModal(txId, mode = 'add', itemIdx = -1) {
+    const tx = S.getLocalTransactions().find((t) => t.id === txId);
+    if (!tx) return;
+    const meta = M.parse(tx);
+    const cur = tx.currency || C.getBaseCurrency();
+
+    $('stmtItemForm').reset();
+    $('stmtItemParentId').value = txId;
+    $('stmtItemIndex').value = String(itemIdx);
+    $('stmtItemMode').value = mode;
+    $('stmtItemSyncParentAmt').checked = false;
+
+    if (mode === 'split') {
+      const target = meta.statementItems[itemIdx];
+      if (!target) return;
+      stmtSplitTotalAmt = Number(target.amount || 0);
+      $('stmtItemModalTitle').textContent = '✂️ Harcamayı İki Kategoriye Böl';
+      $('stmtItemEditFields').style.display = 'none';
+      $('stmtItemSplitFields').style.display = 'block';
+      $('btnSaveStmtItem').textContent = '✂️ İkiye Böl ve Kaydet';
+      $('stmtSplitSummaryBox').innerHTML = `
+        <strong>${escapeHtml(target.title)}</strong>
+        <div class="hint-text" style="margin:3px 0 0;">Toplam Tutar: <strong class="num">${C.format(stmtSplitTotalAmt, cur)}</strong> · Ana ekstre borcu değişmez.</div>
+      `;
+      const half = Number((stmtSplitTotalAmt / 2).toFixed(2));
+      const rem = Number((stmtSplitTotalAmt - half).toFixed(2));
+      const expCats = S.getAllCategories('expense');
+      const altCat = (expCats.find((c) => c.name !== target.category) || expCats[0] || { name: 'Diğer Gider' }).name;
+
+      populateStmtItemCategorySelect('stmtSplitCat1', 'expense', target.category);
+      populateStmtItemCategorySelect('stmtSplitCat2', 'expense', altCat);
+      $('stmtSplitAmt1').value = half.toFixed(2);
+      $('stmtSplitAmt2').value = rem.toFixed(2);
+      $('stmtSplitTitle1').value = `${target.title} (1)`;
+      $('stmtSplitTitle2').value = `${target.title} (2)`;
+    } else if (mode === 'edit') {
+      const target = meta.statementItems[itemIdx];
+      if (!target) return;
+      $('stmtItemModalTitle').textContent = '✏️ Ekstre Harcamasını Düzenle';
+      $('stmtItemEditFields').style.display = 'block';
+      $('stmtItemSplitFields').style.display = 'none';
+      $('btnSaveStmtItem').textContent = '✓ Değişiklikleri Kaydet';
+      $('stmtItemTitle').value = target.title;
+      $('stmtItemDate').value = target.date || tx.due_date;
+      $('stmtItemAmount').value = Number(target.amount || 0).toFixed(2);
+      $('stmtItemType').value = target.type === 'income' ? 'income' : 'expense';
+      populateStmtItemCategorySelect('stmtItemCategory', target.type, target.category);
+      $('stmtItemInstIdx').value = String(target.instIdx || 1);
+      $('stmtItemInstTot').value = String(target.instTot || 1);
+    } else {
+      $('stmtItemModalTitle').textContent = '➕ Ekstreye Yeni Harcama Ekle';
+      $('stmtItemEditFields').style.display = 'block';
+      $('stmtItemSplitFields').style.display = 'none';
+      $('btnSaveStmtItem').textContent = '✓ Kalemi Ekle';
+      $('stmtItemTitle').value = '';
+      $('stmtItemDate').value = tx.due_date || S.todayISO();
+      $('stmtItemAmount').value = '';
+      $('stmtItemType').value = 'expense';
+      populateStmtItemCategorySelect('stmtItemCategory', 'expense', 'Market & Gıda');
+      $('stmtItemInstIdx').value = '1';
+      $('stmtItemInstTot').value = '1';
+    }
+
+    $('stmtItemModal').classList.add('open');
+  }
+
+  async function handleDeleteStatementItem(txId, itemIdx) {
+    const tx = S.getLocalTransactions().find((t) => t.id === txId);
+    if (!tx) return;
+    const meta = M.parse(tx);
+    const target = meta.statementItems[itemIdx];
+    if (!target) return;
+    if (!confirm(`"${target.title}" (${C.format(target.amount, tx.currency)}) harcamasını ekstre detayından silmek istiyor musunuz?\n\n(Ana ekstre dönem borcu değişmez; dilerseniz Ekstreyi Düzenle'den tutarı güncelleyebilirsiniz.)`)) {
+      return;
+    }
+
+    const items = meta.statementItems.filter((_, idx) => idx !== itemIdx);
+    const nextNotes = M.compose({
+      cleanNotes: meta.cleanNotes,
+      tags: meta.tags,
+      isPendingAmount: meta.isPendingAmount,
+      paidAmount: meta.paidAmount,
+      partialLogs: meta.partialLogs,
+      statementItems: items,
+      periodShift: meta.periodShift
+    });
+
+    startGlobalLoading('Kalem siliniyor...');
+    try {
+      await S.updateTransaction(txId, { notes: nextNotes });
+      showToast('Harcama ekstre detayından silindi');
+    } finally {
+      stopGlobalLoading();
+    }
+  }
+
   function bindStatementItemSelectEvents(scopeEl) {
     if (!scopeEl) return;
     scopeEl.querySelectorAll('[data-stmt-cat-tx]').forEach((sel) => {
@@ -1396,6 +1514,27 @@
         showToast(updatedCount > 1
           ? `Aynı işyerinden ${updatedCount} harcama → "${newCat}" güncellendi`
           : `Harcama kategorisi "${newCat}" olarak güncellendi`);
+      });
+    });
+
+    scopeEl.querySelectorAll('[data-stmt-split-tx]').forEach((btn) => {
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        openStmtItemModal(btn.dataset.stmtSplitTx, 'split', Number(btn.dataset.stmtSplitIdx));
+      });
+    });
+
+    scopeEl.querySelectorAll('[data-stmt-edit-item-tx]').forEach((btn) => {
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        openStmtItemModal(btn.dataset.stmtEditItemTx, 'edit', Number(btn.dataset.stmtEditItemIdx));
+      });
+    });
+
+    scopeEl.querySelectorAll('[data-stmt-del-item-tx]').forEach((btn) => {
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        handleDeleteStatementItem(btn.dataset.stmtDelItemTx, Number(btn.dataset.stmtDelItemIdx));
       });
     });
   }
@@ -1517,6 +1656,12 @@
     bindStatementItemSelectEvents(container);
 
     // Ekstre çekmecesi altındaki "Düzenle" ve "Kapat" butonları
+    container.querySelectorAll('[data-stmt-add-item]').forEach((btn) => {
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        openStmtItemModal(btn.dataset.stmtAddItem, 'add', -1);
+      });
+    });
     container.querySelectorAll('[data-stmt-edit]').forEach((btn) => {
       btn.addEventListener('click', (ev) => {
         ev.stopPropagation();
@@ -2093,6 +2238,98 @@
     }
   }
 
+  function findDuplicateStatementTx(cardId, dueDateIso, stmtTitle = '') {
+    if (!dueDateIso || !/^\d{4}-\d{2}-\d{2}$/.test(dueDateIso)) return null;
+    const dueMs = new Date(dueDateIso + 'T00:00:00').getTime();
+    const targetPeriod = A.getEffectivePeriodYm({ due_date: dueDateIso });
+    const normTitle = normalizeTrSearchText(stmtTitle);
+    const bankFirstWord = csvParsedData && csvParsedData.bankName
+      ? normalizeTrSearchText(csvParsedData.bankName).split(' ')[0]
+      : '';
+
+    const txs = S.getLocalTransactions().filter((t) =>
+      t.type === 'expense' && (t.category === 'Kredi Kartı' || M.parse(t).hasStatementDetails)
+    );
+
+    // 1) Aynı kayıtlı kredi kartı + aynı son ödeme (±5 gün) veya aynı maaş dönemi
+    if (cardId && cardId !== '__NEW__') {
+      const sameCard = txs.find((t) => {
+        if (t.card_id !== cardId) return false;
+        const tMs = new Date(t.due_date + 'T00:00:00').getTime();
+        const closeDate = Math.abs(tMs - dueMs) <= 5 * 86400000;
+        const samePeriod = A.getEffectivePeriodYm(t) === targetPeriod;
+        return closeDate || samePeriod;
+      });
+      if (sameCard) return sameCard;
+    }
+
+    // 2) Kart seçilmediyse veya aynı başlık/banka + aynı son ödeme günü (±2 gün)
+    return txs.find((t) => {
+      const tMs = new Date(t.due_date + 'T00:00:00').getTime();
+      if (Math.abs(tMs - dueMs) > 2 * 86400000) return false;
+      const tNorm = normalizeTrSearchText(t.title);
+      if (normTitle && tNorm === normTitle) return true;
+      if (bankFirstWord && bankFirstWord.length >= 3 && tNorm.includes(bankFirstWord) && M.parse(t).hasStatementDetails) {
+        return true;
+      }
+      return false;
+    }) || null;
+  }
+
+  function updateCsvDuplicateBanner() {
+    const banner = $('csvDuplicateBanner');
+    if (!banner) return;
+    if ($('csvImportMode').value !== 'statement' || $('csvStmtLinkExisting').value || csvAllowDuplicateOnce) {
+      banner.style.display = 'none';
+      banner.innerHTML = '';
+      return;
+    }
+    const cardVal = $('csvCardId').value || '';
+    const dueIso = $('csvStmtDueDate').value || '';
+    const titleVal = $('csvStmtTitle').value.trim();
+    const dup = findDuplicateStatementTx(cardVal, dueIso, titleVal);
+    if (!dup) {
+      banner.style.display = 'none';
+      banner.innerHTML = '';
+      return;
+    }
+    const dt = `${dup.due_date.slice(8, 10)}.${dup.due_date.slice(5, 7)}.${dup.due_date.slice(0, 4)}`;
+    const amtStr = C.format(dup.amount, dup.currency || C.getBaseCurrency());
+    banner.innerHTML = `
+      <div>⚠️ <strong>Mükerrer Ekstre Uyarısı:</strong> Bu kart ve dönem için zaten <strong>${escapeHtml(dup.title)}</strong> (${dt} · ${amtStr}) kaydı mevcut.</div>
+      <div class="csv-dup-actions">
+        <button type="button" id="btnCsvUseDuplicate" class="btn btn-warning btn-sm" style="padding:4px 9px; font-size:11.5px;">🔗 Mevcut Kaydın Üzerine Yaz</button>
+        <button type="button" id="btnCsvAllowDuplicate" class="btn btn-secondary btn-sm" style="padding:4px 9px; font-size:11.5px;">Yine de Yeni Kayıt Aç</button>
+      </div>
+    `;
+    banner.style.display = 'block';
+
+    if ($('btnCsvUseDuplicate')) {
+      $('btnCsvUseDuplicate').onclick = () => {
+        // Seçenek listede yoksa ekle ve seç
+        const linkSel = $('csvStmtLinkExisting');
+        if (!Array.from(linkSel.options).some((o) => o.value === dup.id)) {
+          const opt = document.createElement('option');
+          opt.value = dup.id;
+          opt.textContent = `🔗 Güncelle: ${dup.title} (${dt} · ${amtStr})`;
+          linkSel.appendChild(opt);
+        }
+        linkSel.value = dup.id;
+        $('csvStmtTitle').value = dup.title;
+        if (dup.card_id) $('csvCardId').value = dup.card_id;
+        syncCsvImportModeUI();
+        updateCsvDuplicateBanner();
+        showToast('Mevcut ekstre kaydı seçildi — üzerine yazılacak');
+      };
+    }
+    if ($('btnCsvAllowDuplicate')) {
+      $('btnCsvAllowDuplicate').onclick = () => {
+        csvAllowDuplicateOnce = true;
+        updateCsvDuplicateBanner();
+      };
+    }
+  }
+
   function populateCsvCardSelectOptions(selectedVal = '') {
     const cards = S.getLocalCards();
     $('csvCardId').innerHTML =
@@ -2154,6 +2391,8 @@
     csvPreviewTxs = [];
     csvPreviewChecked = [];
     csvPreviewFilter = 'all';
+    csvAllowDuplicateOnce = false;
+    if ($('csvDuplicateBanner')) $('csvDuplicateBanner').style.display = 'none';
     $('txtPasteCsv').value = '';
     $('fileStatementCsv').value = '';
     $('csvMappingArea').style.display = 'none';
@@ -2251,8 +2490,10 @@
     const todayIso = S.todayISO();
     $('csvMarkPaid').checked = dueIso < todayIso;
 
+    csvAllowDuplicateOnce = false;
     populateExistingStatementLinkOptions(dueIso);
     syncCsvImportModeUI();
+    updateCsvDuplicateBanner();
 
     const banner = $('pdfStatusBanner');
     if (bannerText) {
@@ -3479,11 +3720,20 @@
       return;
     }
     const items = S.getSeriesTransactions(seriesId);
-    if (items.length <= 1) {
+    if (!items.length) {
       box.style.display = 'none';
       return;
     }
     box.style.display = 'block';
+    const lastIt = items[items.length - 1];
+    const lastMeta = lastIt ? M.parse(lastIt) : { isPendingAmount: false };
+    if ($('chkSeriesExtendPending')) {
+      $('chkSeriesExtendPending').checked = Boolean(lastMeta.isPendingAmount || Number(lastIt?.amount || 0) <= 1);
+    }
+    const unpaidTailCount = items.filter((t) => !t.is_paid).length;
+    if ($('btnSeriesTrim')) {
+      $('btnSeriesTrim').disabled = items.length <= 1 || unpaidTailCount === 0;
+    }
     const paidCount = items.filter((i) => i.is_paid).length;
     const paidTotal = items.filter((i) => i.is_paid).reduce((acc, i) => acc + i.amount, 0);
     const totalAmt = items.reduce((acc, i) => acc + i.amount, 0);
@@ -3910,12 +4160,204 @@
       renderHome();
     });
 
-    // Modal kapatma
+    // Modal kapatma (çarpı butonu, arka plan, ESC tuşu ve mobilde başlıktan aşağı kaydırarak kapatma)
     document.querySelectorAll('[data-close]').forEach((btn) => {
       btn.addEventListener('click', () => $(btn.dataset.close).classList.remove('open'));
     });
     document.querySelectorAll('.modal-backdrop').forEach((bd) => {
       bd.addEventListener('click', (e) => { if (e.target === bd) bd.classList.remove('open'); });
+      const sheet = bd.querySelector('.modal-sheet');
+      const dragTargets = bd.querySelectorAll('.sheet-handle, .modal-header');
+      dragTargets.forEach((el) => {
+        let startY = 0;
+        let currentDy = 0;
+        let dragging = false;
+        el.addEventListener('touchstart', (ev) => {
+          if (ev.target.closest('.icon-close') || !ev.touches || ev.touches.length !== 1) return;
+          startY = ev.touches[0].clientY;
+          currentDy = 0;
+          dragging = true;
+          if (sheet) sheet.style.transition = 'none';
+        }, { passive: true });
+        el.addEventListener('touchmove', (ev) => {
+          if (!dragging || !ev.touches || ev.touches.length !== 1) return;
+          const dy = ev.touches[0].clientY - startY;
+          if (dy > 0) {
+            currentDy = dy;
+            if (sheet) sheet.style.transform = `translateY(${Math.min(260, dy)}px)`;
+          }
+        }, { passive: true });
+        const finishDrag = () => {
+          if (!dragging) return;
+          dragging = false;
+          if (sheet) {
+            sheet.style.transition = '';
+            sheet.style.transform = '';
+          }
+          if (currentDy > 65) {
+            bd.classList.remove('open');
+          }
+          currentDy = 0;
+        };
+        el.addEventListener('touchend', finishDrag, { passive: true });
+        el.addEventListener('touchcancel', finishDrag, { passive: true });
+      });
+    });
+
+    document.addEventListener('keydown', (ev) => {
+      if (ev.key !== 'Escape') return;
+      const openModals = Array.from(document.querySelectorAll('.modal-backdrop.open'));
+      if (openModals.length) {
+        openModals[openModals.length - 1].classList.remove('open');
+      }
+    });
+
+    // Hızlı Seri Yönetimi (+ Uzat & Sondan Kısalt)
+    $('btnSeriesExtend').addEventListener('click', async () => {
+      const seriesId = $('txSeriesId').value;
+      const curId = $('txId').value;
+      if (!seriesId) return;
+      const count = Math.min(60, Math.max(1, parseInt($('inpSeriesExtendCount').value, 10) || 1));
+      const asPend = Boolean($('chkSeriesExtendPending').checked);
+      await runWithLoading(`Seriye ${count} ay ekleniyor...`, async () => {
+        const res = await S.extendSeriesFromEnd(seriesId, count, asPend);
+        renderSeriesHistoryPanel(seriesId, curId);
+        showToast(res.addedCount ? `Seriye ${res.addedCount} ay eklendi (Toplam ${res.totalCount} ay)` : 'Yeni ay eklenemedi');
+      }, $('btnSeriesExtend'));
+    });
+
+    $('btnSeriesTrim').addEventListener('click', async () => {
+      const seriesId = $('txSeriesId').value;
+      const curId = $('txId').value;
+      if (!seriesId) return;
+      const count = Math.min(60, Math.max(1, parseInt($('inpSeriesTrimCount').value, 10) || 1));
+      const items = S.getSeriesTransactions(seriesId);
+      const unpaidTail = items.filter((t) => !t.is_paid).reverse();
+      const willDel = Math.min(count, unpaidTail.length, Math.max(0, items.length - 1));
+      if (willDel <= 0) {
+        return showToast('Sondan silinebilecek ödenmemiş ay kalmadı (ödenmiş kayıtlar korunur)');
+      }
+      const dates = unpaidTail.slice(0, willDel).map((t) => t.due_date).reverse();
+      if (!confirm(`Bu serinin sonundan ${willDel} adet ödenmemiş kayıt (${dates[0]} – ${dates[dates.length - 1]}) kalıcı olarak silinsin mi?`)) return;
+
+      await runWithLoading(`Son ${willDel} ay siliniyor...`, async () => {
+        const res = await S.trimSeriesFromEnd(seriesId, willDel);
+        if (res.deletedIds.includes(curId)) {
+          const remaining = S.getSeriesTransactions(seriesId);
+          if (remaining.length) openEditTxModal(remaining[remaining.length - 1].id);
+          else $('txModal').classList.remove('open');
+        } else {
+          renderSeriesHistoryPanel(seriesId, curId);
+        }
+        showToast(`Seriden ${res.deletedCount} ay silindi (Kalan: ${res.remainingCount} ay)`);
+      }, $('btnSeriesTrim'));
+    });
+
+    // Modal 14: Ekstre Harcama Kalemi Ekle / Düzenle / İkiye Böl
+    $('stmtItemType').addEventListener('change', () => {
+      populateStmtItemCategorySelect('stmtItemCategory', $('stmtItemType').value, '');
+    });
+
+    $('stmtSplitAmt1').addEventListener('input', () => {
+      const a1 = parseFloat(String($('stmtSplitAmt1').value || '').replace(',', '.'));
+      const rem = isNaN(a1) ? stmtSplitTotalAmt : Number((stmtSplitTotalAmt - a1).toFixed(2));
+      $('stmtSplitAmt2').value = rem > 0 ? rem.toFixed(2) : '0.00';
+    });
+
+    $('stmtItemForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const txId = $('stmtItemParentId').value;
+      const mode = $('stmtItemMode').value;
+      const itemIdx = parseInt($('stmtItemIndex').value, 10);
+      const tx = S.getLocalTransactions().find((t) => t.id === txId);
+      if (!tx) return;
+
+      const meta = M.parse(tx);
+      const items = meta.statementItems.map((it) => ({ ...it }));
+      let nextParentAmount = tx.amount;
+      let toastMsg = 'Ekstre güncellendi';
+
+      if (mode === 'split') {
+        const target = items[itemIdx];
+        if (!target) return;
+        const amt1 = parseFloat(String($('stmtSplitAmt1').value || '').replace(',', '.'));
+        if (isNaN(amt1) || amt1 <= 0 || amt1 >= stmtSplitTotalAmt) {
+          return showToast(`1. parça tutarı 0 ile ${stmtSplitTotalAmt.toFixed(2)} arasında olmalıdır`);
+        }
+        const amt2 = Number((stmtSplitTotalAmt - amt1).toFixed(2));
+        if (amt2 <= 0) return showToast('2. parça tutarı 0’dan büyük olmalıdır');
+
+        const part1 = {
+          ...target,
+          title: $('stmtSplitTitle1').value.trim() || `${target.title} (1)`,
+          category: $('stmtSplitCat1').value || target.category,
+          amount: Number(amt1.toFixed(2))
+        };
+        const part2 = {
+          ...target,
+          title: $('stmtSplitTitle2').value.trim() || `${target.title} (2)`,
+          category: $('stmtSplitCat2').value || target.category,
+          amount: amt2
+        };
+        items.splice(itemIdx, 1, part1, part2);
+        toastMsg = `Harcama iki kategoriye bölündü (${part1.category} + ${part2.category})`;
+      } else {
+        const title = $('stmtItemTitle').value.trim();
+        const amt = parseFloat(String($('stmtItemAmount').value || '').replace(',', '.'));
+        const dt = $('stmtItemDate').value || tx.due_date;
+        const type = $('stmtItemType').value === 'income' ? 'income' : 'expense';
+        const cat = $('stmtItemCategory').value || (type === 'income' ? 'Diğer Gelir' : 'Kredi Kartı');
+        const instTot = Math.min(36, Math.max(1, parseInt($('stmtItemInstTot').value, 10) || 1));
+        const instIdx = Math.min(instTot, Math.max(1, parseInt($('stmtItemInstIdx').value, 10) || 1));
+        const syncParent = Boolean($('stmtItemSyncParentAmt').checked);
+
+        if (!title) return showToast('Harcama açıklaması girin');
+        if (isNaN(amt) || amt <= 0) return showToast('Geçerli bir tutar girin');
+
+        const newItem = {
+          date: dt,
+          title,
+          amount: Number(amt.toFixed(2)),
+          category: cat,
+          type,
+          instIdx,
+          instTot
+        };
+
+        if (mode === 'edit' && items[itemIdx]) {
+          const oldSigned = items[itemIdx].type === 'income' ? -items[itemIdx].amount : items[itemIdx].amount;
+          const newSigned = newItem.type === 'income' ? -newItem.amount : newItem.amount;
+          items[itemIdx] = newItem;
+          if (syncParent) {
+            nextParentAmount = Math.max(0, Number((Number(tx.amount) + (newSigned - oldSigned)).toFixed(2)));
+          }
+          toastMsg = 'Ekstre harcaması güncellendi';
+        } else {
+          items.unshift(newItem);
+          if (syncParent) {
+            const delta = newItem.type === 'income' ? -newItem.amount : newItem.amount;
+            nextParentAmount = Math.max(0, Number((Number(tx.amount) + delta).toFixed(2)));
+          }
+          toastMsg = 'Ekstreye yeni harcama eklendi';
+        }
+      }
+
+      const nextNotes = M.compose({
+        cleanNotes: meta.cleanNotes,
+        tags: meta.tags,
+        isPendingAmount: meta.isPendingAmount,
+        paidAmount: meta.paidAmount,
+        partialLogs: meta.partialLogs,
+        statementItems: items,
+        periodShift: meta.periodShift
+      });
+
+      await runWithLoading('Kaydediliyor...', async () => {
+        await S.updateTransaction(txId, { amount: nextParentAmount, notes: nextNotes });
+        $('stmtItemModal').classList.remove('open');
+        expandedStatementIds.add(txId);
+        showToast(toastMsg);
+      }, $('btnSaveStmtItem'));
     });
 
     // İşlem formu
@@ -4714,11 +5156,14 @@
         }
       }
       syncCsvImportModeUI();
+      updateCsvDuplicateBanner();
       refreshCsvPreview();
     });
 
     $('csvStmtDueDate').addEventListener('change', () => {
+      csvAllowDuplicateOnce = false;
       populateExistingStatementLinkOptions($('csvStmtDueDate').value);
+      updateCsvDuplicateBanner();
     });
 
     $('csvStmtAmount').addEventListener('input', () => {
@@ -4727,6 +5172,7 @@
 
     $('csvStmtLinkExisting').addEventListener('change', () => {
       const linkId = $('csvStmtLinkExisting').value;
+      updateCsvDuplicateBanner();
       if (!linkId) return;
       const found = S.getLocalTransactions().find((t) => t.id === linkId);
       if (found) {
@@ -4740,7 +5186,9 @@
     });
 
     $('csvCardId').addEventListener('change', () => {
+      csvAllowDuplicateOnce = false;
       syncCsvImportModeUI();
+      updateCsvDuplicateBanner();
       if ($('csvCardId').value === '__NEW__' && !$('csvNewCardName').value.trim() && csvParsedData) {
         prefillCsvNewCardFields(csvParsedData);
       }
@@ -4823,6 +5271,7 @@
 
     $('csvPayMethod').addEventListener('change', () => {
       syncCsvImportModeUI();
+      updateCsvDuplicateBanner();
       refreshCsvPreview();
     });
 
@@ -4931,7 +5380,17 @@
           const bankTag = csvParsedData && csvParsedData.bankName ? `${csvParsedData.bankName} ` : '';
           const baseNote = `${bankTag}ekstre (${statementItems.length} harcama)`;
           const markPaid = Boolean($('csvMarkPaid').checked);
-          const linkId = $('csvStmtLinkExisting').value || '';
+          let linkId = $('csvStmtLinkExisting').value || '';
+          if (!linkId && !csvAllowDuplicateOnce) {
+            const dup = findDuplicateStatementTx(resolvedCardId, stmtDueDate, stmtTitle);
+            if (dup) {
+              const dupDt = `${dup.due_date.slice(8, 10)}.${dup.due_date.slice(5, 7)}.${dup.due_date.slice(0, 4)}`;
+              const dupAmt = C.format(dup.amount, dup.currency || C.getBaseCurrency());
+              const overwrite = confirm(`⚠️ Mükerrer Ekstre Uyarısı!\n\nBu kart ve dönem için zaten "${dup.title}" (${dupDt} · ${dupAmt}) kaydı mevcut.\n\n• [Tamam]: Mevcut kaydın üzerine yaz (önerilen)\n• [İptal]: Aktarımı iptal et`);
+              if (!overwrite) return;
+              linkId = dup.id;
+            }
+          }
 
           let savedId = '';
           if (linkId) {

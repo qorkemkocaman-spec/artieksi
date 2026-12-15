@@ -863,6 +863,169 @@ window.StorageService = (() => {
     return created.length;
   }
 
+
+  async function extendSeriesFromEnd(seriesId, extraCount = 2, asPending = false) {
+    if (!seriesId) return { addedCount: 0, totalCount: 0 };
+    const all = migrateMissingGroupIds(KEYS.TX);
+    const gid = getActiveGroupId();
+    const seriesItems = all
+      .filter((t) => t.group_id === gid && t.series_id === seriesId)
+      .sort((a, b) => a.due_date.localeCompare(b.due_date));
+    if (!seriesItems.length) return { addedCount: 0, totalCount: 0 };
+
+    const lastTx = seriesItems[seriesItems.length - 1];
+    const stepCount = Math.min(60, Math.max(1, parseInt(extraCount, 10) || 1));
+    const rec = lastTx.recurrence && lastTx.recurrence !== 'none' ? lastTx.recurrence : 'monthly';
+    const isInstallmentSeries = seriesItems.some((t) => (t.installment_total || 1) > 1);
+    const existingDates = new Set(seriesItems.map((t) => t.due_date));
+    const nowIso = new Date().toISOString();
+
+    const lastMeta = window.TxMeta
+      ? window.TxMeta.parse(lastTx)
+      : { cleanNotes: lastTx.notes || '', tags: [], periodShift: 0 };
+
+    const newNotes = window.TxMeta
+      ? window.TxMeta.compose({
+          cleanNotes: lastMeta.cleanNotes,
+          tags: lastMeta.tags,
+          isPendingAmount: Boolean(asPending),
+          paidAmount: 0,
+          partialLogs: [],
+          statementItems: [],
+          periodShift: lastMeta.periodShift
+        })
+      : (asPending ? '[TutarBekleniyor]' : (lastTx.notes || ''));
+
+    // Tutar için: asPending ise 0, değilse serideki son pozitif tutarı al
+    let templateAmt = 0;
+    if (!asPending) {
+      const refWithAmt = [...seriesItems].reverse().find((t) => Number(t.amount) > 1) || lastTx;
+      templateAmt = Number(refWithAmt.amount || 0);
+    }
+
+    const created = [];
+    for (let i = 1; i <= stepCount; i++) {
+      let nextDate;
+      if (rec === 'weekly') nextDate = addDaysSafe(lastTx.due_date, i * 7);
+      else if (rec === 'yearly') nextDate = addMonthsSafe(lastTx.due_date, i * 12);
+      else nextDate = addMonthsSafe(lastTx.due_date, i);
+      if (existingDates.has(nextDate)) continue;
+      existingDates.add(nextDate);
+
+      created.push({
+        id: uuid(),
+        group_id: gid,
+        series_id: seriesId,
+        card_id: lastTx.card_id || null,
+        type: lastTx.type || 'expense',
+        title: lastTx.title,
+        amount: templateAmt,
+        currency: lastTx.currency || 'TRY',
+        category: lastTx.category,
+        subcategory: lastTx.subcategory || '',
+        payment_method: lastTx.payment_method || 'bank',
+        due_date: nextDate,
+        is_paid: false,
+        paid_at: null,
+        recurrence: rec,
+        installment_index: 1,
+        installment_total: 1,
+        notes: newNotes,
+        updated_at: nowIso
+      });
+    }
+
+    if (!created.length) return { addedCount: 0, totalCount: seriesItems.length };
+
+    all.push(...created);
+    const updatedExisting = [];
+    const totalNow = seriesItems.length + created.length;
+
+    if (isInstallmentSeries) {
+      const fullSeries = all
+        .filter((t) => t.group_id === gid && t.series_id === seriesId)
+        .sort((a, b) => a.due_date.localeCompare(b.due_date));
+      fullSeries.forEach((item, idx) => {
+        item.installment_index = idx + 1;
+        item.installment_total = totalNow;
+        item.updated_at = nowIso;
+        if (!created.includes(item)) updatedExisting.push(item);
+      });
+    }
+
+    saveAllRaw(KEYS.TX, all);
+
+    if (cloudState.connected && cloudState.group && supabaseClient) {
+      const uid = cloudState.user ? cloudState.user.id : null;
+      const toUpsert = [...updatedExisting, ...created].map((r) => ({ ...r, created_by: uid }));
+      await supabaseClient.from('transactions').upsert(toUpsert);
+    }
+
+    notifyChange();
+    return { addedCount: created.length, totalCount: totalNow };
+  }
+
+  async function trimSeriesFromEnd(seriesId, removeCount = 1) {
+    if (!seriesId) return { deletedCount: 0, deletedIds: [], remainingCount: 0 };
+    const all = migrateMissingGroupIds(KEYS.TX);
+    const gid = getActiveGroupId();
+    const seriesItems = all
+      .filter((t) => t.group_id === gid && t.series_id === seriesId)
+      .sort((a, b) => a.due_date.localeCompare(b.due_date));
+
+    if (seriesItems.length <= 1) {
+      return { deletedCount: 0, deletedIds: [], remainingCount: seriesItems.length };
+    }
+
+    const want = Math.max(1, parseInt(removeCount, 10) || 1);
+    const unpaidFromEnd = seriesItems.filter((t) => !t.is_paid).reverse();
+    // Seride en az 1 kayıt bırak ve ödenmiş kayıtlara dokunma
+    const maxRemovable = Math.min(want, unpaidFromEnd.length, seriesItems.length - 1);
+    if (maxRemovable <= 0) {
+      return { deletedCount: 0, deletedIds: [], remainingCount: seriesItems.length };
+    }
+
+    const toDelete = unpaidFromEnd.slice(0, maxRemovable);
+    const delIdSet = new Set(toDelete.map((t) => t.id));
+    const deletedIds = Array.from(delIdSet);
+
+    const remainingAll = all.filter((t) => !delIdSet.has(t.id));
+    const remainingSeries = remainingAll
+      .filter((t) => t.group_id === gid && t.series_id === seriesId)
+      .sort((a, b) => a.due_date.localeCompare(b.due_date));
+
+    const isInstallmentSeries = seriesItems.some((t) => (t.installment_total || 1) > 1);
+    const nowIso = new Date().toISOString();
+    const updatedRemaining = [];
+
+    if (isInstallmentSeries && remainingSeries.length) {
+      remainingSeries.forEach((item, idx) => {
+        item.installment_index = remainingSeries.length > 1 ? idx + 1 : 1;
+        item.installment_total = remainingSeries.length;
+        item.updated_at = nowIso;
+        updatedRemaining.push(item);
+      });
+    }
+
+    saveAllRaw(KEYS.TX, remainingAll);
+
+    if (cloudState.connected && cloudState.group && supabaseClient) {
+      await supabaseClient.from('transactions').delete().in('id', deletedIds);
+      if (updatedRemaining.length) {
+        await supabaseClient.from('transactions').upsert(updatedRemaining);
+      }
+    }
+
+    notifyChange();
+    return {
+      deletedCount: deletedIds.length,
+      deletedIds,
+      remainingCount: remainingSeries.length,
+      firstDeletedDate: toDelete[toDelete.length - 1]?.due_date || '',
+      lastDeletedDate: toDelete[0]?.due_date || ''
+    };
+  }
+
   async function togglePaid(id) {
     const item = migrateMissingGroupIds(KEYS.TX).find((t) => t.id === id);
     if (!item) return;
@@ -2349,6 +2512,8 @@ window.StorageService = (() => {
     addTransaction,
     updateTransaction,
     extendSeriesWithPending,
+    extendSeriesFromEnd,
+    trimSeriesFromEnd,
     togglePaid,
     recordPartialPayment,
     batchUpdateTransactions,

@@ -928,9 +928,27 @@
 
       <!-- Seri / Geçmiş Ödemeler Detay Paneli -->
       <div id="txSeriesHistoryBox" class="series-history-box" style="display:none;">
-        <div style="display:flex; justify-content:space-between; align-items:center;">
-          <strong style="font-size:13px;">↻ Seri & Geçmiş Ödemeler</strong>
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap;">
+          <strong style="font-size:13px;">↻ Seri &amp; Hızlı Seri Yönetimi</strong>
           <span id="lblSeriesStats" class="pill pill-info"></span>
+        </div>
+        <div class="series-quick-panel">
+          <div class="series-quick-row">
+            <span>➕ Sonuna</span>
+            <input id="inpSeriesExtendCount" type="number" min="1" max="60" value="2" class="form-control num series-quick-input" />
+            <span>ay daha</span>
+            <label style="display:inline-flex; align-items:center; gap:4px; margin:0; font-size:11.5px; cursor:pointer; color:var(--text-muted);">
+              <input id="chkSeriesExtendPending" type="checkbox" style="width:14px; height:14px; accent-color:#f59e0b;" />
+              <span>⏳ Tutar Bekleniyor</span>
+            </label>
+            <button type="button" id="btnSeriesExtend" class="btn btn-primary btn-sm" style="margin-left:auto; padding:4px 10px; font-size:11.5px;">+ Uzat</button>
+          </div>
+          <div class="series-quick-row" style="padding-top:6px; border-top:1px dashed var(--border);">
+            <span>✂️ Sondan</span>
+            <input id="inpSeriesTrimCount" type="number" min="1" max="60" value="1" class="form-control num series-quick-input" />
+            <span>ödenmemiş ayı sil</span>
+            <button type="button" id="btnSeriesTrim" class="btn btn-danger btn-sm" style="margin-left:auto; padding:4px 10px; font-size:11.5px;">🗑️ Kısalt</button>
+          </div>
         </div>
         <div id="txSeriesHistoryList" class="series-history-list"></div>
       </div>
@@ -1405,6 +1423,7 @@
               <option value="">🆕 Yeni ekstre gideri oluştur</option>
             </select>
           </div>
+          <div id="csvDuplicateBanner" class="csv-dup-banner" style="display:none;"></div>
         </div>
 
         <!-- CSV / Excel Sütun Eşleştirme (PDF'de otomatik olduğu için gizlenir) -->
@@ -1599,6 +1618,107 @@
         <span id="lblMerchantRulesModalCount" class="hint-text" style="margin:0; font-weight:700;">0 kural</span>
         <button type="button" id="btnClearAllMerchantRules" class="btn btn-danger btn-sm" style="display:none;">🗑️ Tümünü Temizle</button>
       </div>
+    </div>
+  </div>
+
+  <!-- MODAL 14: EKSTRE HARCAMA KALEMİ EKLE / DÜZENLE / KATEGORİYE BÖL -->
+  <div id="stmtItemModal" class="modal-backdrop">
+    <div class="modal-sheet">
+      <div class="sheet-handle"></div>
+      <div class="modal-header">
+        <h3 id="stmtItemModalTitle">✏️ Ekstre Harcamasını Düzenle</h3>
+        <button class="icon-close" data-close="stmtItemModal">×</button>
+      </div>
+
+      <form id="stmtItemForm">
+        <input type="hidden" id="stmtItemParentId" />
+        <input type="hidden" id="stmtItemIndex" />
+        <input type="hidden" id="stmtItemMode" value="edit" />
+
+        <!-- Ekle / Düzenle Alanları -->
+        <div id="stmtItemEditFields">
+          <div class="form-group">
+            <label>İşyeri / Harcama Açıklaması</label>
+            <input id="stmtItemTitle" type="text" class="form-control" placeholder="Örn: Migros, Trendyol..." />
+          </div>
+          <div class="form-row">
+            <div class="form-group">
+              <label>İşlem Tarihi</label>
+              <input id="stmtItemDate" type="date" class="form-control" />
+            </div>
+            <div class="form-group">
+              <label>Tutar</label>
+              <input id="stmtItemAmount" type="number" step="any" min="0.01" class="form-control num" placeholder="0.00" />
+            </div>
+          </div>
+          <div class="form-row">
+            <div class="form-group">
+              <label>Tür</label>
+              <select id="stmtItemType" class="form-control">
+                <option value="expense">Gider (Harcama)</option>
+                <option value="income">İade / İndirim (+)</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label>Kategori</label>
+              <select id="stmtItemCategory" class="form-control"></select>
+            </div>
+          </div>
+          <div class="form-row">
+            <div class="form-group">
+              <label>Taksit Sırası</label>
+              <input id="stmtItemInstIdx" type="number" min="1" max="36" value="1" class="form-control num" />
+            </div>
+            <div class="form-group">
+              <label>Toplam Taksit</label>
+              <input id="stmtItemInstTot" type="number" min="1" max="36" value="1" class="form-control num" />
+            </div>
+          </div>
+          <div class="form-group" style="display:flex; align-items:center; gap:8px; margin-bottom:4px;">
+            <input id="stmtItemSyncParentAmt" type="checkbox" style="width:16px; height:16px; accent-color:var(--primary);" />
+            <label for="stmtItemSyncParentAmt" style="margin:0; font-size:12.5px; color:var(--text);">Ana ekstre dönem borcu tutarını da fark kadar güncelle</label>
+          </div>
+        </div>
+
+        <!-- İki Kategoriye Bölme Alanları -->
+        <div id="stmtItemSplitFields" style="display:none;">
+          <div id="stmtSplitSummaryBox" class="split-preview-box"></div>
+          <div class="form-row">
+            <div class="form-group">
+              <label>1. Parça Kategori</label>
+              <select id="stmtSplitCat1" class="form-control"></select>
+            </div>
+            <div class="form-group">
+              <label>1. Parça Tutar</label>
+              <input id="stmtSplitAmt1" type="number" step="any" min="0.01" class="form-control num" placeholder="0.00" />
+            </div>
+          </div>
+          <div class="form-group">
+            <label>1. Parça Not / Başlık</label>
+            <input id="stmtSplitTitle1" type="text" class="form-control" />
+          </div>
+          <hr style="border:none; border-top:1px dashed var(--border); margin:10px 0;" />
+          <div class="form-row">
+            <div class="form-group">
+              <label>2. Parça Kategori</label>
+              <select id="stmtSplitCat2" class="form-control"></select>
+            </div>
+            <div class="form-group">
+              <label>2. Parça Kalan Tutar</label>
+              <input id="stmtSplitAmt2" type="number" step="any" readonly class="form-control num" style="font-weight:800; opacity:0.9;" />
+            </div>
+          </div>
+          <div class="form-group">
+            <label>2. Parça Not / Başlık</label>
+            <input id="stmtSplitTitle2" type="text" class="form-control" />
+          </div>
+        </div>
+
+        <div class="modal-sticky-actions">
+          <button type="submit" id="btnSaveStmtItem" class="btn btn-primary" style="flex:1;">Kaydet</button>
+          <button type="button" class="btn btn-secondary" data-close="stmtItemModal">Vazgeç</button>
+        </div>
+      </form>
     </div>
   </div>
 
