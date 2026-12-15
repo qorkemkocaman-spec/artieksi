@@ -740,8 +740,8 @@ window.AnalyticsService = (() => {
 
     activeDebts.sort((a, b) => a.monthsLeft - b.monthsLeft || b.monthlyAmount - a.monthlyAmount);
 
-    // Ödeme Gücü Değişimi: her ayın toplam gideri + hangi kalemlerin o ayda yer aldığı (Artı Güç detay kırılımı için)
-    const horizon = Math.min(60, Math.max(12, maxMonthsLeft + 2));
+    // Ödeme Gücü Değişimi: her ayın toplam gideri + hangi kalemlerin o ayda yer aldığı (10 yıla kadar konut kredisi dahil)
+    const horizon = Math.min(120, Math.max(12, maxMonthsLeft + 2));
     const monthlyTotals = [];
     const monthlyItemsByYm = {};
 
@@ -809,16 +809,22 @@ window.AnalyticsService = (() => {
     monthlyTotals.forEach((m) => {
       if (m.expense <= 0 && rawPeriods.length > 0 && rawPeriods[rawPeriods.length - 1].expense <= 0) {
         rawPeriods[rawPeriods.length - 1].endYm = m.ym;
+        rawPeriods[rawPeriods.length - 1].endOffset = m.offset;
+        rawPeriods[rawPeriods.length - 1].monthCount += 1;
         return;
       }
       const prev = rawPeriods[rawPeriods.length - 1];
       if (prev && Math.abs(prev.expense - m.expense) < 1) {
         prev.endYm = m.ym;
+        prev.endOffset = m.offset;
+        prev.monthCount += 1;
       } else {
         rawPeriods.push({
           startYm: m.ym,
           endYm: m.ym,
           startOffset: m.offset,
+          endOffset: m.offset,
+          monthCount: 1,
           expense: m.expense
         });
       }
@@ -866,15 +872,20 @@ window.AnalyticsService = (() => {
         endingItems.sort((a, b) => b.endedAmount - a.endedAmount);
         startingItems.sort((a, b) => b.addedAmount - a.addedAmount);
 
+        const endMonthLabel = formatMonthLabel(p.endYm, false);
         const periodLabel = p.startYm === p.endYm
-          ? formatMonthLabel(p.startYm, false)
-          : `${formatMonthLabel(p.startYm, false)} – ${formatMonthLabel(p.endYm, false)}`;
+          ? endMonthLabel
+          : `${formatMonthLabel(p.startYm, false)} – ${endMonthLabel}`;
+        const endOff = typeof p.endOffset === 'number' ? p.endOffset : p.startOffset;
 
         return {
           ...p,
           nextYm,
+          hasNextPeriod: Boolean(nextPeriod),
+          endMonthLabel,
           periodLabel,
-          whenLabel: p.startOffset === 0 ? 'Bu Ay' : `${formatDurationTR(p.startOffset)} sonra`,
+          // Artı Güç bu dönemin BİTİŞİNDE (endYm) kazanıldığı için kalan süre endOffset'e göre gösterilir
+          whenLabel: endOff === 0 ? 'Bu Ay' : `${formatDurationTR(endOff)} sonra`,
           powerGain,
           powerDelta,
           endingItems,

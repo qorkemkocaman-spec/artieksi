@@ -1,4 +1,4 @@
-// ArtıEksi PWA v3.9.21 — Ana Uygulama Denetleyicisi
+// ArtıEksi PWA v3.9.22 — Ana Uygulama Denetleyicisi
 (() => {
   if (window.PAYMENT_METHODS && !window.PAYMENT_METHODS.overdraft) {
     window.PAYMENT_METHODS.overdraft = { label: 'Ek Hesap / KMH', icon: '🔻' };
@@ -61,7 +61,7 @@
   let csvImportQueue = [];
   let csvQueueIndex = 0;
   let csvQueueImportedCount = 0;
-  const APP_VERSION = 'v3.9.21';
+  const APP_VERSION = 'v3.9.22';
   let helpActiveTab = 'guide';
   let helpSearchQuery = '';
   let pinUnlocked = false;
@@ -2047,7 +2047,7 @@
 
           const endingHtml = endCount
             ? `
-              <div class="power-detail-heading">✅ ${escapeHtml(p.periodLabel)} sonunda biten / azalanlar (${endCount} kalem)</div>
+              <div class="power-detail-heading">✅ ${escapeHtml(p.endMonthLabel || p.periodLabel)} sonunda biten / azalanlar (${endCount} kalem)</div>
               ${p.endingItems.map((it) => `
                 <div class="power-detail-row" data-jump-power-tx="${it.sampleTxId || ''}">
                   <div style="min-width:0; flex:1;">
@@ -2082,14 +2082,16 @@
           return `
             <div class="power-card ${hasDetails ? 'clickable' : ''}" data-power-idx="${idx}">
               <div class="power-card-top">
-                <span>${escapeHtml(p.periodLabel)}</span>
+                <span>${escapeHtml(p.periodLabel)}${p.monthCount > 1 ? ` <small style="font-weight:600; color:var(--text-muted);">(${p.monthCount} ay)</small>` : ''}</span>
                 <span style="font-size:12px; color:var(--text-muted);">${escapeHtml(p.whenLabel)}${hasDetails ? ' <span class="power-chevron">▾</span>' : ''}</span>
               </div>
               <div class="power-card-bottom">
                 <span><b style="color:var(--danger);">↘</b> Gider: <strong class="num num-mask">${C.format(p.expense, base)}</strong></span>
                 ${p.powerGain > 0
                   ? `<span><b style="color:var(--primary);">↗</b> Artı Güç: <strong class="num num-mask" style="color:var(--primary);">+${C.format(p.powerGain, base)}</strong></span>`
-                  : `<span style="color:var(--primary); font-weight:700;">🎉 Borçlar bitiyor</span>`}
+                  : (p.powerDelta < -0.01
+                    ? `<span style="color:var(--expense-color); font-weight:700;">↗ Gider artışı: +${C.format(Math.abs(p.powerDelta), base)}</span>`
+                    : `<span style="color:var(--primary); font-weight:700;">🎉 Borçlar bitiyor</span>`)}
               </div>
               ${hasDetails ? `<div class="power-card-details">${endingHtml}${startingHtml}</div>` : ''}
             </div>
