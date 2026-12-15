@@ -1,4 +1,4 @@
-const CACHE_NAME = 'artieksi-pwa-v3.9.19';
+const CACHE_NAME = 'artieksi-pwa-v3.9.20';
 const APP_SHELL = [
   './',
   './index.html',
@@ -52,6 +52,23 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
+  // Aynı origin uygulama dosyaları için önce ağ (güncelleme tek yenilemede gelir), çevrimdışıyken önbellek
+  if (url.origin === self.location.origin) {
+    event.respondWith(
+      fetch(req)
+        .then((networkRes) => {
+          if (networkRes && networkRes.status === 200) {
+            const clone = networkRes.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(req, clone));
+          }
+          return networkRes;
+        })
+        .catch(() => caches.match(req))
+    );
+    return;
+  }
+
+  // Harici CDN kütüphaneleri için önbellek + arka planda güncelleme
   event.respondWith(
     caches.match(req).then((cached) => {
       const fetchPromise = fetch(req).then((networkRes) => {
