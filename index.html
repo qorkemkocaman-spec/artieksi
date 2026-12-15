@@ -767,7 +767,7 @@
       <div class="card">
         <div class="card-title">
           <span>📖 Yardım, Kılavuz &amp; Uygulama Bilgisi</span>
-          <span id="lblAppVersionBadge" class="pill pill-primary" style="font-size:11px;">v3.9.19</span>
+          <span id="lblAppVersionBadge" class="pill pill-primary" style="font-size:11px;">v3.9.21</span>
         </div>
         <p class="hint-text" style="margin-top:-4px; margin-bottom:10px;">
           ArtıEksi PWA’nın tüm özellikleri (7 banka ekstre aktarımı, maaş dönemi, Ek Hesap/KMH, analiz modları ve bulut eşitleme) hakkında adım adım kılavuz ve sıkça sorulan sorular.
@@ -1916,8 +1916,9 @@
           <label for="periodCloseJumpNext" style="margin:0; font-size:12.5px; color:var(--text);">İşlem sonunda otomatik olarak sonraki döneme geç</label>
         </div>
 
-        <div class="modal-sticky-actions">
+        <div class="modal-sticky-actions" style="flex-wrap:wrap;">
           <button type="submit" id="btnConfirmPeriodClose" class="btn btn-primary" style="flex:1;">✓ Dönemi Kapat ve Uygula</button>
+          <button type="button" id="btnReopenClosedPeriod" class="btn btn-warning btn-sm" style="display:none;">🔓 Kapatmayı Geri Al</button>
           <button type="button" class="btn btn-secondary" data-close="periodCloseModal">Vazgeç</button>
         </div>
       </form>
@@ -1931,7 +1932,7 @@
       <div class="modal-header">
         <div>
           <h3>📖 Kılavuz &amp; Sıkça Sorulan Sorular</h3>
-          <div class="hint-text" style="margin:2px 0 0; font-size:11.5px;">ArtıEksi PWA · v3.9.19 Güncel Rehber</div>
+          <div class="hint-text" style="margin:2px 0 0; font-size:11.5px;">ArtıEksi PWA · v3.9.21 Güncel Rehber</div>
         </div>
         <button class="icon-close" data-close="helpGuideModal">×</button>
       </div>

@@ -1,4 +1,4 @@
-// ArtıEksi PWA v3.9.20 — Ana Uygulama Denetleyicisi
+// ArtıEksi PWA v3.9.21 — Ana Uygulama Denetleyicisi
 (() => {
   if (window.PAYMENT_METHODS && !window.PAYMENT_METHODS.overdraft) {
     window.PAYMENT_METHODS.overdraft = { label: 'Ek Hesap / KMH', icon: '🔻' };
@@ -61,7 +61,7 @@
   let csvImportQueue = [];
   let csvQueueIndex = 0;
   let csvQueueImportedCount = 0;
-  const APP_VERSION = 'v3.9.20';
+  const APP_VERSION = 'v3.9.21';
   let helpActiveTab = 'guide';
   let helpSearchQuery = '';
   let pinUnlocked = false;
@@ -638,32 +638,84 @@
       alertSlot.innerHTML = '';
     }
 
-    // Ek Hesap / Avans (KMH) eksi bakiyesini güncel dönem ve Tüm Zamanlar kalan gelir barına yansıt
+    // Ek Hesap / Avans (KMH) bakiyesini ÇİFT SAYIM YAPMADAN güncel ve gelecek dönemlere yansıt:
+    // Kullanıcının girdiği Ek Hesap bakiyesi, bugüne kadar ödenmiş işlemler sonrası eldeki GERÇEK güncel eksi bakiyedir.
     const nwHome = X.computeNetWorth(txs, base);
+    const odDebt = nwHome.totalOverdraftDebt > 0.01 ? nwHome.totalOverdraftDebt : 0;
     const activePeriodYm = A.getCurrentPeriodYm();
-    const applyOdToHero = (isAllScope || currentYm === activePeriodYm) && nwHome.totalOverdraftDebt > 0.01;
-    const appliedOd = applyOdToHero ? nwHome.totalOverdraftDebt : 0;
+    const isCurrentPeriod = !isAllScope && currentYm === activePeriodYm;
+    const isFuturePeriod = !isAllScope && currentYm > activePeriodYm;
 
-    const effectiveRemaining = Number((sum.remainingIncome - appliedOd).toFixed(2));
-    const effectiveTotalExp = sum.totalExpense + appliedOd;
-    const effectiveUnpaid = sum.unpaidExpense + appliedOd;
-    const effectivePaidRatio = effectiveTotalExp > 0
-      ? Math.min(100, Math.round((sum.paidExpense / effectiveTotalExp) * 100))
-      : 100;
+    const calcPendingIncome = (periodSum) => {
+      if (periodSum.receivedIncome > 0.01 || periodSum.paidExpense <= 0.01) {
+        return Math.max(0, periodSum.totalIncome - periodSum.receivedIncome);
+      }
+      // Giderler ödendi işaretlenip bugünkü/geçmiş gelirler tiklenmediyse yalnızca gelecek tarihli gelirleri bekliyor say
+      return periodSum.items
+        .filter((t) => t.type === 'income' && !t.is_paid && t.due_date > today)
+        .reduce((acc, t) => acc + C.convert(t.amount, t.currency, base), 0);
+    };
 
-    $('heroLabelText').textContent = isAllScope
-      ? 'Tüm Zamanlar Kalan Net'
-      : (applyOdToHero ? 'Aylık Kalan Gelir (Ek Hesap Dahil)' : 'Aylık Kalan Gelir');
+    let heroLabel = isAllScope ? 'Tüm Zamanlar Kalan Net' : 'Aylık Kalan Gelir';
+    let effectiveRemaining = Number(sum.remainingIncome.toFixed(2));
+    let heroOdNoteHtml = '';
+
+    if (odDebt > 0) {
+      const activeSum = isCurrentPeriod ? sum : A.summarizeMonth(txs, activePeriodYm, base);
+      const activePendingInc = calcPendingIncome(activeSum);
+      const activeEndCash = Number((-odDebt + activePendingInc - activeSum.unpaidExpense).toFixed(2));
+      const rawSign = sum.remainingIncome >= 0 ? '+' : '';
+
+      if (isCurrentPeriod) {
+        heroLabel = 'Güncel Kalan (Ek Hesap Dahil)';
+        effectiveRemaining = activeEndCash;
+        const pendingDelta = Number((activePendingInc - activeSum.unpaidExpense).toFixed(2));
+        if (Math.abs(pendingDelta) >= 0.01) {
+          const pSign = pendingDelta >= 0 ? '+' : '';
+          heroOdNoteHtml = `🔻 Ek Hesap (-${C.format(odDebt, base)}) ${pSign}${C.format(pendingDelta, base)} bekleyen · Dönem neti: ${rawSign}${C.format(sum.remainingIncome, base)}`;
+        } else {
+          heroOdNoteHtml = `🔻 Güncel Ek Hesap: -${C.format(odDebt, base)} · Bu dönem neti: ${rawSign}${C.format(sum.remainingIncome, base)}`;
+        }
+      } else if (isFuturePeriod) {
+        // Güncel dönem sonu tahmini bakiyesinden seçili gelecek döneme kadar kümülatif ilerle ([Devir:] çift sayılmaz)
+        let carryIn = activeEndCash;
+        let stepYm = A.shiftMonthKey(activePeriodYm, 1);
+        let guard = 0;
+        while (stepYm < currentYm && guard < 60) {
+          const midSum = A.summarizeMonth(txs, stepYm, base);
+          const midFlow = midSum.items
+            .filter((t) => !String(t.notes || '').includes('[Devir:'))
+            .reduce((acc, t) => acc + (t.type === 'income' ? 1 : -1) * C.convert(t.amount, t.currency, base), 0);
+          carryIn = Number((carryIn + midFlow).toFixed(2));
+          stepYm = A.shiftMonthKey(stepYm, 1);
+          guard++;
+        }
+        const curFlowNoDevir = sum.items
+          .filter((t) => !String(t.notes || '').includes('[Devir:'))
+          .reduce((acc, t) => acc + (t.type === 'income' ? 1 : -1) * C.convert(t.amount, t.currency, base), 0);
+
+        if (carryIn < -0.01) {
+          heroLabel = 'Aylık Kalan Gelir (Ek Hesap Dahil)';
+          effectiveRemaining = Number((carryIn + curFlowNoDevir).toFixed(2));
+          heroOdNoteHtml = `🔻 Devreden Ek Hesap (${C.format(carryIn, base)}) dahil · Dönem neti: ${rawSign}${C.format(sum.remainingIncome, base)}`;
+        } else {
+          heroOdNoteHtml = `✅ Ek Hesap önceki dönemde kapanıyor · Dönem neti: ${rawSign}${C.format(sum.remainingIncome, base)}`;
+        }
+      } else if (isAllScope) {
+        heroOdNoteHtml = `🔻 Güncel Ek Hesap: -${C.format(odDebt, base)}`;
+      }
+    }
+
+    $('heroLabelText').textContent = heroLabel;
     $('heroRemaining').textContent = C.format(effectiveRemaining, base);
-    $('heroProgress').style.width = `${effectivePaidRatio}%`;
-    $('heroPaidPct').textContent = `%${effectivePaidRatio} gider ödendi`;
+    $('heroProgress').style.width = `${sum.paidRatio}%`;
+    $('heroPaidPct').textContent = `%${sum.paidRatio} gider ödendi`;
     $('heroCountInfo').textContent = `${sum.items.length} işlem`;
 
     const heroOdNote = $('heroOverdraftNote');
     if (heroOdNote) {
-      if (applyOdToHero) {
-        const rawSign = sum.remainingIncome >= 0 ? '+' : '';
-        heroOdNote.innerHTML = `🔻 Ek Hesap (-${C.format(appliedOd, base)}) düşüldü · Dönem neti: ${rawSign}${C.format(sum.remainingIncome, base)}`;
+      if (heroOdNoteHtml) {
+        heroOdNote.innerHTML = heroOdNoteHtml;
         heroOdNote.style.display = 'inline-flex';
         heroOdNote.onclick = () => {
           homeSubTab = 'assets';
@@ -681,28 +733,35 @@
     heroEl.classList.remove('hero-green', 'hero-amber', 'hero-red');
     if (effectiveRemaining < 0) {
       heroEl.classList.add('hero-red');
-    } else if (sum.totalIncome > 0 && (effectiveRemaining / sum.totalIncome) < 0.15 && effectiveTotalExp > 0) {
+    } else if (sum.totalIncome > 0 && (effectiveRemaining / sum.totalIncome) < 0.15 && sum.totalExpense > 0) {
       heroEl.classList.add('hero-amber');
     } else {
       heroEl.classList.add('hero-green');
     }
 
-    if ($('btnOpenPeriodClose')) {
-      $('btnOpenPeriodClose').style.display = isAllScope ? 'none' : 'inline-flex';
-    }
-
-    // Ay Sonu Devir & Kapatma Bandı
+    // Dönem Kapalı Durumu & Ay Sonu Devir Bandı (bakiye aktarımı yapılmasa bile bulutta saklanır)
     const rolloverSlot = $('rolloverBannerSlot');
     const nextYm = A.shiftMonthKey(currentYm, 1);
     const rolloverTag = `[Devir:${currentYm}]`;
     const alreadyRolled = txs.some((t) => String(t.notes || '').includes(rolloverTag));
+    const isPeriodClosed = !isAllScope && (alreadyRolled || S.isPeriodClosed(currentYm));
+
+    if ($('btnOpenPeriodClose')) {
+      $('btnOpenPeriodClose').style.display = isAllScope ? 'none' : 'inline-flex';
+      $('btnOpenPeriodClose').textContent = isPeriodClosed ? '✓ Dönem Kapalı' : '📦 Dönemi Kapat';
+      $('btnOpenPeriodClose').style.opacity = isPeriodClosed ? '0.78' : '1';
+    }
+
     const hasExpensesThisMonth = !isAllScope && sum.items.some((t) => t.type === 'expense');
-    if (!isAllScope && hasExpensesThisMonth && sum.unpaidExpense === 0 && Math.abs(sum.remainingIncome) >= 1 && !alreadyRolled) {
-      const isNeg = sum.remainingIncome < 0;
-      const amtTxt = C.format(Math.abs(sum.remainingIncome), base);
+    if (!isAllScope && hasExpensesThisMonth && sum.unpaidExpense === 0 && !isPeriodClosed && (Math.abs(sum.remainingIncome) >= 1 || odDebt > 0)) {
+      const isNeg = effectiveRemaining < 0;
+      const amtTxt = C.format(Math.abs(effectiveRemaining), base);
+      const descTxt = odDebt > 0 && isCurrentPeriod
+        ? `Bu dönemin tüm ödemeleri tamamlandı! Güncel Ek Hesap durumunuz <strong>${effectiveRemaining < 0 ? '-' + amtTxt : '+' + amtTxt}</strong> (dönem neti ${sum.remainingIncome >= 0 ? '+' : ''}${C.format(sum.remainingIncome, base)}). Dönemi kapatıp sonraki döneme geçebilirsiniz.`
+        : `Bu dönemin tüm ödemeleri tamamlandı! <strong>${isNeg ? '-' + amtTxt + ' eksi bakiye' : '+' + amtTxt + ' net kalan'}</strong> için dönemi kapatıp birikime veya ${A.formatMonthLabel(nextYm, true)} dönemine aktarabilirsiniz.`;
       rolloverSlot.innerHTML = `
         <div class="rollover-banner ${isNeg ? 'negative' : ''}">
-          <span>${isNeg ? '📉' : '🎉'} Bu dönemin tüm ödemeleri tamamlandı! <strong>${isNeg ? '-' + amtTxt + ' eksi bakiye' : '+' + amtTxt + ' net kalan'}</strong> için dönemi kapatıp birikime veya ${A.formatMonthLabel(nextYm, true)} dönemine aktarabilirsiniz.</span>
+          <span>${isNeg ? '📉' : '🎉'} ${descTxt}</span>
           <button type="button" id="btnRolloverNextMonth" class="btn ${isNeg ? 'btn-danger' : 'btn-primary'} btn-sm">📦 Dönemi Kapat</button>
         </div>
       `;
@@ -826,7 +885,7 @@
 
     $('kpiIncome').textContent = C.formatCompact(sum.totalIncome, base);
     $('kpiPaid').textContent = C.formatCompact(sum.paidExpense, base);
-    $('kpiUnpaid').textContent = C.formatCompact(effectiveUnpaid, base);
+    $('kpiUnpaid').textContent = C.formatCompact(sum.unpaidExpense, base);
 
     if (homeSubTab === 'cards') {
       renderCardsPanel(txs);
@@ -2688,8 +2747,14 @@
     const hasOds = nw.totalOverdraftDebt > 0.01;
     const hasAssets = X.getAssets().some((a) => a.asset_type !== 'overdraft');
     const hasGoals = S.getLocalGoals().length > 0;
+    const alreadyClosed = S.isPeriodClosed(currentYm);
 
-    if (suggestedAmt > 0.01) {
+    if (hasOds && sum.remainingIncome <= 0.01) {
+      // Eksi bakiye zaten Ek Hesap üzerinden sonraki döneme otomatik taşındığı için çift sayımı önle
+      $('periodCloseAction').value = 'none';
+      $('periodCloseAmount').value = '0';
+      $('periodCloseSummaryBox').innerHTML += `<div class="hint-text" style="margin:6px 0 0; color:var(--primary); font-weight:600;">ℹ️ Eksi bakiyeniz Ek Hesap (-${C.format(nw.totalOverdraftDebt, base)}) üzerinden sonraki döneme otomatik yansıtıldığı için ekstra devir kaydı açmadan kapatabilirsiniz.</div>`;
+    } else if (suggestedAmt > 0.01) {
       if (hasOds) $('periodCloseAction').value = 'overdraft';
       else if (hasAssets) $('periodCloseAction').value = 'asset';
       else if (hasGoals) $('periodCloseAction').value = 'goal';
@@ -2703,8 +2768,13 @@
       $('periodCloseAmount').value = '0';
     }
 
+    if ($('btnReopenClosedPeriod')) {
+      $('btnReopenClosedPeriod').style.display = alreadyClosed ? 'inline-flex' : 'none';
+    }
     $('periodCloseJumpNext').checked = true;
-    $('btnConfirmPeriodClose').textContent = `✓ Dönemi Kapat (${nextRange.shortLabel})`;
+    $('btnConfirmPeriodClose').textContent = alreadyClosed
+      ? `✓ Güncelle ve Sonraki Döneme Geç`
+      : `✓ Dönemi Kapat (${nextRange.shortLabel})`;
     syncPeriodCloseTargetUI();
     $('periodCloseModal').classList.add('open');
   }
@@ -6880,6 +6950,7 @@
           }
         }
 
+        S.markPeriodClosed(currentYm, true);
         X.recordNetWorthSnapshot(S.getLocalTransactions(), base, true);
         $('periodCloseModal').classList.remove('open');
         if (jumpNext) {
@@ -6888,8 +6959,15 @@
           syncTxScopeButtons();
         }
         renderAll();
-        showToast(summaryParts.length ? `✅ ${summaryParts.join(' · ')}` : 'Dönem kapatıldı');
+        showToast(summaryParts.length ? `✅ ${summaryParts.join(' · ')}` : '✅ Dönem kapatıldı (buluta kaydedildi)');
       }, $('btnConfirmPeriodClose'));
+    });
+
+    $('btnReopenClosedPeriod').addEventListener('click', () => {
+      S.markPeriodClosed(currentYm, false);
+      $('periodCloseModal').classList.remove('open');
+      renderAll();
+      showToast('Dönem kapatma işareti geri alındı');
     });
 
     $('btnExportJson').addEventListener('click', async () => {

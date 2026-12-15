@@ -75,7 +75,7 @@ window.StorageService = (() => {
   const SETTINGS_SYNC_KEYS = [
     'theme', 'accentColor', 'privacyMode', 'periodStartDay',
     'showInstallmentProgress', 'compactLayout', 'excludeCardInAnalytics',
-    'analyticsDateMode', 'defaultInflation', 'baseCurrency', 'updatedAt'
+    'analyticsDateMode', 'defaultInflation', 'baseCurrency', 'closedPeriods', 'updatedAt'
   ];
 
   function getDefaultSettings() {
@@ -89,6 +89,7 @@ window.StorageService = (() => {
       excludeCardInAnalytics: false,
       analyticsDateMode: 'spend',
       defaultInflation: window.ARTIEKSI_CONFIG.DEFAULT_ANNUAL_INFLATION || 32,
+      closedPeriods: {},
       updatedAt: null
     };
   }
@@ -108,7 +109,11 @@ window.StorageService = (() => {
       if (!raw || typeof raw !== 'object') return false;
       if (raw.updatedAt) return true;
       const defs = getDefaultSettings();
-      return Object.keys(defs).some((k) => k !== 'updatedAt' && raw[k] !== undefined && raw[k] !== defs[k]);
+      return Object.keys(defs).some((k) => {
+        if (k === 'updatedAt') return false;
+        if (k === 'closedPeriods') return raw.closedPeriods && typeof raw.closedPeriods === 'object' && Object.keys(raw.closedPeriods).length > 0;
+        return raw[k] !== undefined && raw[k] !== defs[k];
+      });
     } catch (e) {
       return false;
     }
@@ -207,6 +212,36 @@ window.StorageService = (() => {
       scheduleSettingsCloudPush();
     }
     return next;
+  }
+
+  function getClosedPeriods(groupId = null) {
+    const gid = groupId || getActiveGroupId();
+    const map = getSettings().closedPeriods;
+    if (!map || typeof map !== 'object') return [];
+    const arr = map[gid];
+    return Array.isArray(arr) ? arr : [];
+  }
+
+  function isPeriodClosed(ym, groupId = null) {
+    if (!ym || ym === 'ALL') return false;
+    return getClosedPeriods(groupId).includes(ym);
+  }
+
+  function markPeriodClosed(ym, closed = true, groupId = null) {
+    if (!ym || ym === 'ALL') return;
+    const gid = groupId || getActiveGroupId();
+    const curMap = getSettings().closedPeriods;
+    const nextMap = (curMap && typeof curMap === 'object' && !Array.isArray(curMap)) ? { ...curMap } : {};
+    const curArr = Array.isArray(nextMap[gid]) ? [...nextMap[gid]] : [];
+    let nextArr;
+    if (closed) {
+      nextArr = curArr.includes(ym) ? curArr : [...curArr, ym].sort().slice(-36);
+    } else {
+      nextArr = curArr.filter((x) => x !== ym);
+    }
+    if (nextArr.length) nextMap[gid] = nextArr;
+    else delete nextMap[gid];
+    saveSettings({ closedPeriods: nextMap });
   }
 
   async function updateGroupBaseCurrency(code) {
@@ -2478,6 +2513,9 @@ window.StorageService = (() => {
     addMonthsSafe,
     getSettings,
     saveSettings,
+    getClosedPeriods,
+    isPeriodClosed,
+    markPeriodClosed,
     hasCustomizedSettings,
     applyCloudSettings,
     pushUserSettingsToCloud,
