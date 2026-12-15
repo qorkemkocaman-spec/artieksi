@@ -1,10 +1,10 @@
-# ArtıEksi v3.9.21 — Kapsamlı Kişisel & Aile Finans Yönetimi (PWA + Supabase)
+# ArtıEksi v3.9.22 — Kapsamlı Kişisel & Aile Finans Yönetimi (PWA + Supabase)
 
 Tüm gelir, gider, kredi kartı ekstresi, taksit, Ek Hesap (KMH), varlık ve birikim takibini hiçbir abonelik sınırı olmadan tek bir çevrimdışı destekli uygulamada (iOS/Android/Masaüstü PWA) birleştiren açık finans uygulaması.
 
 ---
 
-## Öne Çıkan Özellikler (`v3.9.21`)
+## Öne Çıkan Özellikler (`v3.9.22`)
 
 ### 1. 7 Banka İçin Cihaz İçi Ekstre İçe Aktarma & Çoklu Kuyruk
 - **Desteklenen Bankalar (PDF / HTML / Excel / CSV):** **İş Bankası**, **Ziraat Bankası** (PDF & HTML), **Yapı Kredi**, **Kuveyt Türk**, **Enpara**, **QNB** (İngilizce/ABD ondalık biçimi dahil) ve **Akbank Axess** (EBCDIC Type3 özel yazı tipi çözücüsüyle).

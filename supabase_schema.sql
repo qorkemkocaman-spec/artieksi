@@ -1,5 +1,5 @@
 -- ============================================================
--- ARTIEKSİ PWA v3.9.21 - SUPABASE VERİTABANI ŞEMASI VE GÜVENLİK (RLS)
+-- ARTIEKSİ PWA v3.9.22 - SUPABASE VERİTABANI ŞEMASI VE GÜVENLİK (RLS)
 -- Supabase Dashboard -> SQL Editor -> New Query içine yapıştırıp RUN'a basın.
 -- (v1.0 üzerine tekrar çalıştırılabilir; idempotent yapıdadır.)
 -- ============================================================
