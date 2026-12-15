@@ -613,7 +613,7 @@ window.AnalyticsService = (() => {
     };
   }
 
-  // Özgürlüğe Kalan Süre, Kalan Borç Yüzdesi & Ödeme Gücü Değişimi (5 Yıla Kadar — Ekstre Taksitleri Dahil)
+  // Özgürlüğe Kalan Süre, Kalan Borç Yüzdesi & Ödeme Gücü Değişimi (5 Yıla Kadar — Ekstre Taksitleri & Artı Güç Detayı Dahil)
   function getDebtFreedomSummary(transactions, currentYm, baseCurrency) {
     const conv = (tx) => window.CurrencyService.convert(tx.amount, tx.currency, baseCurrency);
     const catDefs = window.StorageService.getAllCategories('expense');
@@ -650,29 +650,48 @@ window.AnalyticsService = (() => {
       const futureOrCurrent = list.filter((t) => getEffectivePeriodYm(t) >= currentYm && !t.is_paid);
       if (!futureOrCurrent.length) return;
 
+      const firstUnpaidTx = futureOrCurrent[0];
       const lastTx = futureOrCurrent[futureOrCurrent.length - 1];
+      const firstUnpaidYm = getEffectivePeriodYm(firstUnpaidTx);
       const lastYm = getEffectivePeriodYm(lastTx);
-      const monthsLeft = Math.max(1, monthsBetweenYm(currentYm, lastYm) + 1);
-      if (monthsLeft > maxMonthsLeft) maxMonthsLeft = monthsLeft;
 
       const totalCount = list.length;
       const paidCount = list.filter((t) => t.is_paid).length;
+      const remainingCount = Math.max(1, totalCount - paidCount);
       const progressPct = totalCount > 0 ? Math.round((paidCount / totalCount) * 100) : 0;
-      const monthlyAmount = conv(futureOrCurrent[0]);
+
+      // Bu dönem zaten ödendiyse (firstUnpaidYm > currentYm), kalan ay sayısı currentYm..lastYm farkına eşittir (off-by-one düzeltmesi)
+      const hasUnpaidInCurrent = firstUnpaidYm <= currentYm;
+      const calendarMonths = Math.max(1, monthsBetweenYm(currentYm, lastYm) + (hasUnpaidInCurrent ? 1 : 0));
+      const monthsLeft = Math.min(remainingCount, calendarMonths) === remainingCount ? remainingCount : calendarMonths;
+      if (calendarMonths > maxMonthsLeft) maxMonthsLeft = calendarMonths;
+
+      const firstMeta = M ? M.parse(firstUnpaidTx) : { isPendingAmount: false };
+      let monthlyAmount = conv(firstUnpaidTx);
+      let isPendingAmount = Boolean(firstMeta.isPendingAmount && Number(firstUnpaidTx.amount) <= 1);
+      let lastKnownAmount = 0;
+      if (isPendingAmount) {
+        const refTx = [...list].reverse().find((x) => Number(x.amount) > 1);
+        if (refTx) lastKnownAmount = conv(refTx);
+      }
 
       activeDebts.push({
         key,
         title: lastTx.title,
         category: lastTx.category,
         color: colorMap[lastTx.category] || '#3b82f6',
-        monthsLeft,
-        remainingLabel: `${formatDurationTR(monthsLeft)} kaldı`,
+        monthsLeft: remainingCount,
+        calendarMonths,
+        remainingCount,
+        remainingLabel: `${formatDurationTR(remainingCount)} kaldı`,
         monthlyAmount,
+        isPendingAmount,
+        lastKnownAmount,
         paidCount,
         totalCount,
         progressPct,
         lastYm,
-        sampleTxId: futureOrCurrent[0].id,
+        sampleTxId: firstUnpaidTx.id,
         isStatementInstallment: false
       });
     });
@@ -687,20 +706,27 @@ window.AnalyticsService = (() => {
       totalDebt += addRem;
 
       const lastYm = futureActive[futureActive.length - 1];
-      const monthsLeft = Math.max(1, monthsBetweenYm(currentYm, lastYm) + 1);
-      if (monthsLeft > maxMonthsLeft) maxMonthsLeft = monthsLeft;
-
       const paidCount = ch.parentPaid ? ch.instIdx : Math.max(0, ch.instIdx - 1);
+      const remainingCount = Math.max(1, ch.instTot - paidCount);
       const progressPct = ch.instTot > 0 ? Math.round((paidCount / ch.instTot) * 100) : 0;
+
+      // Eğer ekstre bu ayda ve zaten ödendiyse kalan taksitler gelecek aydan başlar (+0), ödenmediyse bu ay da dahildir (+1)
+      const hasUnpaidInCurrent = (!ch.parentPaid && ch.parentYm === currentYm) || futureActive[0] <= currentYm;
+      const calendarMonths = Math.max(1, monthsBetweenYm(currentYm, lastYm) + (hasUnpaidInCurrent ? 1 : 0));
+      if (calendarMonths > maxMonthsLeft) maxMonthsLeft = calendarMonths;
 
       activeDebts.push({
         key: `stmt_${ch.key}`,
         title: ch.title,
         category: ch.category,
         color: colorMap[ch.category] || '#6366f1',
-        monthsLeft,
-        remainingLabel: `${formatDurationTR(monthsLeft)} kaldı`,
+        monthsLeft: remainingCount,
+        calendarMonths,
+        remainingCount,
+        remainingLabel: `${formatDurationTR(remainingCount)} kaldı`,
         monthlyAmount: ch.amountBase,
+        isPendingAmount: false,
+        lastKnownAmount: 0,
         paidCount,
         totalCount: ch.instTot,
         progressPct,
@@ -714,16 +740,69 @@ window.AnalyticsService = (() => {
 
     activeDebts.sort((a, b) => a.monthsLeft - b.monthsLeft || b.monthlyAmount - a.monthlyAmount);
 
-    const horizon = Math.min(60, Math.max(12, maxMonthsLeft + 1));
+    // Ödeme Gücü Değişimi: her ayın toplam gideri + hangi kalemlerin o ayda yer aldığı (Artı Güç detay kırılımı için)
+    const horizon = Math.min(60, Math.max(12, maxMonthsLeft + 2));
     const monthlyTotals = [];
-    for (let i = 0; i < horizon; i++) {
-      const ym = shiftMonthKey(currentYm, i);
-      const directExp = transactions
-        .filter((t) => t.type === 'expense' && getEffectivePeriodYm(t) === ym)
-        .reduce((acc, t) => acc + conv(t), 0);
-      const stmtInstExp = stmtProj.byYm[ym] || 0;
-      monthlyTotals.push({ ym, offset: i, expense: Number((directExp + stmtInstExp).toFixed(2)) });
-    }
+    const monthlyItemsByYm = {};
+
+    const addMonthItem = (ym, itemKey, info) => {
+      if (!monthlyItemsByYm[ym]) monthlyItemsByYm[ym] = {};
+      if (!monthlyItemsByYm[ym][itemKey]) {
+        monthlyItemsByYm[ym][itemKey] = { ...info, amount: 0 };
+      }
+      monthlyItemsByYm[ym][itemKey].amount = Number((monthlyItemsByYm[ym][itemKey].amount + info.amount).toFixed(2));
+    };
+
+    const horizonYms = [];
+    for (let i = 0; i < horizon; i++) horizonYms.push(shiftMonthKey(currentYm, i));
+    const horizonYmSet = new Set(horizonYms);
+
+    allExpenses.forEach((t) => {
+      const ym = getEffectivePeriodYm(t);
+      if (!horizonYmSet.has(ym)) return;
+      const val = conv(t);
+      if (val <= 0.005) return;
+      const meta = M ? M.parse(t) : { hasStatementDetails: false };
+      const itemKey = t.series_id
+        ? `ser::${t.series_id}`
+        : ((t.installment_total || 1) > 1
+            ? `inst::${t.title}::${t.installment_total}`
+            : `tx::${t.id}`);
+      const kind = meta.hasStatementDetails
+        ? 'statement'
+        : (t.series_id || (t.installment_total || 1) > 1 ? 'series' : 'single');
+      addMonthItem(ym, itemKey, {
+        key: itemKey,
+        title: t.title,
+        category: t.category || 'Diğer Gider',
+        color: colorMap[t.category] || '#64748b',
+        amount: val,
+        kind,
+        sampleTxId: t.id
+      });
+    });
+
+    stmtProj.seriesList.forEach((ch) => {
+      ch.futureYms.forEach((ym) => {
+        if (!horizonYmSet.has(ym)) return;
+        addMonthItem(ym, `stmt::${ch.key}`, {
+          key: `stmt::${ch.key}`,
+          title: ch.title,
+          category: ch.category || 'Kredi Kartı',
+          color: colorMap[ch.category] || '#6366f1',
+          amount: ch.amountBase,
+          kind: 'stmt_inst',
+          instTot: ch.instTot,
+          sampleTxId: ch.parentTxId
+        });
+      });
+    });
+
+    horizonYms.forEach((ym, i) => {
+      const itemsMap = monthlyItemsByYm[ym] || {};
+      const tot = Object.values(itemsMap).reduce((acc, it) => acc + it.amount, 0);
+      monthlyTotals.push({ ym, offset: i, expense: Number(tot.toFixed(2)) });
+    });
 
     // Ardışık aynı giderli ayları tek dönemde birleştir (Dönemsel Ödeme Gücü Değişimi)
     const rawPeriods = [];
@@ -745,17 +824,61 @@ window.AnalyticsService = (() => {
       }
     });
 
-    // Son sıfır gider dönemini (borçsuz dönem) temiz tut, her dönem için sonraki döneme göre Artı Güç hesapla
+    // Her dönem için sonraki döneme geçişte tam olarak HANGİ borç/taksitlerin bittiğini hesapla
     const periods = rawPeriods
       .filter((p) => p.expense > 0)
       .map((p, idx, arr) => {
-        const nextExp = idx + 1 < arr.length ? arr[idx + 1].expense : 0;
-        const powerGain = Math.max(0, p.expense - nextExp);
+        const nextPeriod = idx + 1 < arr.length ? arr[idx + 1] : null;
+        const nextExp = nextPeriod ? nextPeriod.expense : 0;
+        const nextYm = nextPeriod ? nextPeriod.startYm : shiftMonthKey(p.endYm, 1);
+        const powerGain = Number(Math.max(0, p.expense - nextExp).toFixed(2));
+        const powerDelta = Number((p.expense - nextExp).toFixed(2));
+
+        const endItems = monthlyItemsByYm[p.endYm] || {};
+        const nextItems = monthlyItemsByYm[nextYm] || {};
+        const endingItems = [];
+        const startingItems = [];
+
+        Object.entries(endItems).forEach(([k, it]) => {
+          const nxtAmt = nextItems[k] ? nextItems[k].amount : 0;
+          const diff = Number((it.amount - nxtAmt).toFixed(2));
+          if (diff >= 0.01) {
+            endingItems.push({
+              ...it,
+              endedAmount: diff,
+              isFullEnd: nxtAmt < 0.01
+            });
+          }
+        });
+
+        Object.entries(nextItems).forEach(([k, it]) => {
+          const curAmt = endItems[k] ? endItems[k].amount : 0;
+          const diff = Number((it.amount - curAmt).toFixed(2));
+          if (diff >= 0.01) {
+            startingItems.push({
+              ...it,
+              addedAmount: diff,
+              isBrandNew: curAmt < 0.01
+            });
+          }
+        });
+
+        endingItems.sort((a, b) => b.endedAmount - a.endedAmount);
+        startingItems.sort((a, b) => b.addedAmount - a.addedAmount);
+
+        const periodLabel = p.startYm === p.endYm
+          ? formatMonthLabel(p.startYm, false)
+          : `${formatMonthLabel(p.startYm, false)} – ${formatMonthLabel(p.endYm, false)}`;
+
         return {
           ...p,
-          periodLabel: `${formatMonthLabel(p.startYm, false)} – ${formatMonthLabel(p.endYm, false)}`,
+          nextYm,
+          periodLabel,
           whenLabel: p.startOffset === 0 ? 'Bu Ay' : `${formatDurationTR(p.startOffset)} sonra`,
-          powerGain
+          powerGain,
+          powerDelta,
+          endingItems,
+          startingItems
         };
       });
 
