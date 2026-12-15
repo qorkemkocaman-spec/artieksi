@@ -870,6 +870,279 @@ window.AnalyticsService = (() => {
     };
   }
 
+
+  // ==================== YILLIK FİNANS KARNESİ (12 AYLIK ÖZET) ====================
+  function getAvailableReportYears(transactions) {
+    const curYear = Number(getCurrentPeriodYm().slice(0, 4)) || new Date().getFullYear();
+    const years = new Set([curYear]);
+    (transactions || []).forEach((t) => {
+      const eff = getEffectivePeriodYm(t);
+      const y = Number((eff || '').slice(0, 4));
+      if (y >= 2020 && y <= 2099) years.add(y);
+    });
+    return Array.from(years).sort((a, b) => b - a);
+  }
+
+  function getAnnualReport(transactions, year, baseCurrency, excludeCard = false) {
+    const yr = Number(year) || Number(getCurrentPeriodYm().slice(0, 4));
+    const months = [];
+    const catMap = {};
+    let totalIncome = 0;
+    let totalExpense = 0;
+    let activeMonths = 0;
+    let peakExpenseMonth = null;
+    let bestSavingsMonth = null;
+
+    for (let m = 1; m <= 12; m++) {
+      const ym = `${yr}-${String(m).padStart(2, '0')}`;
+      const sum = summarizeMonth(transactions, ym, baseCurrency, excludeCard);
+      const expBreak = getCategoryBreakdown(transactions, ym, 'expense', baseCurrency, excludeCard);
+      const inc = Number(sum.totalIncome.toFixed(2));
+      const exp = Number(sum.totalExpense.toFixed(2));
+      const net = Number((inc - exp).toFixed(2));
+      const hasData = inc > 0.01 || exp > 0.01;
+      if (hasData) activeMonths++;
+
+      totalIncome += inc;
+      totalExpense += exp;
+
+      const row = {
+        ym,
+        monthIndex: m,
+        label: FULL_MONTH_NAMES[m - 1],
+        shortLabel: MONTH_NAMES[m - 1],
+        income: inc,
+        expense: exp,
+        net,
+        savingsRate: inc > 0 ? Math.round((net / inc) * 100) : 0,
+        hasData
+      };
+      months.push(row);
+
+      if (exp > 0 && (!peakExpenseMonth || exp > peakExpenseMonth.expense)) {
+        peakExpenseMonth = row;
+      }
+      if (hasData && (!bestSavingsMonth || net > bestSavingsMonth.net)) {
+        bestSavingsMonth = row;
+      }
+
+      expBreak.list.forEach((c) => {
+        if (!catMap[c.name]) {
+          catMap[c.name] = {
+            name: c.name,
+            color: c.color || '#64748b',
+            amount: 0,
+            count: 0,
+            activeMonths: 0
+          };
+        }
+        catMap[c.name].amount += c.amount;
+        catMap[c.name].count += c.count || 1;
+        if (c.amount > 0.01) catMap[c.name].activeMonths += 1;
+      });
+    }
+
+    const net = Number((totalIncome - totalExpense).toFixed(2));
+    const savingsRate = totalIncome > 0 ? Math.round((net / totalIncome) * 100) : 0;
+    const divActive = Math.max(1, activeMonths);
+    const avgMonthlyIncome = Number((totalIncome / divActive).toFixed(2));
+    const avgMonthlyExpense = Number((totalExpense / divActive).toFixed(2));
+
+    const categories = Object.values(catMap)
+      .sort((a, b) => b.amount - a.amount)
+      .map((c) => ({
+        ...c,
+        amount: Number(c.amount.toFixed(2)),
+        monthlyAvg: Number((c.amount / divActive).toFixed(2)),
+        share: totalExpense > 0 ? (c.amount / totalExpense) * 100 : 0
+      }));
+
+    return {
+      year: yr,
+      totalIncome: Number(totalIncome.toFixed(2)),
+      totalExpense: Number(totalExpense.toFixed(2)),
+      net,
+      savingsRate,
+      activeMonths,
+      avgMonthlyIncome,
+      avgMonthlyExpense,
+      peakExpenseMonth,
+      bestSavingsMonth,
+      categories,
+      months
+    };
+  }
+
+  // ==================== GELECEK AYIN TAHMİNİ KART YÜKÜ HESAPLAYICI ====================
+  function getNextMonthCardLoadEstimate(transactions, cards, currentYm, baseCurrency) {
+    const M = window.TxMeta;
+    const C = window.CurrencyService;
+    const nextYm = shiftMonthKey(currentYm, 1);
+    const nextRange = getPeriodRange(nextYm);
+    const cardList = Array.isArray(cards) ? cards : [];
+    const cardMap = {};
+    cardList.forEach((c) => { cardMap[c.id] = c; });
+
+    const normInstKey = (title) => String(title || '')
+      .toLocaleLowerCase('tr')
+      .replace(/\(\s*[\d.,]+\s*tl[^)]*\)/gi, ' ')
+      .replace(/\b\d{1,2}\s*\/\s*\d{1,2}\s*\.?\s*taksit[^\s]*/gi, ' ')
+      .replace(/[^a-zçğıöşü0-9\s]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 36);
+
+    const perCard = {};
+    const ensureBucket = (cid, fallbackName = 'Genel Kart', fallbackColor = '#334155', limitBase = 0) => {
+      const key = cid || '__unassigned__';
+      if (!perCard[key]) {
+        const cObj = cid ? cardMap[cid] : null;
+        perCard[key] = {
+          cardId: cid || null,
+          name: cObj ? cObj.name : fallbackName,
+          last4: cObj ? (cObj.last4 || '') : '',
+          color: cObj ? cObj.color : fallbackColor,
+          limitBase: cObj ? C.convert(cObj.credit_limit || 0, cObj.currency || baseCurrency, baseCurrency) : limitBase,
+          continuingInstallments: 0,
+          scheduledNextMonth: 0,
+          avgSpotSpend: 0,
+          committedTotal: 0,
+          projectedTotal: 0,
+          nextLoadRatio: 0,
+          items: []
+        };
+      }
+      return perCard[key];
+    };
+
+    cardList.forEach((c) => ensureBucket(c.id));
+
+    // 1) Ekstrelerdeki devam eden taksitleri (instIdx < instTot) tara ve en güncel taksit adımını koru
+    const bestStmtInstallments = new Map();
+    const spotTotalsByCard = {};
+
+    const sortedStmts = (transactions || [])
+      .filter((t) => t.type === 'expense' && M && M.parse(t).hasStatementDetails)
+      .sort((a, b) => (a.due_date || '').localeCompare(b.due_date || ''));
+
+    sortedStmts.forEach((stTx) => {
+      const meta = M.parse(stTx);
+      const cid = stTx.card_id || '__unassigned__';
+      let spotSum = 0;
+
+      meta.statementItems.forEach((it) => {
+        if (it.type === 'income') return;
+        const valBase = C.convert(it.amount, stTx.currency || baseCurrency, baseCurrency);
+        if (valBase <= 0) return;
+
+        if ((it.instTot || 1) > 1) {
+          if (it.instIdx < it.instTot) {
+            const k = `${cid}::${normInstKey(it.title)}::${it.instTot}`;
+            const prev = bestStmtInstallments.get(k);
+            if (!prev || it.instIdx >= prev.instIdx) {
+              bestStmtInstallments.set(k, {
+                cardId: stTx.card_id || null,
+                parentTitle: stTx.title,
+                title: it.title,
+                amountBase: valBase,
+                instIdx: it.instIdx,
+                instTot: it.instTot,
+                nextInstIdx: it.instIdx + 1,
+                category: it.category || 'Kredi Kartı'
+              });
+            }
+          }
+        } else {
+          spotSum += valBase;
+        }
+      });
+
+      if (!spotTotalsByCard[cid]) spotTotalsByCard[cid] = [];
+      spotTotalsByCard[cid].push(spotSum);
+    });
+
+    bestStmtInstallments.forEach((inst) => {
+      const bucket = ensureBucket(inst.cardId, inst.parentTitle || 'Kredi Kartı');
+      bucket.continuingInstallments += inst.amountBase;
+      bucket.items.push({
+        source: 'stmt_inst',
+        title: inst.title,
+        amountBase: Number(inst.amountBase.toFixed(2)),
+        badge: `${inst.nextInstIdx}/${inst.instTot} Taksit`,
+        category: inst.category
+      });
+    });
+
+    // 2) Gelecek aya (nextYm) planlanmış tekil kart ödemeleri, taksitler ve abonelikler
+    (transactions || []).forEach((tx) => {
+      if (tx.type !== 'expense' || tx.is_paid) return;
+      if (getEffectivePeriodYm(tx) !== nextYm) return;
+      if (!(tx.payment_method === 'card' || Boolean(tx.card_id))) return;
+
+      const meta = M ? M.parse(tx) : { remainingAmount: tx.amount };
+      const valBase = C.convert(meta.remainingAmount, tx.currency || baseCurrency, baseCurrency);
+      if (valBase <= 0) return;
+
+      const bucket = ensureBucket(tx.card_id || null);
+      bucket.scheduledNextMonth += valBase;
+      const badge = (tx.installment_total || 1) > 1
+        ? `${tx.installment_index}/${tx.installment_total} Taksit`
+        : (tx.recurrence && tx.recurrence !== 'none' ? 'Abonelik / Düzenli' : 'Planlı Kart');
+      bucket.items.push({
+        source: 'scheduled',
+        title: tx.title,
+        amountBase: Number(valBase.toFixed(2)),
+        badge,
+        category: tx.category || 'Kredi Kartı'
+      });
+    });
+
+    // 3) Kart başına son 3 ekstreden peşin harcama ortalaması
+    Object.entries(spotTotalsByCard).forEach(([cid, arr]) => {
+      const recent = arr.slice(-3);
+      if (!recent.length) return;
+      const avg = recent.reduce((a, b) => a + b, 0) / recent.length;
+      const bucket = ensureBucket(cid === '__unassigned__' ? null : cid);
+      bucket.avgSpotSpend = Number(avg.toFixed(2));
+    });
+
+    let totalContinuingInstallments = 0;
+    let totalScheduledNextMonth = 0;
+    let totalAvgSpotSpend = 0;
+
+    const cardRows = Object.values(perCard)
+      .map((b) => {
+        b.continuingInstallments = Number(b.continuingInstallments.toFixed(2));
+        b.scheduledNextMonth = Number(b.scheduledNextMonth.toFixed(2));
+        b.avgSpotSpend = Number(b.avgSpotSpend.toFixed(2));
+        b.committedTotal = Number((b.continuingInstallments + b.scheduledNextMonth).toFixed(2));
+        b.projectedTotal = Number((b.committedTotal + b.avgSpotSpend).toFixed(2));
+        b.nextLoadRatio = b.limitBase > 0 ? Math.min(100, Math.round((b.projectedTotal / b.limitBase) * 100)) : 0;
+        b.items.sort((x, y) => y.amountBase - x.amountBase);
+
+        totalContinuingInstallments += b.continuingInstallments;
+        totalScheduledNextMonth += b.scheduledNextMonth;
+        totalAvgSpotSpend += b.avgSpotSpend;
+        return b;
+      })
+      .filter((b) => b.projectedTotal > 0 || b.cardId !== null)
+      .sort((a, b) => b.projectedTotal - a.projectedTotal || b.committedTotal - a.committedTotal);
+
+    const totalCommitted = Number((totalContinuingInstallments + totalScheduledNextMonth).toFixed(2));
+    const totalProjected = Number((totalCommitted + totalAvgSpotSpend).toFixed(2));
+
+    return {
+      nextYm,
+      nextRange,
+      totalContinuingInstallments: Number(totalContinuingInstallments.toFixed(2)),
+      totalScheduledNextMonth: Number(totalScheduledNextMonth.toFixed(2)),
+      totalAvgSpotSpend: Number(totalAvgSpotSpend.toFixed(2)),
+      totalCommitted,
+      totalProjected,
+      cards: cardRows
+    };
+  }
+
   return {
     MONTH_NAMES,
     FULL_MONTH_NAMES,
@@ -894,6 +1167,9 @@ window.AnalyticsService = (() => {
     getCategoryBreakdown,
     buildSankeyData,
     getPurchasingPowerAnalysis,
+    getAvailableReportYears,
+    getAnnualReport,
+    getNextMonthCardLoadEstimate,
     calculateSavingsPlan
   };
 })();

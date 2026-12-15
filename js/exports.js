@@ -174,12 +174,37 @@ window.ExportService = (() => {
     window.pdfMake.createPdf(docDefinition).download(`artieksi-rapor-${isAll ? 'tum-zamanlar' : ym}.pdf`);
   }
 
+  function escapeIcsText(str) {
+    return String(str || '')
+      .replace(/\\/g, '\\\\')
+      .replace(/;/g, '\\;')
+      .replace(/,/g, '\\,')
+      .replace(/\r?\n/g, '\\n');
+  }
+
+  function clampIcsDate(year, monthIndex, day) {
+    const maxD = new Date(year, monthIndex + 1, 0).getDate();
+    const safeD = Math.min(Math.max(1, day), maxD);
+    return `${year}${String(monthIndex + 1).padStart(2, '0')}${String(safeD).padStart(2, '0')}`;
+  }
+
   function exportICS(transactions) {
-    const today = window.StorageService.todayISO();
-    const upcoming = transactions.filter((t) => t.type === 'expense' && !t.is_paid && t.due_date >= today);
-    if (!upcoming.length) {
-      alert('Takvime aktarılacak yaklaşan ödenmemiş gider bulunamadı.');
-      return;
+    const S = window.StorageService;
+    const C = window.CurrencyService;
+    const M = window.TxMeta;
+    const EXT = window.ExtensionsService;
+    const today = S.todayISO();
+    const nowStamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
+
+    const upcoming = (transactions || []).filter((t) => t.type === 'expense' && !t.is_paid && t.due_date >= today);
+    const cards = S.getLocalCards ? S.getLocalCards() : [];
+    const activeOverdrafts = (EXT && typeof EXT.getOverdraftAccounts === 'function')
+      ? EXT.getOverdraftAccounts().filter((o) => Number(o.quantity) > 0.01)
+      : [];
+
+    if (!upcoming.length && !cards.length && !activeOverdrafts.length) {
+      alert('Takvime aktarılacak yaklaşan ödeme, kredi kartı kesim/son ödeme günü veya aktif Ek Hesap bulunamadı.');
+      return 0;
     }
 
     const lines = [
@@ -187,37 +212,125 @@ window.ExportService = (() => {
       'VERSION:2.0',
       'PRODID:-//ArtiEksi PWA//TR',
       'CALSCALE:GREGORIAN',
-      'X-WR-CALNAME:ArtıEksi Hatırlatıcıları'
+      'METHOD:PUBLISH',
+      'X-WR-CALNAME:ArtıEksi Ödeme Hatırlatıcıları',
+      'X-WR-TIMEZONE:Europe/Istanbul'
     ];
 
-    upcoming.forEach((t) => {
-      const ymd = t.due_date.replace(/-/g, '');
-      const amountTxt = window.CurrencyService.format(t.amount, t.currency);
-      const summary = `Ödeme: ${t.title} (${amountTxt})`;
-      const desc = `Kategori: ${t.category}${t.subcategory ? ' / ' + t.subcategory : ''}\\nTutar: ${amountTxt}`;
+    let eventCount = 0;
+    const pushAllDayEvent = (uid, ymd, summary, description, alarmDesc1Day, alarmDescSameDay) => {
       lines.push(
         'BEGIN:VEVENT',
-        `UID:${t.id}@artieksi.app`,
+        `UID:${uid}`,
+        `DTSTAMP:${nowStamp}`,
         `DTSTART;VALUE=DATE:${ymd}`,
         `DTEND;VALUE=DATE:${ymd}`,
-        `SUMMARY:${summary}`,
-        `DESCRIPTION:${desc}`,
+        `SUMMARY:${escapeIcsText(summary)}`,
+        `DESCRIPTION:${escapeIcsText(description)}`,
         'BEGIN:VALARM',
         'TRIGGER:-PT15H',
         'ACTION:DISPLAY',
-        `DESCRIPTION:Yarın ödeme günü: ${summary}`,
+        `DESCRIPTION:${escapeIcsText(alarmDesc1Day)}`,
         'END:VALARM',
         'BEGIN:VALARM',
         'TRIGGER:PT9H',
         'ACTION:DISPLAY',
-        `DESCRIPTION:Bugün son ödeme günü: ${summary}`,
+        `DESCRIPTION:${escapeIcsText(alarmDescSameDay)}`,
         'END:VALARM',
         'END:VEVENT'
       );
+      eventCount++;
+    };
+
+    // 1) Yaklaşan Ödenmemiş Giderler ve Ekstre Borçları
+    upcoming.forEach((t) => {
+      const ymd = t.due_date.replace(/-/g, '');
+      const meta = M ? M.parse(t) : { isPendingAmount: false, remainingAmount: t.amount, isPartiallyPaid: false };
+      const remAmt = meta.isPartiallyPaid ? meta.remainingAmount : t.amount;
+      const amountTxt = (!t.is_paid && meta.isPendingAmount && Number(remAmt) <= 1)
+        ? 'Tutar Bekleniyor'
+        : C.format(remAmt, t.currency);
+      const summary = `Ödeme: ${t.title} (${amountTxt})`;
+      const desc = `Kategori: ${t.category}${t.subcategory ? ' / ' + t.subcategory : ''}\nTutar: ${amountTxt}`;
+      pushAllDayEvent(
+        `tx-${t.id}@artieksi.app`,
+        ymd,
+        summary,
+        desc,
+        `Yarın ödeme günü: ${summary}`,
+        `Bugün son ödeme günü: ${summary}`
+      );
+    });
+
+    // 2) Kredi Kartları: Önümüzdeki 6 ay için Hesap Kesim ve Son Ödeme Günleri
+    const [ty, tm] = today.split('-').map(Number);
+    const todayYmd = today.replace(/-/g, '');
+    cards.forEach((c) => {
+      const dueDay = Math.min(31, Math.max(1, parseInt(c.due_day || 25, 10)));
+      const cutoffDay = Math.min(31, Math.max(1, parseInt(c.cutoff_day || 15, 10)));
+      const last4Str = c.last4 ? ` (*${c.last4})` : '';
+
+      for (let mOff = 0; mOff < 6; mOff++) {
+        const dt = new Date(ty, (tm - 1) + mOff, 1);
+        const y = dt.getFullYear();
+        const mi = dt.getMonth();
+
+        const dueYmd = clampIcsDate(y, mi, dueDay);
+        if (dueYmd >= todayYmd) {
+          const sumDue = `💳 ${c.name}${last4Str} Son Ödeme Günü`;
+          pushAllDayEvent(
+            `card-due-${c.id}-${dueYmd}@artieksi.app`,
+            dueYmd,
+            sumDue,
+            `${c.name}${last4Str} kredi kartı son ödeme günü (Her ayın ${dueDay}'i).`,
+            `Yarın kart son ödeme günü: ${sumDue}`,
+            `Bugün kart son ödeme günü: ${sumDue}`
+          );
+        }
+
+        const cutYmd = clampIcsDate(y, mi, cutoffDay);
+        if (cutYmd >= todayYmd) {
+          const sumCut = `✂️ ${c.name}${last4Str} Hesap Kesim Günü`;
+          pushAllDayEvent(
+            `card-cut-${c.id}-${cutYmd}@artieksi.app`,
+            cutYmd,
+            sumCut,
+            `${c.name}${last4Str} kredi kartı hesap kesim günü (Her ayın ${cutoffDay}'i).`,
+            `Yarın hesap kesim günü: ${sumCut}`,
+            `Bugün hesap kesim günü: ${sumCut}`
+          );
+        }
+      }
+    });
+
+    // 3) Aktif Ek Hesap / Avans (KMH): Önümüzdeki 3 ay için Faiz Kesim Günü Hatırlatıcısı
+    activeOverdrafts.forEach((od) => {
+      const bDay = Math.min(31, Math.max(1, parseInt(od.billing_day || 30, 10)));
+      const stats = EXT.computeOverdraftStats(od);
+      const cur = od.currency || C.getBaseCurrency();
+      const debtStr = C.format(stats.used, cur);
+      const estStr = C.format(stats.monthlyCost, cur);
+
+      for (let mOff = 0; mOff < 3; mOff++) {
+        const dt = new Date(ty, (tm - 1) + mOff, 1);
+        const odYmd = clampIcsDate(dt.getFullYear(), dt.getMonth(), bDay);
+        if (odYmd >= todayYmd) {
+          const sumOd = `🔻 ${od.name} Ek Hesap Faiz Kesimi`;
+          pushAllDayEvent(
+            `od-bill-${od.id}-${odYmd}@artieksi.app`,
+            odYmd,
+            sumOd,
+            `${od.name} eksi bakiye: -${debtStr}\nTahmini 30 günlük faiz (KKDF+BSMV dahil): ≈ ${estStr}`,
+            `Yarın Ek Hesap faiz kesimi: ${sumOd}`,
+            `Bugün Ek Hesap faiz kesimi: ${sumOd}`
+          );
+        }
+      }
     });
 
     lines.push('END:VCALENDAR');
-    downloadBlob(new Blob([lines.join('\r\n')], { type: 'text/calendar;charset=utf-8;' }), 'artieksi-hatirlaticilar.ics');
+    downloadBlob(new Blob([lines.join('\r\n')], { type: 'text/calendar;charset=utf-8;' }), `artieksi-hatirlaticilar-${today}.ics`);
+    return eventCount;
   }
 
   async function exportJSON() {
