@@ -1,4 +1,4 @@
-// ArtıEksi PWA v3.9.19 — Ana Uygulama Denetleyicisi
+// ArtıEksi PWA v3.9.20 — Ana Uygulama Denetleyicisi
 (() => {
   if (window.PAYMENT_METHODS && !window.PAYMENT_METHODS.overdraft) {
     window.PAYMENT_METHODS.overdraft = { label: 'Ek Hesap / KMH', icon: '🔻' };
@@ -61,7 +61,7 @@
   let csvImportQueue = [];
   let csvQueueIndex = 0;
   let csvQueueImportedCount = 0;
-  const APP_VERSION = 'v3.9.19';
+  const APP_VERSION = 'v3.9.20';
   let helpActiveTab = 'guide';
   let helpSearchQuery = '';
   let pinUnlocked = false;
@@ -2432,7 +2432,7 @@
       body: `
         <ul>
           <li><strong>Dönemi Kapat (📦):</strong> Dönem sonunda ödenmemiş kayıtları tek tıkla 1 ay ileriye taşıyabilir; artan net bakiyeyi doğrudan bir <strong>Varlığa</strong> (Altın/Döviz kurla çevrilerek), <strong>Birikim Hedefine</strong>, <strong>Ek Hesap borcuna</strong> veya sonraki aya devir olarak aktarabilirsiniz.</li>
-          <li><strong>Telefon Takvimine Aktar (`.ics`):</strong> Takvim, Kartlar veya Ayarlar’dan indireceğiniz <code>.ics</code> dosyasıyla tüm yaklaşan faturalar, kart son ödeme/kesim günleri ve Ek Hesap faiz kesim günleri telefonunuzun kendi takvimine 1 gün öncesi + ödeme sabahı alarmlı olarak eklenir.</li>
+          <li><strong>Telefon Takvimine Aktar (.ics):</strong> Takvim, Kartlar veya Ayarlar’dan indireceğiniz <code>.ics</code> dosyasıyla tüm yaklaşan faturalar, kart son ödeme/kesim günleri ve Ek Hesap faiz kesim günleri telefonunuzun kendi takvimine 1 gün öncesi + ödeme sabahı alarmlı olarak eklenir.</li>
           <li><strong>JSON Yedek & PIN Kilidi:</strong> Ayarlar’dan tek tıkla tam JSON yedeği alabilir/geri yükleyebilir ve cihazınıza özel 4 haneli PIN kilidi kurabilirsiniz.</li>
         </ul>
       `
@@ -6932,6 +6932,7 @@
 
   // ==================== BAŞLATMA ====================
   async function boot() {
+    try {
     const initSettings = S.getSettings();
     applyTheme(initSettings.theme || 'system');
     applyAccentColor(initSettings.accentColor || '#059669');
@@ -6979,6 +6980,13 @@
     }
     if (!restoredInstantly || !S.getCloudState().connected) {
       renderAll();
+    }
+    } catch (bootErr) {
+      console.error('Boot error:', bootErr);
+      const splashEl = $('bootSplash');
+      if (splashEl) splashEl.classList.add('app-hidden');
+      if ($('authScreen')) $('authScreen').classList.remove('app-hidden');
+      showAuthMsg('Başlatma hatası: ' + (bootErr && bootErr.message ? bootErr.message : bootErr), 'error');
     }
   }
 
