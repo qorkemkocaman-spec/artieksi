@@ -42,15 +42,3 @@ Tüm gelir, gider, kredi kartı ekstresi, taksit, Ek Hesap (KMH), varlık ve bir
 - **4 Haneli PIN Kilidi & Gizlilik Modu (`👁️`):** Cihaz içi şifreli PIN kilidi ve tek dokunuşla tutar maskeleme.
 
 ---
-
-## GitHub Pages + Supabase Kurulum & Güncelleme
-
-### İlk Kurulum
-1. **Supabase:** `supabase_schema.sql` dosyasını **Supabase Dashboard → SQL Editor** içine yapıştırıp **RUN** butonuna basın.
-2. **Yapılandırma:** `js/config.js` dosyasına kendi Supabase `URL` ve `ANON_KEY` bilgilerinizi girin.
-3. **GitHub Pages:** `artieksi-pwa` klasörünün **içindeki** tüm dosya ve alt klasörleri GitHub deponuzun kök dizinine yükleyin → **Settings → Pages → main / (root)** seçip kaydedin.
-4. **Mobil Kurulum (iPhone / Android):** Yayınlanan bağlantıyı Safari/Chrome ile açın → **Paylaş → Ana Ekrana Ekle**.
-
-### Sürüm Güncelleme
-- Yeni ZIP paketinden **`js/config.js` hariç** tüm dosyaları (veya sürüm notunda belirtilen değişen dosyaları) GitHub deponuzdaki mevcut dosyaların üzerine yazın.
-- GitHub Actions yayını tamamlandıktan sonra masaüstünde **`Ctrl + Shift + R`**, mobilde uygulamayı kapatıp tekrar açarak yeni sürümü etkinleştirin (`sw.js` önbelleği otomatik yeniler).
