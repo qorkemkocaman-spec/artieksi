@@ -2796,3 +2796,71 @@ body.compact-mode .tx-group-body {
   margin-bottom: 10px;
   font-size: 12.5px;
 }
+
+
+/* v3.9.16 Ek Hesap / Avans Hesap (KMH — Eksi Bakiye) Kartları & Uyarı Şeridi */
+.od-strip {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 13px;
+  margin-bottom: 10px;
+  border-radius: 14px;
+  background: var(--expense-soft);
+  border: 1px solid rgba(190, 18, 60, 0.32);
+  border-left: 4px solid var(--expense-border);
+  cursor: pointer;
+  transition: transform 0.12s ease;
+}
+
+.od-strip:active {
+  transform: scale(0.99);
+}
+
+.od-section-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 2px 8px;
+  font-size: 12.5px;
+  font-weight: 800;
+  color: var(--text-muted);
+}
+
+.od-card {
+  background: linear-gradient(135deg, #7f1d1d 0%, #4c0519 100%);
+  color: #ffffff;
+  border-radius: 18px;
+  padding: 14px 15px;
+  margin-bottom: 11px;
+  box-shadow: 0 8px 20px rgba(127, 29, 29, 0.22);
+}
+
+.od-card.clean {
+  background: linear-gradient(135deg, #1e293b 0%, #0f172a 100%);
+  box-shadow: 0 6px 16px rgba(15, 23, 42, 0.16);
+}
+
+.od-cost-bar {
+  margin-top: 8px;
+  padding: 6px 9px;
+  border-radius: 9px;
+  background: rgba(0, 0, 0, 0.22);
+  font-size: 11.5px;
+  color: #fecdd3;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.od-form-box {
+  background: var(--expense-soft);
+  border: 1px solid rgba(190, 18, 60, 0.28);
+  border-radius: 12px;
+  padding: 10px 11px;
+  margin-bottom: 11px;
+}

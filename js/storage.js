@@ -2081,7 +2081,7 @@ window.StorageService = (() => {
         currency: t.currency || 'TRY',
         category: String(t.category || (t.type === 'income' ? 'Diğer Gelir' : 'Diğer Gider')),
         subcategory: String(t.subcategory || ''),
-        payment_method: ['card', 'bank', 'cash', 'auto'].includes(t.payment_method) ? t.payment_method : 'bank',
+        payment_method: ['card', 'bank', 'cash', 'auto', 'overdraft'].includes(t.payment_method) ? t.payment_method : 'bank',
         due_date: String(t.due_date || todayISO()).slice(0, 10),
         is_paid: Boolean(t.is_paid),
         paid_at: t.is_paid ? (t.paid_at || nowIso) : null,

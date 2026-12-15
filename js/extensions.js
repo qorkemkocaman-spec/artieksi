@@ -13,13 +13,14 @@ window.ExtensionsService = (() => {
   };
 
   const ASSET_TYPES = [
-    { id: 'cash',   label: 'Nakit / Banka',       icon: '🏦', color: '#10b981' },
-    { id: 'gold',   label: 'Altın / Gümüş',       icon: '🪙', color: '#f59e0b' },
-    { id: 'fx',     label: 'Döviz',               icon: '💱', color: '#3b82f6' },
-    { id: 'fund',   label: 'Fon / Hisse',         icon: '📈', color: '#8b5cf6' },
-    { id: 'bes',    label: 'BES / Emeklilik',     icon: '🛡️', color: '#06b6d4' },
-    { id: 'estate', label: 'Gayrimenkul / Araç',  icon: '🏠', color: '#ec4899' },
-    { id: 'other',  label: 'Diğer Varlık',        icon: '💎', color: '#64748b' }
+    { id: 'cash',      label: 'Nakit / Banka',             icon: '🏦', color: '#10b981' },
+    { id: 'gold',      label: 'Altın / Gümüş',             icon: '🪙', color: '#f59e0b' },
+    { id: 'fx',        label: 'Döviz',                     icon: '💱', color: '#3b82f6' },
+    { id: 'fund',      label: 'Fon / Hisse',               icon: '📈', color: '#8b5cf6' },
+    { id: 'bes',       label: 'BES / Emeklilik',           icon: '🛡️', color: '#06b6d4' },
+    { id: 'estate',    label: 'Gayrimenkul / Araç',        icon: '🏠', color: '#ec4899' },
+    { id: 'other',     label: 'Diğer Varlık',              icon: '💎', color: '#64748b' },
+    { id: 'overdraft', label: 'Ek Hesap / Avans (KMH)',    icon: '🔻', color: '#be123c', isLiability: true }
   ];
 
   let extSyncStatus = { state: 'local', message: '' };
@@ -70,16 +71,23 @@ window.ExtensionsService = (() => {
     const gid = getGid();
     const list = getAssets(gid);
     const id = asset.id || window.StorageService.uuid();
+    const isOverdraft = asset.asset_type === 'overdraft';
     const record = {
       id,
       group_id: gid,
-      name: String(asset.name || 'Varlık').trim(),
+      name: String(asset.name || (isOverdraft ? 'Ek Hesap' : 'Varlık')).trim(),
       asset_type: asset.asset_type || 'cash',
       quantity: Math.max(0, Number(asset.quantity) || 0),
       currency: asset.currency || window.CurrencyService.getBaseCurrency(),
       notes: String(asset.notes || '').trim(),
       updated_at: new Date().toISOString()
     };
+    if (isOverdraft) {
+      record.credit_limit = Math.max(0, Number(asset.credit_limit) || 0);
+      const rateNum = parseFloat(String(asset.monthly_rate ?? '4.25').replace(',', '.'));
+      record.monthly_rate = isNaN(rateNum) ? 4.25 : Math.min(30, Math.max(0, Number(rateNum.toFixed(2))));
+      record.billing_day = Math.min(31, Math.max(1, parseInt(asset.billing_day || 30, 10) || 30));
+    }
     const idx = list.findIndex((a) => a.id === id);
     if (idx >= 0) list[idx] = record;
     else list.push(record);
@@ -90,6 +98,47 @@ window.ExtensionsService = (() => {
   function deleteAsset(id) {
     const gid = getGid();
     setGroupAssets(gid, getAssets(gid).filter((a) => a.id !== id));
+  }
+
+  function getOverdraftAccounts(gid = null) {
+    return getAssets(gid).filter((a) => a.asset_type === 'overdraft');
+  }
+
+  // Türkiye KMH / Ek Hesap günlük ve 30 günlük tahmini faiz maliyeti (KKDF %15 + BSMV %15 = x1.30 dahil)
+  function computeOverdraftStats(account) {
+    const used = Math.max(0, Number(account?.quantity) || 0);
+    const limit = Math.max(0, Number(account?.credit_limit) || 0);
+    const available = Math.max(0, limit - used);
+    const usedRatio = limit > 0 ? Math.min(100, Math.round((used / limit) * 100)) : (used > 0 ? 100 : 0);
+    const rate = Math.max(0, Number(account?.monthly_rate ?? 4.25) || 0);
+    const taxMultiplier = 1.30; // %15 KKDF + %15 BSMV
+    const monthlyCost = Number(((used * (rate / 100)) * taxMultiplier).toFixed(2));
+    const dailyCost = Number((monthlyCost / 30).toFixed(2));
+    return {
+      used: Number(used.toFixed(2)),
+      limit: Number(limit.toFixed(2)),
+      available: Number(available.toFixed(2)),
+      usedRatio,
+      monthlyRate: rate,
+      dailyCost,
+      monthlyCost
+    };
+  }
+
+  function adjustOverdraftBalance(assetId, deltaAmount) {
+    const gid = getGid();
+    const list = getAssets(gid);
+    const idx = list.findIndex((a) => a.id === assetId && a.asset_type === 'overdraft');
+    if (idx < 0) return null;
+    const prev = Number(list[idx].quantity) || 0;
+    const nextQty = Math.max(0, Number((prev + Number(deltaAmount || 0)).toFixed(2)));
+    list[idx] = {
+      ...list[idx],
+      quantity: nextQty,
+      updated_at: new Date().toISOString()
+    };
+    setGroupAssets(gid, list);
+    return list[idx];
   }
 
   function getNetWorthHistory(gid = null) {
@@ -111,29 +160,62 @@ window.ExtensionsService = (() => {
   function computeNetWorth(transactions, baseCurrency, gid = null) {
     const C = window.CurrencyService;
     const M = window.TxMeta;
-    const assets = getAssets(gid);
+    const allItems = getAssets(gid);
 
     let totalAssets = 0;
+    let totalOverdraftDebt = 0;
+    let totalOverdraftLimit = 0;
+    let totalOverdraftDailyCost = 0;
     const byType = {};
-    const enrichedAssets = assets.map((a) => {
-      const valueInBase = C.convert(a.quantity, a.currency, baseCurrency);
-      totalAssets += valueInBase;
-      byType[a.asset_type] = (byType[a.asset_type] || 0) + valueInBase;
-      return { ...a, valueInBase };
-    }).sort((a, b) => b.valueInBase - a.valueInBase);
+    const enrichedAssets = [];
+    const enrichedOverdrafts = [];
 
-    let totalRemainingDebt = 0;
+    allItems.forEach((a) => {
+      const valueInBase = C.convert(a.quantity, a.currency, baseCurrency);
+      if (a.asset_type === 'overdraft') {
+        const stats = computeOverdraftStats(a);
+        const limitInBase = C.convert(stats.limit, a.currency, baseCurrency);
+        const dailyInBase = C.convert(stats.dailyCost, a.currency, baseCurrency);
+        const monthlyInBase = C.convert(stats.monthlyCost, a.currency, baseCurrency);
+        totalOverdraftDebt += valueInBase;
+        totalOverdraftLimit += limitInBase;
+        totalOverdraftDailyCost += dailyInBase;
+        enrichedOverdrafts.push({
+          ...a,
+          ...stats,
+          valueInBase,
+          limitInBase,
+          dailyInBase,
+          monthlyInBase
+        });
+      } else {
+        totalAssets += valueInBase;
+        byType[a.asset_type] = (byType[a.asset_type] || 0) + valueInBase;
+        enrichedAssets.push({ ...a, valueInBase });
+      }
+    });
+
+    enrichedAssets.sort((a, b) => b.valueInBase - a.valueInBase);
+    enrichedOverdrafts.sort((a, b) => b.valueInBase - a.valueInBase);
+
+    let txRemainingDebt = 0;
     (transactions || []).forEach((t) => {
       if (t.type !== 'expense' || t.is_paid) return;
       const meta = M ? M.parse(t) : { remainingAmount: Number(t.amount || 0) };
-      totalRemainingDebt += C.convert(meta.remainingAmount, t.currency, baseCurrency);
+      txRemainingDebt += C.convert(meta.remainingAmount, t.currency, baseCurrency);
     });
 
+    const totalRemainingDebt = txRemainingDebt + totalOverdraftDebt;
     const netWorth = totalAssets - totalRemainingDebt;
     return {
       assets: enrichedAssets,
+      overdrafts: enrichedOverdrafts,
       byType,
       totalAssets: Number(totalAssets.toFixed(2)),
+      txRemainingDebt: Number(txRemainingDebt.toFixed(2)),
+      totalOverdraftDebt: Number(totalOverdraftDebt.toFixed(2)),
+      totalOverdraftLimit: Number(totalOverdraftLimit.toFixed(2)),
+      totalOverdraftDailyCost: Number(totalOverdraftDailyCost.toFixed(2)),
       totalRemainingDebt: Number(totalRemainingDebt.toFixed(2)),
       netWorth: Number(netWorth.toFixed(2))
     };
@@ -2743,6 +2825,9 @@ window.ExtensionsService = (() => {
     getAssets,
     saveAsset,
     deleteAsset,
+    getOverdraftAccounts,
+    computeOverdraftStats,
+    adjustOverdraftBalance,
     getNetWorthHistory,
     computeNetWorth,
     recordNetWorthSnapshot,

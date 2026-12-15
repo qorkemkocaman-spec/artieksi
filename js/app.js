@@ -1,5 +1,8 @@
 // ArtıEksi PWA v2.0 — Ana Uygulama Denetleyicisi
 (() => {
+  if (window.PAYMENT_METHODS && !window.PAYMENT_METHODS.overdraft) {
+    window.PAYMENT_METHODS.overdraft = { label: 'Ek Hesap / KMH', icon: '🔻' };
+  }
   const S = window.StorageService;
   const C = window.CurrencyService;
   const A = window.AnalyticsService;
@@ -735,6 +738,34 @@
       </div>
     `;
     $('btnOpenFreedomModal').onclick = openFreedomModal;
+
+    // Ek Hesap / Avans (KMH) Eksi Bakiye Şeridi (eğer aktif eksi bakiye varsa)
+    const odSlot = $('overdraftStripSlot');
+    if (odSlot) {
+      const nwQuick = X.computeNetWorth(txs, base);
+      if (nwQuick.totalOverdraftDebt > 0.01) {
+        const activeCount = nwQuick.overdrafts.filter((o) => o.used > 0.01).length;
+        const dailyTxt = nwQuick.totalOverdraftDailyCost > 0.01
+          ? ` · Günlük faiz ≈ ${C.format(nwQuick.totalOverdraftDailyCost, base)}`
+          : '';
+        odSlot.innerHTML = `
+          <div class="od-strip" id="btnJumpOverdrafts">
+            <div style="min-width:0;">
+              <div style="font-size:13px; font-weight:800; color:var(--expense-color);">🔻 Ek Hesap (Eksi Bakiye) · ${activeCount} hesap</div>
+              <div style="font-size:11.5px; color:var(--text-muted); margin-top:2px;">Kullanılan: <strong class="num num-mask" style="color:var(--expense-color);">-${C.format(nwQuick.totalOverdraftDebt, base)}</strong>${dailyTxt}</div>
+            </div>
+            <div style="font-size:12.5px; font-weight:800; color:var(--expense-color); white-space:nowrap;">Yönet ›</div>
+          </div>
+        `;
+        $('btnJumpOverdrafts').onclick = () => {
+          homeSubTab = 'assets';
+          syncHomeSubTabs();
+          renderHome();
+        };
+      } else {
+        odSlot.innerHTML = '';
+      }
+    }
 
     $('kpiIncome').textContent = C.formatCompact(sum.totalIncome, base);
     $('kpiPaid').textContent = C.formatCompact(sum.paidExpense, base);
@@ -1870,7 +1901,90 @@
     $('lblNetWorthVal').textContent = `${nw.netWorth >= 0 ? '' : '-'}${C.format(Math.abs(nw.netWorth), base)}`;
     $('lblTotalAssetsVal').textContent = C.format(nw.totalAssets, base);
     $('lblTotalDebtVal').textContent = C.format(nw.totalRemainingDebt, base);
+    if ($('lblTotalDebtBreakdown')) {
+      $('lblTotalDebtBreakdown').textContent = nw.totalOverdraftDebt > 0
+        ? `🔻 ${C.formatCompact(nw.totalOverdraftDebt, base)} Ek Hesap dahil`
+        : '';
+    }
 
+    // 1) Ek Hesaplar / Avans (KMH — Eksi Bakiye) Kartları
+    const odEl = $('overdraftListContainer');
+    if (odEl) {
+      if (!nw.overdrafts.length) {
+        odEl.innerHTML = `
+          <div class="card" style="padding:11px 13px; margin-bottom:10px; border-left:4px solid var(--expense-border);">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+              <div>
+                <div style="font-weight:800; font-size:13.5px;">🔻 Ek Hesap / Avans (KMH)</div>
+                <div class="hint-text" style="margin:2px 0 0;">Eksi bakiyeye düştüğünüz ekpara / avans hesaplarınızı takip edin; günlük faiz ve net servet otomatik hesaplansın.</div>
+              </div>
+              <button type="button" id="btnAddFirstOverdraft" class="btn btn-secondary btn-sm" style="white-space:nowrap;">+ Ekle</button>
+            </div>
+          </div>
+        `;
+        $('btnAddFirstOverdraft').onclick = () => openAssetModal(null, 'overdraft');
+      } else {
+        odEl.innerHTML = `
+          <div class="od-section-head">
+            <span>🔻 EK HESAPLAR / AVANS (KMH · ${nw.overdrafts.length})</span>
+            ${nw.totalOverdraftDebt > 0 ? `<span class="num num-mask" style="color:var(--expense-color);">-${C.format(nw.totalOverdraftDebt, base)}</span>` : '<span style="color:var(--primary);">Eksi bakiye yok ✓</span>'}
+          </div>
+          ${nw.overdrafts.map((od) => {
+            const cur = od.currency || base;
+            const isClean = od.used <= 0.01;
+            const badgeText = isClean ? 'Temiz ✓' : `-%${od.usedRatio} Kullanımda`;
+            const costBarHtml = !isClean && od.monthlyRate > 0
+              ? `<div class="od-cost-bar">
+                  <span>📈 Günlük maliyet: <strong class="num num-mask">≈ ${C.format(od.dailyCost, cur)}</strong></span>
+                  <span>30 gün (KKDF+BSMV): <strong class="num num-mask">≈ ${C.format(od.monthlyCost, cur)}</strong></span>
+                </div>`
+              : '';
+            return `
+              <div class="od-card ${isClean ? 'clean' : ''}">
+                <div class="cc-top">
+                  <div>
+                    <div class="cc-name">🔻 ${escapeHtml(od.name)}</div>
+                    <div class="cc-last4">Aylık Faiz: %${od.monthlyRate.toLocaleString('tr-TR', { maximumFractionDigits: 2 })} · Faiz Kesim: Ayın ${od.billing_day || 30}'u${od.notes ? ' · ' + escapeHtml(od.notes) : ''}</div>
+                  </div>
+                  <span class="pill" style="background:rgba(255,255,255,0.18); color:#fff; border:none;">${badgeText}</span>
+                </div>
+                <div class="cc-grid">
+                  <div class="cc-stat">
+                    <div class="c-lbl">Güncel Eksi Bakiye</div>
+                    <div class="c-val num num-mask">${isClean ? C.format(0, cur) : '-' + C.format(od.used, cur)}</div>
+                  </div>
+                  <div class="cc-stat">
+                    <div class="c-lbl">Kullanılabilir Limit</div>
+                    <div class="c-val num num-mask">${C.formatCompact(od.available, cur)} / ${C.formatCompact(od.limit, cur)}</div>
+                  </div>
+                </div>
+                <div class="progress-track" style="height:6px; margin-bottom:2px;">
+                  <div class="progress-fill" style="width:${od.usedRatio}%; background:${od.usedRatio > 75 ? '#fbbf24' : '#fda4af'};"></div>
+                </div>
+                ${costBarHtml}
+                <div class="cc-actions" style="margin-top:10px;">
+                  <button type="button" class="cc-btn" data-od-draw="${od.id}">− Eksiye Kullan</button>
+                  <button type="button" class="cc-btn solid" data-od-repay="${od.id}" ${isClean ? 'disabled style="opacity:0.55;"' : ''}>+ Geri Öde</button>
+                  <button type="button" class="cc-btn" data-od-edit="${od.id}">Düzenle</button>
+                </div>
+              </div>
+            `;
+          }).join('')}
+        `;
+
+        odEl.querySelectorAll('[data-od-draw]').forEach((b) => {
+          b.addEventListener('click', () => openOverdraftActionModal(b.dataset.odDraw, 'draw'));
+        });
+        odEl.querySelectorAll('[data-od-repay]').forEach((b) => {
+          b.addEventListener('click', () => openOverdraftActionModal(b.dataset.odRepay, 'repay'));
+        });
+        odEl.querySelectorAll('[data-od-edit]').forEach((b) => {
+          b.addEventListener('click', () => openAssetModal(b.dataset.odEdit, 'overdraft'));
+        });
+      }
+    }
+
+    // 2) Normal Varlıklar Listesi
     const listEl = $('assetsListContainer');
     if (!nw.assets.length) {
       listEl.innerHTML = `
@@ -1946,28 +2060,102 @@
     }
   }
 
-  function openAssetModal(id = null) {
+  function updateAssetModalOverdraftUI() {
+    const isOd = $('assetType').value === 'overdraft';
+    $('assetOverdraftFields').style.display = isOd ? 'block' : 'none';
+    $('lblAssetName').textContent = isOd ? 'Ek Hesap / Banka Adı' : 'Varlık Adı';
+    $('assetName').placeholder = isOd
+      ? 'Örn: Enpara Ekpara, İş Bankası Ek Hesap, Ziraat KMH...'
+      : 'Örn: Gram Altın, Vadeli Hesap, BES, Dolar...';
+    $('lblAssetQuantity').innerHTML = isOd
+      ? 'Güncel Kullanılan Eksi Bakiye <small style="color:var(--text-muted);">(Borç tutarı — eksiye düşmediyseniz 0 yazın)</small>'
+      : 'Miktar / Tutar <small style="color:var(--text-muted);">(Örn: Altın için gram sayısı, TL/Döviz için tutar)</small>';
+
+    if (isOd && $('lblAssetOverdraftPreview')) {
+      const used = parseFloat(String($('assetQuantity').value || '0').replace(',', '.')) || 0;
+      const limit = parseFloat(String($('assetOverdraftLimit').value || '0').replace(',', '.')) || 0;
+      const rate = parseFloat(String($('assetOverdraftRate').value || '4.25').replace(',', '.')) || 0;
+      const cur = $('assetCurrency').value || C.getBaseCurrency();
+      const st = X.computeOverdraftStats({ quantity: used, credit_limit: limit, monthly_rate: rate });
+      $('lblAssetOverdraftPreview').textContent = st.used > 0
+        ? `Tahmini günlük faiz: ≈ ${C.format(st.dailyCost, cur)} · 30 gün (KKDF+BSMV dahil): ≈ ${C.format(st.monthlyCost, cur)}`
+        : (st.limit > 0 ? `Kullanılabilir limit: ${C.format(st.available, cur)} (Eksi bakiye 0)` : 'Limit ve faiz oranını girin; günlük maliyet otomatik hesaplanır.');
+    }
+  }
+
+  function openAssetModal(id = null, presetType = null) {
     $('assetForm').reset();
     if (id) {
       const a = X.getAssets().find((x) => x.id === id);
       if (!a) return;
-      $('assetModalTitle').textContent = 'Varlığı Düzenle';
+      const isOd = a.asset_type === 'overdraft';
+      $('assetModalTitle').textContent = isOd ? '🔻 Ek Hesabı Düzenle' : 'Varlığı Düzenle';
       $('assetId').value = a.id;
       $('assetName').value = a.name;
       $('assetType').value = a.asset_type;
       $('assetCurrency').value = a.currency;
       $('assetQuantity').value = a.quantity;
       $('assetNotes').value = a.notes || '';
+      $('assetOverdraftLimit').value = a.credit_limit || '';
+      $('assetOverdraftRate').value = a.monthly_rate ?? 4.25;
+      $('assetOverdraftDay').value = a.billing_day || 30;
       $('btnDeleteAsset').style.display = 'inline-flex';
     } else {
-      $('assetModalTitle').textContent = 'Yeni Varlık Ekle';
+      const initType = presetType || 'cash';
+      const isOd = initType === 'overdraft';
+      $('assetModalTitle').textContent = isOd ? '🔻 Yeni Ek Hesap / Avans (KMH)' : 'Yeni Varlık Ekle';
       $('assetId').value = '';
-      $('assetType').value = 'cash';
+      $('assetType').value = initType;
       $('assetCurrency').value = C.getBaseCurrency();
+      $('assetQuantity').value = isOd ? '0' : '';
+      $('assetOverdraftLimit').value = '';
+      $('assetOverdraftRate').value = '4.25';
+      $('assetOverdraftDay').value = '30';
       $('btnDeleteAsset').style.display = 'none';
     }
+    updateAssetModalOverdraftUI();
     $('assetModal').classList.add('open');
     setTimeout(() => $('assetName').focus(), 100);
+  }
+
+  function openOverdraftActionModal(assetId, mode = 'repay') {
+    const od = X.getOverdraftAccounts().find((a) => a.id === assetId);
+    if (!od) return;
+    const stats = X.computeOverdraftStats(od);
+    const cur = od.currency || C.getBaseCurrency();
+    const isRepay = mode === 'repay';
+
+    $('overdraftActionForm').reset();
+    $('odActionAssetId').value = od.id;
+    $('odActionMode').value = isRepay ? 'repay' : 'draw';
+    $('odActionDate').value = S.todayISO();
+    $('odActionLogTx').checked = false;
+
+    $('odActionModalTitle').textContent = isRepay
+      ? '✓ Ek Hesaba Geri Öde'
+      : '🔻 Ek Hesaptan Eksiye Kullan';
+    $('btnSubmitOdAction').textContent = isRepay
+      ? '✓ Ödemeyi İşle'
+      : '🔻 Eksi Bakiyeye Ekle';
+    $('btnOdActionFillAll').style.display = (isRepay && stats.used > 0) ? 'inline-flex' : 'none';
+
+    $('odActionSummaryBox').innerHTML = `
+      <strong>🔻 ${escapeHtml(od.name)}</strong>
+      <div class="hint-text" style="margin:3px 0 0;">
+        Mevcut Eksi Bakiye: <strong class="num" style="color:var(--expense-color);">${stats.used > 0 ? '-' + C.format(stats.used, cur) : C.format(0, cur)}</strong>
+        · Kullanılabilir: <strong class="num">${C.format(stats.available, cur)}</strong>
+      </div>
+    `;
+
+    $('lblOdActionLogTx').textContent = isRepay
+      ? 'Bu geri ödemeyi bu ayın giderlerine (“Ek Hesap Ödemesi”) olarak da kaydet'
+      : 'Bu çekimi bu ayın giderlerine (“Ek Hesap Kullanımı”) olarak da kaydet';
+    $('lblOdActionLogHint').textContent = isRepay
+      ? 'Harcamayı daha önce ayrı gider olarak girmediyseniz işaretleyin (çift sayım olmasın).'
+      : 'Sadece yaptığınız harcamayı bütçeye ayrı satır eklemek istiyorsanız işaretleyin.';
+
+    $('overdraftActionModal').classList.add('open');
+    setTimeout(() => $('odActionAmount').focus(), 100);
   }
 
   // ==================== KARTOPU / ÇIĞ BORÇ ERKEN KAPAMA PANELİ ====================
@@ -3608,18 +3796,43 @@
     toggleCardPickerVisibility();
   }
 
+  function populateTxOverdraftSelect() {
+    const sel = $('txOverdraftId');
+    if (!sel) return;
+    const ods = X.getOverdraftAccounts();
+    const prev = sel.value;
+    if (!ods.length) {
+      sel.innerHTML = `<option value="">(Henüz Ek Hesap tanımlı değil — Varlıklar sekmesinden ekleyin)</option>`;
+    } else {
+      sel.innerHTML = `<option value="">(Ek Hesap seçilmedi — sadece gider yaz)</option>` +
+        ods.map((o) => {
+          const st = X.computeOverdraftStats(o);
+          const cur = o.currency || C.getBaseCurrency();
+          return `<option value="${o.id}">🔻 ${escapeHtml(o.name)} (Eksi: ${C.formatCompact(st.used, cur)} · Kalan: ${C.formatCompact(st.available, cur)})</option>`;
+        }).join('');
+      if (prev && ods.some((o) => o.id === prev)) sel.value = prev;
+      else if (ods.length === 1) sel.value = ods[0].id;
+    }
+  }
+
   function toggleCardPickerVisibility() {
     const methodVal = $('txMethod').value;
     const catVal = $('txCategory') ? $('txCategory').value : '';
     const hasLinkedCard = Boolean($('txCardId') && $('txCardId').value);
     const hasStmtInfo = Boolean($('txStmtInfoSlot') && $('txStmtInfoSlot').style.display !== 'none');
     const isCardCategory = catVal === 'Kredi Kartı';
-    const show = modalTxType === 'expense' && (methodVal === 'card' || isCardCategory || hasLinkedCard || hasStmtInfo);
-    $('txCardPickerBox').style.display = show ? 'block' : 'none';
+    const showCard = modalTxType === 'expense' && (methodVal === 'card' || isCardCategory || hasLinkedCard || hasStmtInfo);
+    $('txCardPickerBox').style.display = showCard ? 'block' : 'none';
     if ($('lblTxCardPicker')) {
       $('lblTxCardPicker').textContent = methodVal === 'card'
         ? 'Hangi Kredi Kartı? (Harcama takibi için)'
         : 'İlgili Kredi Kartı (Ekstre borcu hangi karta ait?)';
+    }
+
+    const showOd = modalTxType === 'expense' && methodVal === 'overdraft' && !$('txId').value;
+    if ($('txOverdraftPickerBox')) {
+      $('txOverdraftPickerBox').style.display = showOd ? 'block' : 'none';
+      if (showOd) populateTxOverdraftSelect();
     }
   }
 
@@ -4530,8 +4743,16 @@
             }
           } else {
             const created = await S.addTransaction(payload);
+            const odId = (payload.type === 'expense' && payload.payment_method === 'overdraft' && $('txOverdraftAutoAdd')?.checked)
+              ? ($('txOverdraftId')?.value || '')
+              : '';
+            if (odId && safeAmt > 0) {
+              X.adjustOverdraftBalance(odId, safeAmt);
+            }
             if (created.length > 1 && isPending) {
               showToast(`${created.length} aylık kayıt oluşturuldu — gelecek aylar “Tutar Bekleniyor” olarak eklendi!`);
+            } else if (odId && safeAmt > 0) {
+              showToast('Kayıt eklendi ve Ek Hesap eksi bakiyesine işlendi');
             } else {
               showToast(created.length > 1 ? `${created.length} taksit/tekrar oluşturuldu` : 'Kayıt eklendi');
             }
@@ -5078,7 +5299,13 @@
     });
 
     // Varlıklarım & Net Servet
-    $('btnOpenAssetModal').addEventListener('click', () => openAssetModal());
+    $('btnOpenAssetModal').addEventListener('click', () => openAssetModal(null, 'cash'));
+    $('btnOpenOverdraftModal').addEventListener('click', () => openAssetModal(null, 'overdraft'));
+    $('assetType').addEventListener('change', updateAssetModalOverdraftUI);
+    ['assetQuantity', 'assetOverdraftLimit', 'assetOverdraftRate', 'assetCurrency'].forEach((fid) => {
+      $(fid).addEventListener('input', updateAssetModalOverdraftUI);
+      $(fid).addEventListener('change', updateAssetModalOverdraftUI);
+    });
     $('btnSaveNwSnapshot').addEventListener('click', () => {
       X.recordNetWorthSnapshot(S.getLocalTransactions(), C.getBaseCurrency(), true);
       renderAssetsPanel(S.getLocalTransactions());
@@ -5086,25 +5313,84 @@
     });
     $('assetForm').addEventListener('submit', (e) => {
       e.preventDefault();
+      const typeVal = $('assetType').value;
+      const isOd = typeVal === 'overdraft';
       X.saveAsset({
         id: $('assetId').value || null,
         name: $('assetName').value,
-        asset_type: $('assetType').value,
+        asset_type: typeVal,
         currency: $('assetCurrency').value,
-        quantity: $('assetQuantity').value,
+        quantity: parseFloat(String($('assetQuantity').value || '0').replace(',', '.')) || 0,
+        credit_limit: isOd ? (parseFloat(String($('assetOverdraftLimit').value || '0').replace(',', '.')) || 0) : 0,
+        monthly_rate: isOd ? (parseFloat(String($('assetOverdraftRate').value || '4.25').replace(',', '.')) || 0) : 0,
+        billing_day: isOd ? (parseInt($('assetOverdraftDay').value, 10) || 30) : 30,
         notes: $('assetNotes').value
       });
       $('assetModal').classList.remove('open');
       renderHome();
-      showToast('Varlık kaydedildi');
+      showToast(isOd ? 'Ek Hesap kaydedildi' : 'Varlık kaydedildi');
     });
     $('btnDeleteAsset').addEventListener('click', () => {
       const id = $('assetId').value;
-      if (!id || !confirm('Bu varlık silinsin mi?')) return;
+      const isOd = $('assetType').value === 'overdraft';
+      if (!id || !confirm(isOd ? 'Bu Ek Hesap kaydı silinsin mi?' : 'Bu varlık silinsin mi?')) return;
       X.deleteAsset(id);
       $('assetModal').classList.remove('open');
       renderHome();
-      showToast('Varlık silindi');
+      showToast(isOd ? 'Ek Hesap silindi' : 'Varlık silindi');
+    });
+
+    // Ek Hesap Hızlı Kullanım / Geri Ödeme Formu
+    $('btnOdActionFillAll').addEventListener('click', () => {
+      const od = X.getOverdraftAccounts().find((a) => a.id === $('odActionAssetId').value);
+      if (od && Number(od.quantity) > 0) {
+        $('odActionAmount').value = Number(od.quantity).toFixed(2);
+      }
+    });
+
+    $('overdraftActionForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const assetId = $('odActionAssetId').value;
+      const mode = $('odActionMode').value;
+      const amt = parseFloat(String($('odActionAmount').value || '').replace(',', '.'));
+      const dt = $('odActionDate').value || S.todayISO();
+      const shouldLogTx = Boolean($('odActionLogTx').checked);
+      const od = X.getOverdraftAccounts().find((a) => a.id === assetId);
+      if (!od) return;
+      if (isNaN(amt) || amt <= 0) return showToast('Geçerli bir tutar girin');
+
+      const isRepay = mode === 'repay';
+      const delta = isRepay ? -amt : amt;
+
+      await runWithLoading(isRepay ? 'Ek Hesap ödemesi işleniyor...' : 'Eksi bakiye güncelleniyor...', async () => {
+        const updated = X.adjustOverdraftBalance(assetId, delta);
+        if (shouldLogTx) {
+          const allExpCats = S.getAllCategories('expense');
+          const preferredCat = allExpCats.find((c) => c.name === 'Kredi & Borç' || c.name === 'Kredi Kartı' || c.name === 'Diğer Gider')?.name || 'Diğer Gider';
+          await S.addTransaction({
+            type: 'expense',
+            title: isRepay ? `${od.name} — Ek Hesap Ödemesi` : `${od.name} — Ek Hesap Kullanımı`,
+            amount: Number(amt.toFixed(2)),
+            currency: od.currency || C.getBaseCurrency(),
+            category: preferredCat,
+            subcategory: '',
+            due_date: dt,
+            payment_method: isRepay ? 'bank' : 'overdraft',
+            card_id: null,
+            recurrence: 'none',
+            installment_total: 1,
+            notes: isRepay ? 'Ek Hesap (KMH) geri ödemesi' : 'Ek Hesap (KMH) eksi bakiye kullanımı',
+            is_paid: true
+          });
+        }
+        $('overdraftActionModal').classList.remove('open');
+        renderAll();
+        const cur = od.currency || C.getBaseCurrency();
+        const remStr = updated ? C.format(updated.quantity, cur) : '0';
+        showToast(isRepay
+          ? `Ödeme işlendi · Kalan eksi bakiye: ${remStr}`
+          : `Eksi bakiyeye eklendi · Güncel borç: -${remStr}`);
+      }, $('btnSubmitOdAction'));
     });
 
     // Analiz Etiket Filtresi, Dönem Karşılaştırma, Limitler, What-If & Kartopu/Çığ
