@@ -177,6 +177,7 @@
           <select id="selQuickCurrency" class="form-control" style="width:auto; max-width:128px; padding:4px 8px; font-size:12px; background:rgba(255,255,255,0.2); color:#fff; border:none; font-weight:700;"></select>
         </div>
         <div id="heroRemaining" class="hero-amount num num-mask">0,00 ₺</div>
+        <div id="heroOverdraftNote" class="hero-od-note" style="display:none;"></div>
         <div class="progress-track"><div id="heroProgress" class="progress-fill" style="width:0%"></div></div>
         <div class="hero-meta">
           <span id="heroPaidPct">%0 ödendi</span>
@@ -203,6 +204,8 @@
       <div id="freedomStripSlot"></div>
       <!-- Ek Hesap / Avans (KMH) Eksi Bakiye Uyarı Şeridi -->
       <div id="overdraftStripSlot"></div>
+      <!-- Gelecek Ay Tahmini Kart Yükü Özeti -->
+      <div id="nextMonthCardStripSlot"></div>
 
       <!-- Alt Görünüm Geçişi: Ödemeler vs Kredi Kartları & Ekstre -->
       <div class="seg-control" id="homeSubTabControl">
@@ -224,6 +227,7 @@
             <button type="button" class="seg-btn active" data-scope="month">Seçili Ay</button>
             <button type="button" class="seg-btn" data-scope="all">Tüm Zamanlar</button>
           </div>
+          <button type="button" id="btnOpenPeriodClose" class="btn btn-secondary btn-sm" style="white-space:nowrap; padding:8px 11px; font-size:12px;" title="Dönemi kapat, ödenmemişleri taşı ve kalanı birikime aktar">📦 Dönemi Kapat</button>
         </div>
 
         <div class="filter-bar" id="homeFilters">
@@ -270,13 +274,20 @@
       <div id="homeCardsPanel" style="display:none;">
         <div class="card">
           <div class="card-title">
-            <span>💳 Kredi Kartları & Ekstre Takibi</span>
-            <button id="btnOpenCardModal" class="btn btn-primary btn-sm">+ Yeni Kart</button>
+            <span>💳 Kredi Kartları &amp; Ekstre Takibi</span>
+            <div style="display:flex; gap:6px; align-items:center;">
+              <button type="button" id="btnExportIcsCards" class="btn btn-secondary btn-sm" title="Kart kesim ve son ödeme günlerini telefon takvimine aktar">📲 .ics</button>
+              <button id="btnOpenCardModal" class="btn btn-primary btn-sm">+ Yeni Kart</button>
+            </div>
           </div>
           <p class="hint-text" style="margin:0;">
             Hesap kesim ve son ödeme gününe göre güncel dönem ekstrenizi, kalan limitinizi takip edin ve tek tıkla ekstreyi ödendi işaretleyin.
           </p>
         </div>
+
+        <!-- Gelecek Ayın Tahmini Kart Yükü Kartı -->
+        <div id="nextMonthCardLoadSlot"></div>
+
         <div id="cardsListContainer"></div>
       </div>
       <!-- 1C. VARLIKLARIM & NET SERVET PANELİ -->
@@ -325,13 +336,14 @@
     <section id="view-calendar" class="view-section">
       <div class="card">
         <div class="card-title">
-          <span>Ödeme & Ekstre Takvimi</span>
-          <div style="display:flex; gap:8px; font-size:11px; font-weight:600; color:var(--text-muted); flex-wrap:wrap;">
-            <span><i style="color:var(--danger)">●</i> Bekleyen</span>
-            <span><i style="color:var(--primary)">●</i> Ödenen</span>
-            <span><i style="color:var(--info)">●</i> Gelir</span>
-            <span><i style="color:var(--warning)">◆</i> Kesim/Son Ödeme</span>
-          </div>
+          <span>Ödeme &amp; Ekstre Takvimi</span>
+          <button type="button" id="btnExportIcsCal" class="btn btn-secondary btn-sm" style="padding:5px 10px; font-size:11.5px;">📲 Takvime Aktar (.ics)</button>
+        </div>
+        <div style="display:flex; gap:10px; font-size:11px; font-weight:600; color:var(--text-muted); flex-wrap:wrap; margin:-4px 0 8px;">
+          <span><i style="color:var(--expense-border)">●</i> Bekleyen</span>
+          <span><i style="color:var(--primary)">●</i> Ödenen</span>
+          <span><i style="color:var(--income-border)">●</i> Gelir</span>
+          <span><i style="color:var(--warning)">◆</i> Kesim/Son Ödeme</span>
         </div>
         <div class="cal-weekdays">
           <span>Pzt</span><span>Sal</span><span>Çar</span><span>Per</span><span>Cum</span><span>Cmt</span><span>Paz</span>
@@ -414,6 +426,7 @@
             <button id="btnExportCsvTop" class="btn btn-secondary btn-sm">CSV</button>
           </div>
         </div>
+        <div id="lblProjectionStmtNote" class="hint-text" style="display:none; margin:-4px 0 8px; padding:6px 9px; border-radius:8px; background:var(--info-soft); color:var(--text); font-weight:600;"></div>
         <div class="chart-wrap">
           <canvas id="chart12Months"></canvas>
         </div>
@@ -467,6 +480,25 @@
             <tbody id="tblPurchasingPower"></tbody>
           </table>
         </div>
+      </div>
+
+      <!-- 🔔 ABONELİK & ZAM DEDEKTÖRÜ -->
+      <div class="card" id="subscriptionsDetectorCard">
+        <div class="card-title">
+          <span>🔔 Abonelik &amp; Zam Dedektörü</span>
+          <span id="lblSubsDetectorPill" class="pill pill-info" style="font-size:10.5px;">Otomatik tarama</span>
+        </div>
+        <div id="subscriptionsDetectorContainer"></div>
+      </div>
+
+      <!-- 🏆 YILLIK FİNANS KARNESİ (12 AYLIK ÖZET + ETİKET MALİYETLERİ) -->
+      <div class="card" id="annualReportCard">
+        <div class="card-title">
+          <span>🏆 Yıllık Finans Karnesi (12 Aylık Özet)</span>
+          <select id="selAnnualReportYear" class="form-control" style="width:auto; padding:5px 10px; font-size:12.5px; font-weight:800;"></select>
+        </div>
+        <p id="lblAnnualReportSub" class="hint-text" style="margin-top:-4px; margin-bottom:10px;"></p>
+        <div id="annualReportContainer"></div>
       </div>
     </section>
 
@@ -714,6 +746,7 @@
           <button id="btnExportPdf" class="btn btn-secondary btn-sm">📄 PDF Rapor</button>
           <button id="btnExportCsv" class="btn btn-secondary btn-sm">📊 Excel / CSV</button>
         </div>
+        <button type="button" id="btnExportIcsSettings" class="btn btn-secondary btn-sm btn-block" style="margin-bottom:8px;">📲 Telefon Takvimine Hatırlatıcı Aktar (.ics)</button>
         <button type="button" id="btnOpenCsvImport" class="btn btn-primary btn-sm btn-block" style="margin-bottom:8px;">📥 Banka Ekstresi İçe Aktar (PDF / HTML / Excel / CSV)</button>
         <div class="form-row" style="margin-bottom:8px;">
           <button id="btnExportJson" class="btn btn-secondary btn-sm">💾 JSON Yedek Al</button>
@@ -1406,10 +1439,22 @@
 
       <div class="form-row" style="margin-bottom:8px;">
         <label class="btn btn-primary btn-sm" style="margin:0;">
-          📂 PDF / HTML / Excel / CSV Seç
-          <input id="fileStatementCsv" type="file" accept=".pdf,.html,.htm,.xlsx,.xls,.csv,.txt,.tsv" style="display:none;" />
+          📂 PDF / HTML / Excel Seç (Çoklu)
+          <input id="fileStatementCsv" type="file" multiple accept=".pdf,.html,.htm,.xlsx,.xls,.csv,.txt,.tsv" style="display:none;" />
         </label>
         <button type="button" id="btnParsePastedCsv" class="btn btn-secondary btn-sm">📋 Yapıştırılanı Çözümle</button>
+      </div>
+
+      <!-- Çoklu Ekstre Kuyruğu Çubuğu -->
+      <div id="csvQueueBar" class="csv-queue-bar" style="display:none;">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+          <div id="lblCsvQueueText" style="font-size:12.5px; font-weight:800;"></div>
+          <div style="display:flex; gap:6px;">
+            <button type="button" id="btnCsvQueueSkip" class="btn btn-secondary btn-sm" style="padding:3px 8px; font-size:11px;">⏭️ Atla</button>
+            <button type="button" id="btnCsvQueueCancel" class="btn btn-danger btn-sm" style="padding:3px 8px; font-size:11px;">✕ İptal</button>
+          </div>
+        </div>
+        <div class="progress-track" style="height:5px; margin:7px 0 0;"><div id="csvQueueProgressFill" class="progress-fill" style="width:0%; background:var(--info);"></div></div>
       </div>
 
       <div id="pdfStatusBanner" class="hint-text" style="display:none; background:var(--primary-soft); color:var(--text); padding:8px 10px; border-radius:10px; margin-bottom:8px; font-weight:600;"></div>
@@ -1801,6 +1846,63 @@
         <div class="modal-sticky-actions">
           <button type="submit" id="btnSubmitOdAction" class="btn btn-primary" style="flex:1;">Onayla</button>
           <button type="button" class="btn btn-secondary" data-close="overdraftActionModal">Vazgeç</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL 16: DÖNEM KAPATMA & BİRİKİME AKTARMA ASİSTANI -->
+  <div id="periodCloseModal" class="modal-backdrop">
+    <div class="modal-sheet">
+      <div class="sheet-handle"></div>
+      <div class="modal-header">
+        <h3 id="periodCloseTitle">📦 Dönemi Kapat &amp; Birikime Aktar</h3>
+        <button class="icon-close" data-close="periodCloseModal">×</button>
+      </div>
+      <form id="periodCloseForm">
+        <div id="periodCloseSummaryBox" class="split-preview-box"></div>
+
+        <!-- 1. Ödenmemiş Kayıtları Sonraki Döneme Taşı -->
+        <div id="periodCloseUnpaidWrap" class="form-group" style="display:none; padding:10px; border-radius:11px; background:var(--bg); border:1px solid var(--border);">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:6px;">
+            <strong style="font-size:12.5px;">⏳ Ödenmemiş Kayıtları Sonraki Döneme Aktar</strong>
+            <span id="lblPeriodCloseUnpaidCnt" class="pill pill-warning" style="font-size:10.5px;">0 kayıt</span>
+          </div>
+          <div class="hint-text" style="margin:0 0 7px;">İşaretlediğiniz bekleyen giderlerin ödeme tarihi 1 ay ileriye taşınır.</div>
+          <div id="periodCloseUnpaidList" style="max-height:165px; overflow-y:auto; display:flex; flex-direction:column; gap:5px;"></div>
+        </div>
+
+        <!-- 2. Artan Net Bakiyeyi Birikime / Varlığa / Ek Hesaba Aktar -->
+        <div class="form-group" style="padding:10px; border-radius:11px; background:var(--bg); border:1px solid var(--border);">
+          <label for="periodCloseAction" style="color:var(--text); font-size:12.5px;">💰 Dönem Sonu Bakiye İşlemi</label>
+          <select id="periodCloseAction" class="form-control" style="margin-bottom:8px;">
+            <option value="none">Bakiye aktarımı yapma</option>
+            <option value="asset">💰 Seçili Varlığa Ekle (Nakit, Altın, Döviz, Fon...)</option>
+            <option value="goal">🎯 Birikim Hedefine Aktar</option>
+            <option value="overdraft">🔻 Ek Hesap (KMH) Eksi Bakiyesini Kapat</option>
+            <option value="rollover">⏭️ Sonraki Döneme Nakit Devir Olarak Ekle</option>
+          </select>
+
+          <div id="periodCloseTargetWrap" class="form-group" style="display:none; margin-bottom:8px;">
+            <label id="lblPeriodCloseTarget" for="periodCloseTarget">Hedef Seçin</label>
+            <select id="periodCloseTarget" class="form-control"></select>
+          </div>
+
+          <div id="periodCloseAmountWrap" class="form-group" style="display:none; margin-bottom:4px;">
+            <label for="periodCloseAmount">Aktarılacak Tutar</label>
+            <input id="periodCloseAmount" type="number" step="any" min="0" class="form-control num" placeholder="0.00" />
+            <div id="lblPeriodCloseConvertHint" class="hint-text" style="margin:4px 0 0;"></div>
+          </div>
+        </div>
+
+        <div class="form-group" style="display:flex; align-items:center; gap:8px;">
+          <input id="periodCloseJumpNext" type="checkbox" checked style="width:16px; height:16px; accent-color:var(--primary);" />
+          <label for="periodCloseJumpNext" style="margin:0; font-size:12.5px; color:var(--text);">İşlem sonunda otomatik olarak sonraki döneme geç</label>
+        </div>
+
+        <div class="modal-sticky-actions">
+          <button type="submit" id="btnConfirmPeriodClose" class="btn btn-primary" style="flex:1;">✓ Dönemi Kapat ve Uygula</button>
+          <button type="button" class="btn btn-secondary" data-close="periodCloseModal">Vazgeç</button>
         </div>
       </form>
     </div>

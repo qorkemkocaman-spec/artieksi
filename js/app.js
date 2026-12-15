@@ -55,6 +55,12 @@
   let pendingModalScope = 'month';
   let csvAllowDuplicateOnce = false;
   let stmtSplitTotalAmt = 0;
+  let annualReportYear = Number(currentYm.slice(0, 4)) || new Date().getFullYear();
+  let annualShowAllCats = false;
+  let nextCardLoadExpanded = false;
+  let csvImportQueue = [];
+  let csvQueueIndex = 0;
+  let csvQueueImportedCount = 0;
   let pinUnlocked = false;
   let pinFlowMode = 'unlock'; // 'unlock' | 'setup1' | 'setup2' | 'disable'
   let pinBuffer = '';
@@ -629,24 +635,60 @@
       alertSlot.innerHTML = '';
     }
 
-    $('heroLabelText').textContent = isAllScope ? 'Tüm Zamanlar Kalan Net' : 'Aylık Kalan Gelir';
-    $('heroRemaining').textContent = C.format(sum.remainingIncome, base);
-    $('heroProgress').style.width = `${sum.paidRatio}%`;
-    $('heroPaidPct').textContent = `%${sum.paidRatio} gider ödendi`;
+    // Ek Hesap / Avans (KMH) eksi bakiyesini güncel dönem ve Tüm Zamanlar kalan gelir barına yansıt
+    const nwHome = X.computeNetWorth(txs, base);
+    const activePeriodYm = A.getCurrentPeriodYm();
+    const applyOdToHero = (isAllScope || currentYm === activePeriodYm) && nwHome.totalOverdraftDebt > 0.01;
+    const appliedOd = applyOdToHero ? nwHome.totalOverdraftDebt : 0;
+
+    const effectiveRemaining = Number((sum.remainingIncome - appliedOd).toFixed(2));
+    const effectiveTotalExp = sum.totalExpense + appliedOd;
+    const effectiveUnpaid = sum.unpaidExpense + appliedOd;
+    const effectivePaidRatio = effectiveTotalExp > 0
+      ? Math.min(100, Math.round((sum.paidExpense / effectiveTotalExp) * 100))
+      : 100;
+
+    $('heroLabelText').textContent = isAllScope
+      ? 'Tüm Zamanlar Kalan Net'
+      : (applyOdToHero ? 'Aylık Kalan Gelir (Ek Hesap Dahil)' : 'Aylık Kalan Gelir');
+    $('heroRemaining').textContent = C.format(effectiveRemaining, base);
+    $('heroProgress').style.width = `${effectivePaidRatio}%`;
+    $('heroPaidPct').textContent = `%${effectivePaidRatio} gider ödendi`;
     $('heroCountInfo').textContent = `${sum.items.length} işlem`;
 
-    // Dinamik Üst Kart Rengi: Artıda Yeşil, Sınıra Yakınsa Sarı, Ekside Kırmızı
+    const heroOdNote = $('heroOverdraftNote');
+    if (heroOdNote) {
+      if (applyOdToHero) {
+        const rawSign = sum.remainingIncome >= 0 ? '+' : '';
+        heroOdNote.innerHTML = `🔻 Ek Hesap (-${C.format(appliedOd, base)}) düşüldü · Dönem neti: ${rawSign}${C.format(sum.remainingIncome, base)}`;
+        heroOdNote.style.display = 'inline-flex';
+        heroOdNote.onclick = () => {
+          homeSubTab = 'assets';
+          syncHomeSubTabs();
+          renderHome();
+        };
+      } else {
+        heroOdNote.style.display = 'none';
+        heroOdNote.innerHTML = '';
+      }
+    }
+
+    // Dinamik Üst Kart Rengi: Artıda Yeşil, Sınıra Yakınsa Sarı, Ekside Kırmızı (Ek Hesap dahil gerçek durum)
     const heroEl = $('heroCard');
     heroEl.classList.remove('hero-green', 'hero-amber', 'hero-red');
-    if (sum.remainingIncome < 0) {
+    if (effectiveRemaining < 0) {
       heroEl.classList.add('hero-red');
-    } else if (sum.totalIncome > 0 && (sum.remainingIncome / sum.totalIncome) < 0.15 && sum.totalExpense > 0) {
+    } else if (sum.totalIncome > 0 && (effectiveRemaining / sum.totalIncome) < 0.15 && effectiveTotalExp > 0) {
       heroEl.classList.add('hero-amber');
     } else {
       heroEl.classList.add('hero-green');
     }
 
-    // Ay Sonu Devir Bandı (Seçili ayın tüm giderleri ödendiyse ve kalan bakiye varsa)
+    if ($('btnOpenPeriodClose')) {
+      $('btnOpenPeriodClose').style.display = isAllScope ? 'none' : 'inline-flex';
+    }
+
+    // Ay Sonu Devir & Kapatma Bandı
     const rolloverSlot = $('rolloverBannerSlot');
     const nextYm = A.shiftMonthKey(currentYm, 1);
     const rolloverTag = `[Devir:${currentYm}]`;
@@ -657,28 +699,11 @@
       const amtTxt = C.format(Math.abs(sum.remainingIncome), base);
       rolloverSlot.innerHTML = `
         <div class="rollover-banner ${isNeg ? 'negative' : ''}">
-          <span>${isNeg ? '📉' : '🎉'} Bu ayın tüm ödemeleri tamamlandı! <strong>${isNeg ? '-' + amtTxt + ' eksi bakiyeyi' : '+' + amtTxt + ' kalan parayı'}</strong> ${A.formatMonthLabel(nextYm, true)} ayına devredeyim mi?</span>
-          <button type="button" id="btnRolloverNextMonth" class="btn ${isNeg ? 'btn-danger' : 'btn-primary'} btn-sm">${isNeg ? 'Eksi Bakiyeyi Devret' : 'Sonraki Aya Devret'}</button>
+          <span>${isNeg ? '📉' : '🎉'} Bu dönemin tüm ödemeleri tamamlandı! <strong>${isNeg ? '-' + amtTxt + ' eksi bakiye' : '+' + amtTxt + ' net kalan'}</strong> için dönemi kapatıp birikime veya ${A.formatMonthLabel(nextYm, true)} dönemine aktarabilirsiniz.</span>
+          <button type="button" id="btnRolloverNextMonth" class="btn ${isNeg ? 'btn-danger' : 'btn-primary'} btn-sm">📦 Dönemi Kapat</button>
         </div>
       `;
-      $('btnRolloverNextMonth').onclick = async () => {
-        const isNegVal = sum.remainingIncome < 0;
-        await S.addTransaction({
-          type: isNegVal ? 'expense' : 'income',
-          title: isNegVal ? `${A.formatMonthLabel(currentYm, false)} Devreden Eksi Bakiye` : `${A.formatMonthLabel(currentYm, false)} Devreden Bakiye`,
-          amount: Number(Math.abs(sum.remainingIncome).toFixed(2)),
-          currency: base,
-          category: isNegVal ? 'Diğer Gider' : 'Diğer Gelir',
-          subcategory: '',
-          due_date: `${nextYm}-01`,
-          payment_method: 'bank',
-          recurrence: 'none',
-          installment_total: 1,
-          notes: `${rolloverTag} Otomatik ay sonu devri`,
-          is_paid: !isNegVal
-        });
-        showToast(`${A.formatMonthLabel(nextYm, true)} ayına devredildi!`);
-      };
+      $('btnRolloverNextMonth').onclick = () => openPeriodCloseModal();
     } else {
       rolloverSlot.innerHTML = '';
     }
@@ -739,20 +764,19 @@
     `;
     $('btnOpenFreedomModal').onclick = openFreedomModal;
 
-    // Ek Hesap / Avans (KMH) Eksi Bakiye Şeridi (eğer aktif eksi bakiye varsa)
+    // Ek Hesap / Avans (KMH) Eksi Bakiye Şeridi
     const odSlot = $('overdraftStripSlot');
     if (odSlot) {
-      const nwQuick = X.computeNetWorth(txs, base);
-      if (nwQuick.totalOverdraftDebt > 0.01) {
-        const activeCount = nwQuick.overdrafts.filter((o) => o.used > 0.01).length;
-        const dailyTxt = nwQuick.totalOverdraftDailyCost > 0.01
-          ? ` · Günlük faiz ≈ ${C.format(nwQuick.totalOverdraftDailyCost, base)}`
+      if (nwHome.totalOverdraftDebt > 0.01) {
+        const activeCount = nwHome.overdrafts.filter((o) => o.used > 0.01).length;
+        const dailyTxt = nwHome.totalOverdraftDailyCost > 0.01
+          ? ` · Günlük faiz ≈ ${C.format(nwHome.totalOverdraftDailyCost, base)}`
           : '';
         odSlot.innerHTML = `
           <div class="od-strip" id="btnJumpOverdrafts">
             <div style="min-width:0;">
               <div style="font-size:13px; font-weight:800; color:var(--expense-color);">🔻 Ek Hesap (Eksi Bakiye) · ${activeCount} hesap</div>
-              <div style="font-size:11.5px; color:var(--text-muted); margin-top:2px;">Kullanılan: <strong class="num num-mask" style="color:var(--expense-color);">-${C.format(nwQuick.totalOverdraftDebt, base)}</strong>${dailyTxt}</div>
+              <div style="font-size:11.5px; color:var(--text-muted); margin-top:2px;">Kullanılan: <strong class="num num-mask" style="color:var(--expense-color);">-${C.format(nwHome.totalOverdraftDebt, base)}</strong>${dailyTxt}</div>
             </div>
             <div style="font-size:12.5px; font-weight:800; color:var(--expense-color); white-space:nowrap;">Yönet ›</div>
           </div>
@@ -767,9 +791,39 @@
       }
     }
 
+    // Gelecek Ay Tahmini Kart Yükü Özeti Şeridi
+    const nextLoadSlot = $('nextMonthCardStripSlot');
+    if (nextLoadSlot) {
+      const cardsList = S.getLocalCards();
+      const loadEst = A.getNextMonthCardLoadEstimate(txs, cardsList, currentYm, base);
+      if (loadEst.totalProjected > 0.01) {
+        const nextLbl = A.formatMonthLabel(loadEst.nextYm, false);
+        const fixedTxt = loadEst.totalCommitted > 0
+          ? `Kesinleşen taksit/abonelik: <strong class="num num-mask">${C.formatCompact(loadEst.totalCommitted, base)}</strong> · `
+          : '';
+        nextLoadSlot.innerHTML = `
+          <div class="card-load-strip" id="btnJumpNextCardLoad">
+            <div style="min-width:0;">
+              <div style="font-size:13px; font-weight:800; color:var(--income-color);">🔮 ${escapeHtml(nextLbl)} Tahmini Kart Yükü</div>
+              <div style="font-size:11.5px; color:var(--text-muted); margin-top:2px;">${fixedTxt}Toplam tahmin: <strong class="num num-mask" style="color:var(--income-color);">≈ ${C.format(loadEst.totalProjected, base)}</strong></div>
+            </div>
+            <div style="font-size:12.5px; font-weight:800; color:var(--income-color); white-space:nowrap;">Detay ›</div>
+          </div>
+        `;
+        $('btnJumpNextCardLoad').onclick = () => {
+          homeSubTab = 'cards';
+          nextCardLoadExpanded = true;
+          syncHomeSubTabs();
+          renderHome();
+        };
+      } else {
+        nextLoadSlot.innerHTML = '';
+      }
+    }
+
     $('kpiIncome').textContent = C.formatCompact(sum.totalIncome, base);
     $('kpiPaid').textContent = C.formatCompact(sum.paidExpense, base);
-    $('kpiUnpaid').textContent = C.formatCompact(sum.unpaidExpense, base);
+    $('kpiUnpaid').textContent = C.formatCompact(effectiveUnpaid, base);
 
     if (homeSubTab === 'cards') {
       renderCardsPanel(txs);
@@ -1709,8 +1763,91 @@
   }
 
   // ==================== 1B. KREDİ KARTLARI & EKSTRE PANELİ ====================
+  function renderNextMonthCardLoadBox(txs, cards) {
+    const slot = $('nextMonthCardLoadSlot');
+    if (!slot) return;
+    const base = C.getBaseCurrency();
+    const est = A.getNextMonthCardLoadEstimate(txs, cards, currentYm, base);
+
+    if (est.totalProjected <= 0.01) {
+      slot.innerHTML = '';
+      return;
+    }
+
+    const nextFullLabel = A.formatMonthLabel(est.nextYm, true);
+    const allItems = [];
+    est.cards.forEach((c) => {
+      c.items.forEach((it) => {
+        allItems.push({ ...it, cardName: c.name, cardColor: c.color });
+      });
+    });
+    allItems.sort((a, b) => b.amountBase - a.amountBase);
+
+    const cardRowsHtml = est.cards
+      .filter((c) => c.projectedTotal > 0.01)
+      .map((c) => `
+        <div class="next-load-card-row">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+            <strong style="font-size:13px;"><span style="color:${c.color};">●</span> ${escapeHtml(c.name)}${c.last4 ? ` <small style="color:var(--text-muted);">(*${escapeHtml(c.last4)})</small>` : ''}</strong>
+            <strong class="num num-mask" style="font-size:14px; color:var(--expense-color);">≈ ${C.format(c.projectedTotal, base)}</strong>
+          </div>
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap; font-size:11px; color:var(--text-muted); margin-top:3px;">
+            <span>Kesinleşen: <strong class="num num-mask">${C.formatCompact(c.committedTotal, base)}</strong> · Ort. peşin: <strong class="num num-mask">${C.formatCompact(c.avgSpotSpend, base)}</strong></span>
+            ${c.limitBase > 0 ? `<span>Limit oranı: <strong>%${c.nextLoadRatio}</strong></span>` : ''}
+          </div>
+        </div>
+      `).join('');
+
+    const itemsDetailHtml = nextCardLoadExpanded && allItems.length
+      ? `<div class="next-load-items-box">
+          <div style="font-size:11.5px; font-weight:800; color:var(--text-muted); margin-bottom:2px;">Gelecek Aya Aktarılan Kesin Taksit &amp; Sabit Ödemeler (${allItems.length})</div>
+          ${allItems.map((it) => `
+            <div class="next-load-subrow">
+              <span style="min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
+                <strong>${escapeHtml(it.title)}</strong> <span class="pill pill-info" style="font-size:9.5px; padding:1px 5px;">${escapeHtml(it.badge)}</span>
+              </span>
+              <span class="num num-mask" style="font-weight:800; white-space:nowrap;">${C.format(it.amountBase, base)}</span>
+            </div>
+          `).join('')}
+        </div>`
+      : '';
+
+    slot.innerHTML = `
+      <div class="card next-load-card">
+        <div class="card-title">
+          <span>🔮 ${escapeHtml(nextFullLabel)} Tahmini Kart Yükü</span>
+          ${allItems.length ? `<button type="button" id="btnToggleNextLoadItems" class="btn btn-secondary btn-sm" style="padding:4px 9px; font-size:11px;">${nextCardLoadExpanded ? '▲ Gizle' : `▾ Taksitler (${allItems.length})`}</button>` : ''}
+        </div>
+        <div class="next-load-kpis">
+          <div class="next-load-kpi">
+            <div class="nl-lbl">Devam Eden Taksit</div>
+            <div class="nl-val num num-mask">${C.formatCompact(est.totalContinuingInstallments, base)}</div>
+          </div>
+          <div class="next-load-kpi">
+            <div class="nl-lbl">Planlı / Abonelik</div>
+            <div class="nl-val num num-mask">${C.formatCompact(est.totalScheduledNextMonth, base)}</div>
+          </div>
+          <div class="next-load-kpi">
+            <div class="nl-lbl">Ort. Peşin + Sabit</div>
+            <div class="nl-val num num-mask" style="color:var(--expense-color);">≈ ${C.formatCompact(est.totalProjected, base)}</div>
+          </div>
+        </div>
+        ${cardRowsHtml}
+        ${itemsDetailHtml}
+      </div>
+    `;
+
+    if ($('btnToggleNextLoadItems')) {
+      $('btnToggleNextLoadItems').onclick = () => {
+        nextCardLoadExpanded = !nextCardLoadExpanded;
+        renderNextMonthCardLoadBox(txs, cards);
+      };
+    }
+  }
+
   function renderCardsPanel(txs) {
     const cards = S.getLocalCards();
+    renderNextMonthCardLoadBox(txs, cards);
     const container = $('cardsListContainer');
 
     if (!cards.length) {
@@ -1855,6 +1992,7 @@
           <div class="debt-item-top">
             <div>
               <strong>${escapeHtml(d.title)}</strong>
+              ${d.isStatementInstallment ? '<span class="pill pill-info" style="font-size:9.5px; padding:1px 6px; margin-left:4px;">📑 Ekstre Taksidi</span>' : ''}
               <span style="font-size:12px; color:var(--text-muted); margin-left:6px;">${d.remainingLabel}</span>
             </div>
             <strong class="num num-mask">${C.format(d.monthlyAmount, base)}</strong>
@@ -2116,6 +2254,161 @@
     updateAssetModalOverdraftUI();
     $('assetModal').classList.add('open');
     setTimeout(() => $('assetName').focus(), 100);
+  }
+
+  // ==================== DÖNEM KAPATMA & BİRİKİME AKTARMA ASİSTANI ====================
+  function updatePeriodCloseConvertHint() {
+    const hintEl = $('lblPeriodCloseConvertHint');
+    if (!hintEl) return;
+    const action = $('periodCloseAction').value;
+    const targetId = $('periodCloseTarget').value;
+    const base = C.getBaseCurrency();
+    const amt = parseFloat(String($('periodCloseAmount').value || '0').replace(',', '.')) || 0;
+
+    if (action === 'asset' && targetId && targetId !== '__NEW_CASH__' && amt > 0) {
+      const a = X.getAssets().find((x) => x.id === targetId && x.asset_type !== 'overdraft');
+      if (a && a.currency !== base) {
+        const converted = C.convert(amt, base, a.currency);
+        const sym = window.CURRENCY_META[a.currency]?.symbol || a.currency;
+        hintEl.textContent = `Güncel kurla ≈ +${converted.toLocaleString('tr-TR', { maximumFractionDigits: 3 })} ${sym} olarak "${a.name}" varlığına eklenecek.`;
+        return;
+      }
+    } else if (action === 'goal' && targetId && amt > 0) {
+      const g = S.getLocalGoals().find((x) => x.id === targetId);
+      if (g && g.currency !== base) {
+        const converted = C.convert(amt, base, g.currency);
+        hintEl.textContent = `Güncel kurla ≈ +${C.format(converted, g.currency)} olarak "${g.title}" hedefine eklenecek.`;
+        return;
+      }
+    }
+    hintEl.textContent = '';
+  }
+
+  function syncPeriodCloseTargetUI() {
+    const action = $('periodCloseAction').value;
+    const targetWrap = $('periodCloseTargetWrap');
+    const targetSel = $('periodCloseTarget');
+    const amountWrap = $('periodCloseAmountWrap');
+    const base = C.getBaseCurrency();
+
+    if (action === 'none') {
+      targetWrap.style.display = 'none';
+      amountWrap.style.display = 'none';
+      return;
+    }
+
+    amountWrap.style.display = 'block';
+    if (action === 'rollover') {
+      targetWrap.style.display = 'none';
+      updatePeriodCloseConvertHint();
+      return;
+    }
+
+    targetWrap.style.display = 'block';
+    if (action === 'asset') {
+      $('lblPeriodCloseTarget').textContent = 'Hangi Varlığa Eklensin?';
+      const assets = X.getAssets().filter((a) => a.asset_type !== 'overdraft');
+      if (!assets.length) {
+        targetSel.innerHTML = `<option value="__NEW_CASH__">🆕 Yeni "Birikim Nakit" Varlığı Oluştur</option>`;
+      } else {
+        targetSel.innerHTML = assets.map((a) => {
+          const valBase = C.convert(a.quantity, a.currency, base);
+          return `<option value="${a.id}">💰 ${escapeHtml(a.name)} (Mevcut: ${C.formatCompact(valBase, base)})</option>`;
+        }).join('') + `<option value="__NEW_CASH__">🆕 Yeni "Birikim Nakit" Varlığı Oluştur</option>`;
+      }
+    } else if (action === 'goal') {
+      $('lblPeriodCloseTarget').textContent = 'Hangi Birikim Hedefine Aktarılsın?';
+      const goals = S.getLocalGoals();
+      if (!goals.length) {
+        targetSel.innerHTML = `<option value="">(Henüz birikim hedefi tanımlı değil)</option>`;
+      } else {
+        targetSel.innerHTML = goals.map((g) =>
+          `<option value="${g.id}">🎯 ${escapeHtml(g.title)} (${C.formatCompact(g.current_amount, g.currency)} / ${C.formatCompact(g.target_amount, g.currency)})</option>`
+        ).join('');
+      }
+    } else if (action === 'overdraft') {
+      $('lblPeriodCloseTarget').textContent = 'Hangi Ek Hesap Borcu Kapatılsın?';
+      const ods = X.getOverdraftAccounts().filter((o) => Number(o.quantity) > 0.01);
+      if (!ods.length) {
+        targetSel.innerHTML = `<option value="">(Aktif eksi bakiyeli Ek Hesap yok)</option>`;
+      } else {
+        targetSel.innerHTML = ods.map((o) =>
+          `<option value="${o.id}">🔻 ${escapeHtml(o.name)} (Eksi: -${C.format(o.quantity, o.currency || base)})</option>`
+        ).join('');
+      }
+    }
+    updatePeriodCloseConvertHint();
+  }
+
+  function openPeriodCloseModal() {
+    const txs = S.getLocalTransactions();
+    const base = C.getBaseCurrency();
+    const sum = A.summarizeMonth(txs, currentYm, base);
+    const range = A.getPeriodRange(currentYm);
+    const nextYm = A.shiftMonthKey(currentYm, 1);
+    const nextRange = A.getPeriodRange(nextYm);
+    const nw = X.computeNetWorth(txs, base);
+
+    $('periodCloseTitle').textContent = `📦 ${range.shortLabel} Dönemini Kapat`;
+
+    const unpaidList = sum.items
+      .filter((t) => t.type === 'expense' && !t.is_paid)
+      .sort((a, b) => a.due_date.localeCompare(b.due_date));
+
+    $('periodCloseSummaryBox').innerHTML = `
+      <div style="font-weight:800; font-size:13.5px; margin-bottom:5px;">${escapeHtml(range.fullLabel)}</div>
+      <div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:6px; font-size:12px;">
+        <span>Gelir: <strong class="num" style="color:var(--income-color);">${C.format(sum.totalIncome, base)}</strong></span>
+        <span>Ödenen: <strong class="num">${C.format(sum.paidExpense, base)}</strong></span>
+        <span>Dönem Neti: <strong class="num" style="color:${sum.remainingIncome >= 0 ? 'var(--primary)' : 'var(--danger)'};">${sum.remainingIncome >= 0 ? '+' : ''}${C.format(sum.remainingIncome, base)}</strong></span>
+      </div>
+      ${nw.totalOverdraftDebt > 0.01 ? `<div class="hint-text" style="margin:5px 0 0; color:var(--expense-color); font-weight:700;">🔻 Aktif Ek Hesap eksi bakiyeniz: -${C.format(nw.totalOverdraftDebt, base)}</div>` : ''}
+    `;
+
+    if (unpaidList.length) {
+      $('periodCloseUnpaidWrap').style.display = 'block';
+      $('lblPeriodCloseUnpaidCnt').textContent = `${unpaidList.length} kayıt`;
+      $('periodCloseUnpaidList').innerHTML = unpaidList.map((t) => {
+        const dt = `${t.due_date.slice(8, 10)}.${t.due_date.slice(5, 7)}`;
+        return `
+          <label class="period-close-unpaid-item">
+            <span style="display:flex; align-items:center; gap:7px; min-width:0; flex:1;">
+              <input type="checkbox" data-pc-carry-id="${t.id}" checked style="width:15px; height:15px; accent-color:var(--primary);" />
+              <span style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis;"><strong>${escapeHtml(t.title)}</strong> <small style="color:var(--text-muted);">(${dt})</small></span>
+            </span>
+            <strong class="num" style="color:var(--expense-color); white-space:nowrap;">${C.format(t.amount, t.currency)}</strong>
+          </label>
+        `;
+      }).join('');
+    } else {
+      $('periodCloseUnpaidWrap').style.display = 'none';
+      $('periodCloseUnpaidList').innerHTML = '';
+    }
+
+    const cashSurplus = Number((sum.totalIncome - sum.paidExpense).toFixed(2));
+    const suggestedAmt = sum.remainingIncome > 0 ? sum.remainingIncome : (cashSurplus > 0 ? cashSurplus : 0);
+    const hasOds = nw.totalOverdraftDebt > 0.01;
+    const hasAssets = X.getAssets().some((a) => a.asset_type !== 'overdraft');
+    const hasGoals = S.getLocalGoals().length > 0;
+
+    if (suggestedAmt > 0.01) {
+      if (hasOds) $('periodCloseAction').value = 'overdraft';
+      else if (hasAssets) $('periodCloseAction').value = 'asset';
+      else if (hasGoals) $('periodCloseAction').value = 'goal';
+      else $('periodCloseAction').value = 'rollover';
+      $('periodCloseAmount').value = Number(suggestedAmt).toFixed(2);
+    } else if (sum.remainingIncome < -0.01) {
+      $('periodCloseAction').value = 'rollover';
+      $('periodCloseAmount').value = Number(Math.abs(sum.remainingIncome)).toFixed(2);
+    } else {
+      $('periodCloseAction').value = 'none';
+      $('periodCloseAmount').value = '0';
+    }
+
+    $('periodCloseJumpNext').checked = true;
+    $('btnConfirmPeriodClose').textContent = `✓ Dönemi Kapat (${nextRange.shortLabel})`;
+    syncPeriodCloseTargetUI();
+    $('periodCloseModal').classList.add('open');
   }
 
   function openOverdraftActionModal(assetId, mode = 'repay') {
@@ -2563,15 +2856,113 @@
     $('csvNewCardBox').style.display = isNewCard ? 'block' : 'none';
     $('csvStatementSummaryBox').style.display = isStmtMode ? 'block' : 'none';
 
+    const hasNextInQueue = csvImportQueue.length > 1 && (csvQueueIndex + 1 < csvImportQueue.length);
+    const qSuffix = hasNextInQueue ? ` & Sonrakine Geç (${csvQueueIndex + 2}/${csvImportQueue.length})` : '';
     if (isStmtMode && isNewCard) {
-      $('btnConfirmCsvImport').textContent = '✓ Yeni Kartı Ekle ve Ekstreyi Aktar';
+      $('btnConfirmCsvImport').textContent = `✓ Yeni Kartı Ekle ve Ekstreyi Aktar${qSuffix}`;
     } else if (isStmtMode) {
-      $('btnConfirmCsvImport').textContent = '✓ Ekstreyi Tek Gider Olarak Aktar';
+      $('btnConfirmCsvImport').textContent = `✓ Ekstreyi Aktar${qSuffix}`;
     } else if (isNewCard) {
-      $('btnConfirmCsvImport').textContent = '✓ Yeni Kartı Ekle ve Satırları Aktar';
+      $('btnConfirmCsvImport').textContent = `✓ Yeni Kartı Ekle ve Satırları Aktar${qSuffix}`;
     } else {
-      $('btnConfirmCsvImport').textContent = '✓ Seçilen Satırları Ayrı Ayrı Aktar';
+      $('btnConfirmCsvImport').textContent = `✓ Seçilen Satırları Aktar${qSuffix}`;
     }
+  }
+
+  function renderCsvQueueBar() {
+    const bar = $('csvQueueBar');
+    if (!bar) return;
+    if (csvImportQueue.length <= 1) {
+      bar.style.display = 'none';
+      return;
+    }
+    const curFile = csvImportQueue[csvQueueIndex];
+    const pct = Math.round(((csvQueueIndex + 1) / csvImportQueue.length) * 100);
+    bar.style.display = 'block';
+    $('lblCsvQueueText').textContent = `📚 Ekstre Kuyruğu: ${csvQueueIndex + 1} / ${csvImportQueue.length} · ${curFile ? curFile.name : ''}`;
+    if ($('csvQueueProgressFill')) $('csvQueueProgressFill').style.width = `${pct}%`;
+  }
+
+  async function loadStatementFileIntoModal(file) {
+    if (!file) return false;
+    delete $('csvStmtAmount').dataset.userEdited;
+    const extName = (file.name.split('.').pop() || '').toLowerCase();
+
+    startGlobalLoading(csvImportQueue.length > 1
+      ? `Ekstre okunuyor (${csvQueueIndex + 1}/${csvImportQueue.length})...`
+      : 'Ekstre okunuyor...');
+    try {
+      if (extName === 'pdf') {
+        updateGlobalLoading(35, `PDF okunuyor: ${file.name}`);
+        let parsed;
+        try {
+          parsed = await X.parsePdfStatementFile(file, { docTypeHint: 'auto' });
+        } catch (pdfErr) {
+          if (pdfErr && (pdfErr.name === 'PasswordException' || String(pdfErr.message || '').toLowerCase().includes('password'))) {
+            const pwd = prompt(`"${file.name}" şifre korumalı. Lütfen PDF şifresini girin:`);
+            if (!pwd) return false;
+            parsed = await X.parsePdfStatementFile(file, { docTypeHint: 'auto', password: pwd });
+          } else {
+            throw pdfErr;
+          }
+        }
+        const bankLbl = parsed.bankName ? `${parsed.bankName} · ` : '';
+        const docLbl = parsed.docType === 'card' ? 'Kredi Kartı' : 'Vadesiz Hesap';
+        const skipTxt = parsed.skippedPointsCount ? ` · ${parsed.skippedPointsCount} puan satırı elendi` : '';
+        applyParsedStatement(parsed, `✅ ${bankLbl}${docLbl} PDF okundu (${parsed.numPages} sayfa · ${parsed.dataRows.length} işlem${skipTxt}).`);
+      } else if (extName === 'html' || extName === 'htm') {
+        updateGlobalLoading(40, 'HTML ekstre okunuyor...');
+        const text = await X.readFileSmartEncoding(file);
+        const parsed = X.parseHtmlStatementText(text);
+        const bankLbl = parsed.bankName ? `${parsed.bankName} · ` : '';
+        const skipTxt = parsed.skippedPointsCount ? ` · ${parsed.skippedPointsCount} puan/0 TL satırı elendi` : '';
+        applyParsedStatement(parsed, `✅ ${bankLbl}HTML ekstre okundu (${parsed.dataRows.length} işlem${skipTxt}).`);
+      } else if (extName === 'xlsx' || extName === 'xls') {
+        updateGlobalLoading(40, 'Excel okunuyor...');
+        const parsed = await X.parseExcelStatementFile(file);
+        applyParsedStatement(parsed, `✅ Excel okundu (${parsed.dataRows.length} satır). Sütunları kontrol edip aktarabilirsiniz.`);
+      } else {
+        const text = await X.readFileSmartEncoding(file);
+        $('txtPasteCsv').value = text.slice(0, 2000);
+        loadCsvRawText(text);
+      }
+      renderCsvQueueBar();
+      const sheet = $('csvImportModal')?.querySelector('.modal-sheet');
+      if (sheet) sheet.scrollTop = 0;
+      return true;
+    } catch (err) {
+      alert(`"${file.name}" okuma hatası: ` + (err.message || err));
+      return false;
+    } finally {
+      stopGlobalLoading();
+    }
+  }
+
+  async function advanceCsvQueueAfterAction(wasImported = true) {
+    if (wasImported) csvQueueImportedCount++;
+    if (csvImportQueue.length > 1 && csvQueueIndex + 1 < csvImportQueue.length) {
+      csvQueueIndex++;
+      renderCsvQueueBar();
+      const ok = await loadStatementFileIntoModal(csvImportQueue[csvQueueIndex]);
+      if (!ok) {
+        await advanceCsvQueueAfterAction(false);
+      }
+      return true;
+    }
+    const totalQ = csvImportQueue.length;
+    const importedQ = csvQueueImportedCount;
+    csvImportQueue = [];
+    csvQueueIndex = 0;
+    csvQueueImportedCount = 0;
+    if ($('csvQueueBar')) $('csvQueueBar').style.display = 'none';
+    if (totalQ > 1) {
+      $('csvImportModal').classList.remove('open');
+      switchView('home');
+      renderAll();
+      showToast(`✅ Çoklu aktarım tamamlandı: ${importedQ}/${totalQ} ekstre aktarıldı!`);
+      return true;
+    }
+    return false;
   }
 
   function openCsvImportModal() {
@@ -2580,6 +2971,10 @@
     csvPreviewChecked = [];
     csvPreviewFilter = 'all';
     csvAllowDuplicateOnce = false;
+    csvImportQueue = [];
+    csvQueueIndex = 0;
+    csvQueueImportedCount = 0;
+    if ($('csvQueueBar')) $('csvQueueBar').style.display = 'none';
     if ($('csvDuplicateBanner')) $('csvDuplicateBanner').style.display = 'none';
     $('txtPasteCsv').value = '';
     $('fileStatementCsv').value = '';
@@ -3300,6 +3695,15 @@
 
     // 1) 5 Yıla Kadar Projeksiyon
     const proj = A.getProjection(txs, currentYm, projectionMonths, base, excludeCard);
+    const projNoteEl = $('lblProjectionStmtNote');
+    if (projNoteEl) {
+      if (proj.totalProjectedStmtInst > 0.01) {
+        projNoteEl.textContent = `📑 Ekstrelerden okunan devam eden kart taksitleri (${C.format(proj.totalProjectedStmtInst, base)}) gelecek ayların projeksiyonuna otomatik eklendi.`;
+        projNoteEl.style.display = 'block';
+      } else {
+        projNoteEl.style.display = 'none';
+      }
+    }
     if (chart12Instance) chart12Instance.destroy();
     if (window.Chart) {
       chart12Instance = new window.Chart($('chart12Months'), {
@@ -3376,6 +3780,216 @@
         <td class="num" style="color:var(--primary);">${C.formatCompact(r.realIncome, base)}</td>
       </tr>
     `).join('');
+
+    // 5) Abonelik & Zam Dedektörü
+    renderSubscriptionsDetectorSection(rawTxs, base);
+
+    // 6) Yıllık Finans Karnesi (12 Aylık Özet + Etiket Maliyetleri)
+    renderAnnualReportSection(txs, base, excludeCard, analyticsDateMode);
+  }
+
+  function renderSubscriptionsDetectorSection(rawTxs, base) {
+    const container = $('subscriptionsDetectorContainer');
+    const pill = $('lblSubsDetectorPill');
+    if (!container) return;
+
+    const sub = A.detectSubscriptionsAndHikes(rawTxs, base);
+    if (pill) {
+      pill.textContent = sub.hikedCount > 0
+        ? `🔺 ${sub.hikedCount} zam tespit edildi`
+        : `${sub.items.length} abonelik`;
+      pill.className = sub.hikedCount > 0 ? 'pill pill-danger' : 'pill pill-info';
+    }
+
+    if (!sub.items.length) {
+      container.innerHTML = `<div class="hint-text" style="margin:0;">Henüz tekrarlayan abonelik tespit edilmedi. Birden fazla aya ait ekstre aktardığınızda dijital platform, GSM, internet ve üyelik ücretleri ile gizli zamlar burada otomatik listelenir.</div>`;
+      return;
+    }
+
+    container.innerHTML = `
+      <div class="sub-kpi-row">
+        <div class="sub-kpi">
+          <div class="s-lbl">Aylık Toplam</div>
+          <div class="s-val num num-mask" style="color:var(--expense-color);">${C.formatCompact(sub.monthlyTotal, base)}</div>
+        </div>
+        <div class="sub-kpi">
+          <div class="s-lbl">Yıllık Maliyet</div>
+          <div class="s-val num num-mask" style="color:var(--expense-color);">${C.formatCompact(sub.annualTotal, base)}</div>
+        </div>
+        <div class="sub-kpi">
+          <div class="s-lbl">Zam Uyarısı</div>
+          <div class="s-val num" style="color:${sub.hikedCount > 0 ? 'var(--danger)' : 'var(--primary)'};">${sub.hikedCount > 0 ? `🔺 ${sub.hikedCount}` : '0 ✓'}</div>
+        </div>
+      </div>
+      ${sub.items.slice(0, 12).map((item) => {
+        const badgeHtml = item.isHiked
+          ? `<span class="sub-hike-badge">🔺 Zam: ${C.formatCompact(item.prevAmount, base)} → ${C.formatCompact(item.latestAmount, base)} (+%${item.hikePct})</span>`
+          : item.isDropped
+            ? `<span class="sub-drop-badge">↘ İndirim: %${Math.abs(item.hikePct)}</span>`
+            : '';
+        return `
+          <div class="sub-item-row ${item.isHiked ? 'hiked' : ''}">
+            <div style="min-width:0; flex:1;">
+              <div style="font-weight:800; font-size:13px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(item.title)}</div>
+              <div style="display:flex; gap:5px; align-items:center; flex-wrap:wrap; margin-top:3px; font-size:11px; color:var(--text-muted);">
+                <span>${escapeHtml(item.category)}</span>
+                <span>· ${item.monthsCount} ${item.monthsCount > 1 ? 'ayda görüldü' : 'kayıt'}</span>
+                ${badgeHtml}
+              </div>
+            </div>
+            <div style="text-align:right; flex-shrink:0;">
+              <div class="num num-mask" style="font-weight:900; font-size:13.5px; color:var(--expense-color);">${C.format(item.latestAmount, base)}<small style="font-weight:600; color:var(--text-muted);">/ay</small></div>
+              <div class="num num-mask" style="font-size:10.5px; color:var(--text-muted);">Yıllık: ${C.formatCompact(item.annualCost, base)}</div>
+            </div>
+          </div>
+        `;
+      }).join('')}
+    `;
+  }
+
+  function renderAnnualReportSection(txs, base, excludeCard, analyticsDateMode) {
+    const container = $('annualReportContainer');
+    const yearSel = $('selAnnualReportYear');
+    if (!container || !yearSel) return;
+
+    const years = A.getAvailableReportYears(txs);
+    if (!years.includes(annualReportYear)) {
+      annualReportYear = years[0] || Number(currentYm.slice(0, 4));
+    }
+    yearSel.innerHTML = years.map((y) => `<option value="${y}" ${y === annualReportYear ? 'selected' : ''}>${y} Yılı</option>`).join('');
+
+    const rep = A.getAnnualReport(txs, annualReportYear, base, excludeCard);
+    if ($('lblAnnualReportSub')) {
+      const modeLbl = analyticsDateMode === 'spend' ? 'Harcama Tarihine Göre' : 'Ödeme Tarihine Göre';
+      $('lblAnnualReportSub').textContent = `${rep.year} yılı boyunca ${rep.activeMonths} aktif dönemin gelir, gider, kategori & etiket toplamları (${modeLbl}).`;
+    }
+
+    const peakBadge = rep.peakExpenseMonth
+      ? `<span class="annual-badge">🔥 En Yüksek Harcama: <strong>${escapeHtml(rep.peakExpenseMonth.label)}</strong> (<span class="num num-mask">${C.formatCompact(rep.peakExpenseMonth.expense, base)}</span>)</span>`
+      : '';
+    const avgBadge = `<span class="annual-badge">📊 Aylık Ort. Gider: <strong class="num num-mask">${C.formatCompact(rep.avgMonthlyExpense, base)}</strong></span>`;
+    const bestSavBadge = rep.bestSavingsMonth && rep.bestSavingsMonth.net > 0
+      ? `<span class="annual-badge">🌟 En Tasarruflu Ay: <strong>${escapeHtml(rep.bestSavingsMonth.label)}</strong> (+<span class="num num-mask">${C.formatCompact(rep.bestSavingsMonth.net, base)}</span>)</span>`
+      : '';
+
+    const visibleCats = annualShowAllCats ? rep.categories : rep.categories.slice(0, 6);
+    const catsHtml = rep.categories.length
+      ? `
+        <div style="display:flex; justify-content:space-between; align-items:center; margin:8px 0 6px;">
+          <strong style="font-size:13px;">📂 Yıllık Kategori Harcamaları (${rep.categories.length})</strong>
+          ${rep.categories.length > 6 ? `<button type="button" id="btnToggleAnnualCats" class="btn btn-secondary btn-sm" style="padding:3px 9px; font-size:11px;">${annualShowAllCats ? 'İlk 6 Kategori' : `Tümünü Gör (${rep.categories.length})`}</button>` : ''}
+        </div>
+        ${visibleCats.map((c) => `
+          <div class="cat-row" style="padding:6px 0;">
+            <div class="cat-row-top" style="font-size:12.5px;">
+              <span><span style="color:${c.color}">●</span> <strong>${escapeHtml(c.name)}</strong> <small style="color:var(--text-muted)">(%${c.share.toFixed(1)} · ort. ${C.formatCompact(c.monthlyAvg, base)}/ay)</small></span>
+              <strong class="num num-mask">${C.format(c.amount, base)}</strong>
+            </div>
+            <div class="cat-bar-bg"><div class="cat-bar-fg" style="width:${c.share}%; background:${c.color}"></div></div>
+          </div>
+        `).join('')}
+      `
+      : `<div class="hint-text" style="margin:8px 0;">${rep.year} yılı için gider kaydı bulunamadı.</div>`;
+
+    const tagsHtml = rep.tags && rep.tags.length
+      ? `
+        <div style="margin-top:12px; padding-top:10px; border-top:1px dashed var(--border);">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+            <strong style="font-size:13px;">🏷️ Etiket Bazlı Yıllık Maliyet Karnesi (${rep.tags.length})</strong>
+            <span class="hint-text" style="margin:0; font-size:11px;">Filtrelemek için dokunun</span>
+          </div>
+          ${rep.tags.map((tg) => `
+            <div class="cat-row annual-tag-row" data-annual-tag="${escapeHtml(tg.key)}">
+              <div class="cat-row-top" style="font-size:12.5px;">
+                <span><strong>#${escapeHtml(tg.name)}</strong> <small style="color:var(--text-muted)">(${tg.count} işlem · %${tg.share.toFixed(1)} · ort. ${C.formatCompact(tg.monthlyAvg, base)}/ay)</small></span>
+                <strong class="num num-mask" style="color:var(--expense-color);">${C.format(tg.amount, base)}</strong>
+              </div>
+              <div class="cat-bar-bg"><div class="cat-bar-fg" style="width:${Math.min(100, tg.share)}%; background:var(--info);"></div></div>
+            </div>
+          `).join('')}
+        </div>
+      `
+      : `
+        <div style="margin-top:10px; padding-top:8px; border-top:1px dashed var(--border);">
+          <strong style="font-size:12.5px;">🏷️ Etiket Bazlı Yıllık Maliyet Karnesi</strong>
+          <div class="hint-text" style="margin:3px 0 0;">Kayıtlara veya ekstrelere <strong>#ev</strong>, <strong>#araç</strong>, <strong>#okul</strong>, <strong>#ortak</strong> etiketleri eklediğinizde yıllık toplam maliyetleri burada otomatik toplanır.</div>
+        </div>
+      `;
+
+    const monthsTableHtml = `
+      <div style="margin-top:12px;">
+        <strong style="display:block; font-size:13px; margin-bottom:6px;">📅 12 Aylık Gelir / Gider / Net Karne</strong>
+        <div style="overflow-x:auto;">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Dönem</th>
+                <th class="num">Gelir</th>
+                <th class="num">Gider</th>
+                <th class="num">Net</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${rep.months.map((m) => {
+                const isPeak = rep.peakExpenseMonth && rep.peakExpenseMonth.ym === m.ym && m.expense > 0;
+                const rowStyle = !m.hasData ? 'opacity:0.52;' : (isPeak ? 'background:var(--expense-soft);' : '');
+                return `
+                  <tr style="${rowStyle}">
+                    <td><strong>${escapeHtml(m.label)}</strong>${isPeak ? ' <span class="pill pill-danger" style="font-size:9.5px; padding:1px 5px;">Zirve</span>' : ''}</td>
+                    <td class="num num-mask" style="color:var(--income-color);">${m.income > 0 ? C.formatCompact(m.income, base) : '—'}</td>
+                    <td class="num num-mask" style="color:var(--expense-color);">${m.expense > 0 ? C.formatCompact(m.expense, base) : '—'}</td>
+                    <td class="num num-mask" style="font-weight:800; color:${m.net >= 0 ? 'var(--primary)' : 'var(--danger)'};">${m.hasData ? ((m.net >= 0 ? '+' : '') + C.formatCompact(m.net, base)) : '—'}</td>
+                  </tr>
+                `;
+              }).join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
+
+    container.innerHTML = `
+      <div class="annual-kpi-grid">
+        <div class="annual-kpi">
+          <div class="a-lbl">Yıllık Toplam Gelir</div>
+          <div class="a-val num num-mask" style="color:var(--income-color);">${C.formatCompact(rep.totalIncome, base)}</div>
+        </div>
+        <div class="annual-kpi">
+          <div class="a-lbl">Yıllık Toplam Gider</div>
+          <div class="a-val num num-mask" style="color:var(--expense-color);">${C.formatCompact(rep.totalExpense, base)}</div>
+        </div>
+        <div class="annual-kpi">
+          <div class="a-lbl">Yıllık Net Birikim</div>
+          <div class="a-val num num-mask" style="color:${rep.net >= 0 ? 'var(--primary)' : 'var(--danger)'};">${rep.net >= 0 ? '+' : ''}${C.formatCompact(rep.net, base)}</div>
+        </div>
+        <div class="annual-kpi">
+          <div class="a-lbl">Tasarruf Oranı</div>
+          <div class="a-val num" style="color:${rep.savingsRate >= 0 ? 'var(--primary)' : 'var(--danger)'};">%${rep.savingsRate}</div>
+        </div>
+      </div>
+      <div class="annual-highlights">
+        ${peakBadge}${avgBadge}${bestSavBadge}
+      </div>
+      ${catsHtml}
+      ${tagsHtml}
+      ${monthsTableHtml}
+    `;
+
+    if ($('btnToggleAnnualCats')) {
+      $('btnToggleAnnualCats').onclick = () => {
+        annualShowAllCats = !annualShowAllCats;
+        renderAnnualReportSection(txs, base, excludeCard, analyticsDateMode);
+      };
+    }
+
+    container.querySelectorAll('[data-annual-tag]').forEach((row) => {
+      row.addEventListener('click', () => {
+        const key = row.dataset.annualTag;
+        analyticsTagFilter = analyticsTagFilter === key ? 'all' : key;
+        renderAnalytics();
+        showToast(analyticsTagFilter === 'all' ? 'Etiket filtresi temizlendi' : `#${key} etiketiyle filtrelendi`);
+      });
+    });
   }
 
   // ==================== 4. BİRİKİM, FİNANS TESTİ & DENGE YOLCULUĞU ====================
@@ -5495,53 +6109,40 @@
     });
 
     $('fileStatementCsv').addEventListener('change', async (e) => {
-      const file = e.target.files[0];
-      if (!file) return;
-      delete $('csvStmtAmount').dataset.userEdited;
-      const extName = (file.name.split('.').pop() || '').toLowerCase();
+      const files = Array.from(e.target.files || []);
+      e.target.value = '';
+      if (!files.length) return;
 
-      startGlobalLoading('Ekstre okunuyor...');
-      try {
-        if (extName === 'pdf') {
-          updateGlobalLoading(35, 'PDF cihazınızda okunuyor...');
-          let parsed;
-          try {
-            parsed = await X.parsePdfStatementFile(file, { docTypeHint: 'auto' });
-          } catch (pdfErr) {
-            if (pdfErr && (pdfErr.name === 'PasswordException' || String(pdfErr.message || '').toLowerCase().includes('password'))) {
-              const pwd = prompt('Bu banka PDF ekstresi şifre korumalı. Lütfen PDF şifresini girin:');
-              if (!pwd) return;
-              parsed = await X.parsePdfStatementFile(file, { docTypeHint: 'auto', password: pwd });
-            } else {
-              throw pdfErr;
-            }
-          }
-          const bankLbl = parsed.bankName ? `${parsed.bankName} · ` : '';
-          const docLbl = parsed.docType === 'card' ? 'Kredi Kartı' : 'Vadesiz Hesap';
-          const skipTxt = parsed.skippedPointsCount ? ` · ${parsed.skippedPointsCount} puan satırı elendi` : '';
-          applyParsedStatement(parsed, `✅ ${bankLbl}${docLbl} PDF okundu (${parsed.numPages} sayfa · ${parsed.dataRows.length} işlem${skipTxt}).`);
-        } else if (extName === 'html' || extName === 'htm') {
-          showToast('HTML ekstre okunuyor...');
-          const text = await X.readFileSmartEncoding(file);
-          const parsed = X.parseHtmlStatementText(text);
-          const bankLbl = parsed.bankName ? `${parsed.bankName} · ` : '';
-          const skipTxt = parsed.skippedPointsCount ? ` · ${parsed.skippedPointsCount} puan/0 TL satırı elendi` : '';
-          applyParsedStatement(parsed, `✅ ${bankLbl}HTML ekstre okundu (${parsed.dataRows.length} işlem${skipTxt}).`);
-        } else if (extName === 'xlsx' || extName === 'xls') {
-          showToast('Excel dosyası cihazınızda okunuyor...');
-          const parsed = await X.parseExcelStatementFile(file);
-          applyParsedStatement(parsed, `✅ Excel okundu (${parsed.dataRows.length} satır). Sütunları kontrol edip aktarabilirsiniz.`);
-        } else {
-          const text = await X.readFileSmartEncoding(file);
-          $('txtPasteCsv').value = text.slice(0, 2000);
-          loadCsvRawText(text);
-        }
-      } catch (err) {
-        alert('Ekstre okuma hatası: ' + (err.message || err));
-      } finally {
-        stopGlobalLoading();
-        e.target.value = '';
+      if (files.length > 1) {
+        csvImportQueue = files;
+        csvQueueIndex = 0;
+        csvQueueImportedCount = 0;
+        renderCsvQueueBar();
+        showToast(`📚 ${files.length} ekstre sıraya alındı — ilki açılıyor`);
+        const ok = await loadStatementFileIntoModal(csvImportQueue[0]);
+        if (!ok) await advanceCsvQueueAfterAction(false);
+      } else {
+        csvImportQueue = [];
+        csvQueueIndex = 0;
+        csvQueueImportedCount = 0;
+        renderCsvQueueBar();
+        await loadStatementFileIntoModal(files[0]);
       }
+    });
+
+    $('btnCsvQueueSkip').addEventListener('click', async () => {
+      if (csvImportQueue.length <= 1) return;
+      showToast('Dosya atlandı, sonraki ekstre yükleniyor...');
+      await advanceCsvQueueAfterAction(false);
+    });
+
+    $('btnCsvQueueCancel').addEventListener('click', () => {
+      csvImportQueue = [];
+      csvQueueIndex = 0;
+      csvQueueImportedCount = 0;
+      renderCsvQueueBar();
+      syncCsvImportModeUI();
+      showToast('Çoklu aktarım kuyruğu iptal edildi');
     });
 
     $('selPdfDocType').addEventListener('change', () => {
@@ -5733,16 +6334,18 @@
             savedId = newTx.id;
           }
 
-          // Ekstrenin son ödeme ayına otomatik geç ve harcama çekmecesini aç
           currentYm = A.getCurrentPeriodYm(stmtDueDate);
           homeSubTab = 'tx';
           txScope = 'month';
           syncHomeSubTabs();
           syncTxScopeButtons();
           expandedStatementIds.add(savedId);
-          $('csvImportModal').classList.remove('open');
-          switchView('home');
           showToast(`${cardToastPrefix}Ekstre borcu (${C.format(stmtAmount, C.getBaseCurrency())}) ve ${statementItems.length} harcama aktarıldı!`);
+          const handledByQueue = await advanceCsvQueueAfterAction(true);
+          if (!handledByQueue) {
+            $('csvImportModal').classList.remove('open');
+            switchView('home');
+          }
         } else {
           const chosen = selectedRows.map((tx) => {
             const cleanTx = { ...tx, card_id: payMethod === 'card' ? resolvedCardId : null };
@@ -5754,9 +6357,12 @@
           });
           showToast('Ekstre satırları aktarılıyor...');
           const res = await S.importActiveGroupData({ transactions: chosen });
-          $('csvImportModal').classList.remove('open');
-          renderAll();
           showToast(`${cardToastPrefix}${res.txCount} ekstre kaydı aktarıldı!`);
+          const handledByQueue = await advanceCsvQueueAfterAction(true);
+          if (!handledByQueue) {
+            $('csvImportModal').classList.remove('open');
+            renderAll();
+          }
         }
       } catch (err) {
         alert('Ekstre aktarım hatası: ' + (err && err.message ? err.message : err));
@@ -5852,6 +6458,125 @@
     $('btnExportPdfTop').addEventListener('click', doPdf);
     $('btnExportCsv').addEventListener('click', doCsv);
     $('btnExportCsvTop').addEventListener('click', doCsv);
+
+    const doIcsExport = () => {
+      const cnt = E.exportICS(S.getLocalTransactions());
+      if (cnt > 0) {
+        showToast(`${cnt} ödeme & kart hatırlatıcısı (.ics) hazırlandı`);
+      }
+    };
+    $('btnExportIcsCal').addEventListener('click', doIcsExport);
+    $('btnExportIcsCards').addEventListener('click', doIcsExport);
+    $('btnExportIcsSettings').addEventListener('click', doIcsExport);
+
+    $('selAnnualReportYear').addEventListener('change', (e) => {
+      annualReportYear = parseInt(e.target.value, 10) || Number(currentYm.slice(0, 4));
+      annualShowAllCats = false;
+      renderAnalytics();
+    });
+
+    // Dönem Kapatma & Birikime Aktarma Asistanı
+    $('btnOpenPeriodClose').addEventListener('click', openPeriodCloseModal);
+    $('periodCloseAction').addEventListener('change', syncPeriodCloseTargetUI);
+    $('periodCloseTarget').addEventListener('change', updatePeriodCloseConvertHint);
+    $('periodCloseAmount').addEventListener('input', updatePeriodCloseConvertHint);
+
+    $('periodCloseForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const base = C.getBaseCurrency();
+      const nextYm = A.shiftMonthKey(currentYm, 1);
+      const nextStart = A.getPeriodRange(nextYm).start;
+      const allTxs = S.getLocalTransactions();
+
+      const carryIds = Array.from($('periodCloseUnpaidList').querySelectorAll('[data-pc-carry-id]:checked'))
+        .map((chk) => chk.dataset.pcCarryId);
+      const action = $('periodCloseAction').value;
+      const targetId = $('periodCloseTarget').value;
+      const transferAmt = parseFloat(String($('periodCloseAmount').value || '0').replace(',', '.')) || 0;
+      const jumpNext = Boolean($('periodCloseJumpNext').checked);
+
+      await runWithLoading('Dönem kapatılıyor...', async () => {
+        const summaryParts = [];
+
+        if (carryIds.length) {
+          const patches = carryIds.map((id) => {
+            const tx = allTxs.find((t) => t.id === id);
+            if (!tx) return null;
+            return { id, due_date: S.addMonthsSafe(tx.due_date, 1) };
+          }).filter(Boolean);
+          if (patches.length) {
+            await S.batchUpdateTransactions(patches);
+            summaryParts.push(`${patches.length} bekleyen kayıt sonraki döneme taşındı`);
+          }
+        }
+
+        if (action !== 'none' && transferAmt > 0.01) {
+          if (action === 'asset') {
+            if (targetId === '__NEW_CASH__') {
+              X.saveAsset({
+                name: 'Birikim Nakit',
+                asset_type: 'cash',
+                quantity: Number(transferAmt.toFixed(2)),
+                currency: base,
+                notes: `${A.formatMonthLabel(currentYm, false)} dönem sonu aktarımı`
+              });
+              summaryParts.push(`${C.format(transferAmt, base)} yeni Birikim Nakit varlığına eklendi`);
+            } else {
+              const a = X.getAssets().find((x) => x.id === targetId && x.asset_type !== 'overdraft');
+              if (a) {
+                const addQty = a.currency === base ? transferAmt : C.convert(transferAmt, base, a.currency);
+                X.saveAsset({ ...a, quantity: Number((Number(a.quantity || 0) + addQty).toFixed(4)) });
+                summaryParts.push(`${C.format(transferAmt, base)} → "${a.name}" varlığına eklendi`);
+              }
+            }
+          } else if (action === 'goal' && targetId) {
+            const g = S.getLocalGoals().find((x) => x.id === targetId);
+            if (g) {
+              const addAmt = g.currency === base ? transferAmt : C.convert(transferAmt, base, g.currency);
+              await S.saveGoal({ ...g, current_amount: Number((Number(g.current_amount || 0) + addAmt).toFixed(2)) });
+              summaryParts.push(`${C.format(transferAmt, base)} → "${g.title}" hedefine aktarıldı`);
+            }
+          } else if (action === 'overdraft' && targetId) {
+            const od = X.getOverdraftAccounts().find((o) => o.id === targetId);
+            if (od) {
+              const payAmt = (od.currency || base) === base ? transferAmt : C.convert(transferAmt, base, od.currency);
+              X.adjustOverdraftBalance(od.id, -payAmt);
+              summaryParts.push(`${C.format(transferAmt, base)} ile "${od.name}" eksi bakiyesi azaltıldı`);
+            }
+          } else if (action === 'rollover') {
+            const curSum = A.summarizeMonth(S.getLocalTransactions(), currentYm, base);
+            const isNegVal = curSum.remainingIncome < 0;
+            const rolloverTag = `[Devir:${currentYm}]`;
+            await S.addTransaction({
+              type: isNegVal ? 'expense' : 'income',
+              title: isNegVal ? `${A.formatMonthLabel(currentYm, false)} Devreden Eksi Bakiye` : `${A.formatMonthLabel(currentYm, false)} Devreden Kalan Bakiye`,
+              amount: Number(transferAmt.toFixed(2)),
+              currency: base,
+              category: isNegVal ? 'Diğer Gider' : 'Diğer Gelir',
+              subcategory: '',
+              due_date: nextStart,
+              payment_method: 'bank',
+              card_id: null,
+              recurrence: 'none',
+              installment_total: 1,
+              notes: `${rolloverTag} Dönem kapatma devri`,
+              is_paid: !isNegVal
+            });
+            summaryParts.push(`${C.format(transferAmt, base)} ${A.formatMonthLabel(nextYm, false)} dönemine devredildi`);
+          }
+        }
+
+        X.recordNetWorthSnapshot(S.getLocalTransactions(), base, true);
+        $('periodCloseModal').classList.remove('open');
+        if (jumpNext) {
+          currentYm = nextYm;
+          txScope = 'month';
+          syncTxScopeButtons();
+        }
+        renderAll();
+        showToast(summaryParts.length ? `✅ ${summaryParts.join(' · ')}` : 'Dönem kapatıldı');
+      }, $('btnConfirmPeriodClose'));
+    });
 
     $('btnExportJson').addEventListener('click', async () => {
       try {

@@ -2864,3 +2864,250 @@ body.compact-mode .tx-group-body {
   padding: 10px 11px;
   margin-bottom: 11px;
 }
+
+
+/* v3.9.17 + v3.9.18 Yıllık Finans Karnesi, Tahmini Kart Yükü, Abonelik Dedektörü, Çoklu Kuyruk & Dönem Kapatma */
+.annual-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+@media (min-width: 540px) {
+  .annual-kpi-grid {
+    grid-template-columns: repeat(4, 1fr);
+  }
+}
+
+.annual-kpi {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 9px 10px;
+}
+
+.annual-kpi .a-lbl {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+.annual-kpi .a-val {
+  font-size: 15px;
+  font-weight: 900;
+  margin-top: 3px;
+}
+
+.annual-highlights {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.annual-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 9px;
+  border-radius: 99px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.annual-tag-row {
+  cursor: pointer;
+  border-radius: 8px;
+  padding: 6px 6px !important;
+  transition: background 0.14s ease;
+}
+
+.annual-tag-row:hover {
+  background: var(--bg);
+}
+
+.next-load-card {
+  border-left: 4px solid var(--info);
+}
+
+.next-load-kpis {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 7px;
+  margin: 9px 0 10px;
+}
+
+.next-load-kpi {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 7px 8px;
+}
+
+.next-load-kpi .nl-lbl {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  font-weight: 700;
+}
+
+.next-load-kpi .nl-val {
+  font-size: 13.5px;
+  font-weight: 900;
+  margin-top: 2px;
+}
+
+.next-load-card-row {
+  padding: 8px 10px;
+  border-radius: 11px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  margin-bottom: 7px;
+}
+
+.next-load-items-box {
+  margin-top: 7px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.next-load-subrow {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+}
+
+.card-load-strip {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 13px;
+  margin-bottom: 10px;
+  border-radius: 14px;
+  background: var(--info-soft);
+  border: 1px solid rgba(59, 130, 246, 0.30);
+  border-left: 4px solid var(--info);
+  cursor: pointer;
+  transition: transform 0.12s ease;
+}
+
+.card-load-strip:active {
+  transform: scale(0.99);
+}
+
+.hero-od-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: -4px;
+  margin-bottom: 10px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.22);
+  color: #ffe4e6;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.hero-od-note:hover {
+  background: rgba(0, 0, 0, 0.34);
+}
+
+.sub-kpi-row {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 7px;
+  margin-bottom: 10px;
+}
+
+.sub-kpi {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 8px 9px;
+}
+
+.sub-kpi .s-lbl {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+.sub-kpi .s-val {
+  font-size: 14px;
+  font-weight: 900;
+  margin-top: 2px;
+}
+
+.sub-item-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 11px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  margin-bottom: 6px;
+}
+
+.sub-item-row.hiked {
+  border-color: rgba(239, 68, 68, 0.45);
+  background: rgba(239, 68, 68, 0.06);
+}
+
+.sub-hike-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 7px;
+  border-radius: 99px;
+  font-size: 10.5px;
+  font-weight: 800;
+  background: rgba(239, 68, 68, 0.14);
+  color: var(--danger);
+}
+
+.sub-drop-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 7px;
+  border-radius: 99px;
+  font-size: 10.5px;
+  font-weight: 800;
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+
+.csv-queue-bar {
+  margin-bottom: 8px;
+  padding: 9px 11px;
+  border-radius: 11px;
+  background: var(--info-soft);
+  border: 1px solid rgba(59, 130, 246, 0.35);
+  color: var(--text);
+}
+
+.period-close-unpaid-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  cursor: pointer;
+}
