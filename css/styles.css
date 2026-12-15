@@ -14,6 +14,12 @@
   --warning-soft: rgba(245, 158, 11, 0.14);
   --info: #3b82f6;
   --info-soft: rgba(59, 130, 246, 0.12);
+  --income-color: #1d4ed8;
+  --income-border: #2563eb;
+  --income-soft: rgba(29, 78, 216, 0.10);
+  --expense-color: #881337;
+  --expense-border: #9f1239;
+  --expense-soft: rgba(136, 19, 55, 0.10);
   --shadow: 0 4px 20px rgba(15, 23, 42, 0.06);
   --glass: rgba(255, 255, 255, 0.86);
   --radius: 18px;
@@ -38,6 +44,12 @@
   --warning-soft: rgba(251, 191, 36, 0.15);
   --info: #60a5fa;
   --info-soft: rgba(96, 165, 250, 0.15);
+  --income-color: #60a5fa;
+  --income-border: #3b82f6;
+  --income-soft: rgba(59, 130, 246, 0.18);
+  --expense-color: #f43f5e;
+  --expense-border: #be123c;
+  --expense-soft: rgba(190, 18, 60, 0.22);
   --shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
   --glass: rgba(17, 24, 39, 0.88);
 }
@@ -569,8 +581,8 @@ html, body {
 
 .tx-right { text-align: right; white-space: nowrap; }
 .tx-amount { font-weight: 800; font-size: 14.5px; }
-.tx-amount.income { color: var(--primary); }
-.tx-amount.expense { color: var(--text); }
+.tx-amount.income { color: var(--income-color); }
+.tx-amount.expense { color: var(--expense-color); }
 .tx-sub-amount { font-size: 11px; color: var(--text-muted); margin-top: 2px; }
 
 /* Credit Card Visual Card */
@@ -1645,13 +1657,13 @@ body.compact-mode .tx-group-body {
 }
 
 .tx-group-pill.income {
-  color: var(--primary);
-  background: var(--primary-soft);
+  color: var(--income-color);
+  background: var(--income-soft);
 }
 
 .tx-group-pill.expense {
-  color: var(--danger);
-  background: var(--danger-soft);
+  color: var(--expense-color);
+  background: var(--expense-soft);
 }
 
 .tx-group-pill.net-pos {
@@ -2505,4 +2517,148 @@ body.compact-mode .tx-group-body {
 .merchant-rule-icon-btn.danger:hover {
   border-color: var(--danger);
   background: rgba(239, 68, 68, 0.12);
+}
+
+
+/* v3.9.14 Gelir (Mavi) & Gider (Bordo) Net Görsel Ayrımı */
+.tx-card.tx-income {
+  border-left: 4px solid var(--income-border);
+}
+
+.tx-card.tx-expense {
+  border-left: 4px solid var(--expense-border);
+}
+
+.tx-card.tx-income .tx-check:not(.checked) {
+  border-color: var(--income-border);
+  background: var(--income-soft);
+  color: var(--income-color);
+  box-shadow: 0 2px 6px rgba(37, 99, 235, 0.18);
+}
+
+.tx-card.tx-expense .tx-check:not(.checked) {
+  border-color: var(--expense-border);
+  background: var(--expense-soft);
+  color: var(--expense-color);
+  box-shadow: 0 2px 6px rgba(136, 19, 55, 0.16);
+}
+
+.tx-card.tx-income .tx-title {
+  color: var(--income-color);
+}
+
+.tx-card.tx-expense .tx-title {
+  color: var(--text);
+}
+
+.tx-card.paid .tx-title {
+  color: var(--text-muted);
+}
+
+.merchant-rule-badge.income {
+  background: var(--income-soft);
+  color: var(--income-color);
+}
+
+.merchant-rule-badge.expense {
+  background: var(--expense-soft);
+  color: var(--expense-color);
+}
+
+/* Modal Alt Sabit Eylem Çubuğu (Masaüstünde alan değişince Kaydet butonu kaymaz) */
+.modal-sticky-actions {
+  position: sticky;
+  bottom: -18px;
+  display: flex;
+  gap: 8px;
+  margin: 14px -18px -18px;
+  padding: 12px 18px calc(14px + var(--safe-bottom));
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+  z-index: 5;
+}
+
+/* Küresel Üst Yükleme Barı & Durum Kapsülü */
+.global-progress-bar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3.5px;
+  z-index: 9999;
+  background: transparent;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.18s ease;
+}
+
+.global-progress-bar.active {
+  opacity: 1;
+}
+
+.global-progress-fill {
+  height: 100%;
+  width: 0%;
+  background: linear-gradient(90deg, var(--primary) 0%, #3b82f6 55%, var(--primary) 100%);
+  background-size: 200% 100%;
+  box-shadow: 0 0 10px rgba(16, 185, 129, 0.55);
+  transition: width 0.22s ease;
+  animation: progressShimmer 1.2s linear infinite;
+}
+
+@keyframes progressShimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
+.global-loading-pill {
+  position: fixed;
+  top: calc(10px + var(--safe-top));
+  left: 50%;
+  transform: translate(-50%, -18px);
+  z-index: 9998;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 14px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.92);
+  color: #ffffff;
+  font-size: 12.5px;
+  font-weight: 700;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.28);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.18s ease, transform 0.2s ease;
+}
+
+[data-theme="dark"] .global-loading-pill {
+  background: rgba(30, 41, 59, 0.96);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+}
+
+.global-loading-pill.active {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+
+.mini-spinner {
+  width: 14px;
+  height: 14px;
+  border: 2.2px solid rgba(255, 255, 255, 0.32);
+  border-top-color: #ffffff;
+  border-radius: 50%;
+  display: inline-block;
+  flex-shrink: 0;
+  animation: spin360 0.7s linear infinite;
+}
+
+@keyframes spin360 {
+  to { transform: rotate(360deg); }
+}
+
+.btn.is-loading {
+  opacity: 0.82;
+  pointer-events: none;
+  cursor: wait;
 }

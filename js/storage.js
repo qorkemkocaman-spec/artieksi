@@ -1967,7 +1967,7 @@ window.StorageService = (() => {
       if (normCards.length) await batchUpsert('credit_cards', normCards);
       if (normTxs.length) await batchUpsert('transactions', normTxs);
       if (normGoals.length) await batchUpsert('savings_goals', normGoals);
-      await pullFromCloud();
+      notifyChange();
     } else {
       notifyChange();
     }

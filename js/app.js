@@ -77,6 +77,91 @@
     toastTimer = setTimeout(() => el.classList.remove('show'), 2700);
   }
 
+  let globalLoadingDepth = 0;
+  let globalProgressVal = 0;
+  let globalProgressTicker = null;
+  let globalProgressHideTimer = null;
+
+  function startGlobalLoading(message = 'Kaydediliyor...') {
+    const bar = $('globalProgressBar');
+    const fill = $('globalProgressFill');
+    const pill = $('globalLoadingPill');
+    const txt = $('globalLoadingText');
+    if (globalProgressHideTimer) {
+      clearTimeout(globalProgressHideTimer);
+      globalProgressHideTimer = null;
+    }
+    globalLoadingDepth++;
+    if (txt && message) txt.textContent = message;
+    if (pill && message) pill.classList.add('active');
+    if (bar && fill) {
+      bar.classList.add('active');
+      if (globalLoadingDepth === 1) {
+        globalProgressVal = 18;
+        fill.style.width = `${globalProgressVal}%`;
+      }
+      if (!globalProgressTicker) {
+        globalProgressTicker = setInterval(() => {
+          if (globalProgressVal < 88) {
+            globalProgressVal = Math.min(88, globalProgressVal + Math.max(2, (90 - globalProgressVal) * 0.14));
+            if ($('globalProgressFill')) $('globalProgressFill').style.width = `${globalProgressVal.toFixed(0)}%`;
+          }
+        }, 180);
+      }
+    }
+  }
+
+  function updateGlobalLoading(pct, message = null) {
+    if (typeof pct === 'number' && !isNaN(pct)) {
+      globalProgressVal = Math.max(globalProgressVal, Math.min(96, pct));
+      if ($('globalProgressFill')) $('globalProgressFill').style.width = `${globalProgressVal}%`;
+    }
+    if (message && $('globalLoadingText')) $('globalLoadingText').textContent = message;
+  }
+
+  function stopGlobalLoading() {
+    globalLoadingDepth = Math.max(0, globalLoadingDepth - 1);
+    if (globalLoadingDepth > 0) return;
+    if (globalProgressTicker) {
+      clearInterval(globalProgressTicker);
+      globalProgressTicker = null;
+    }
+    const bar = $('globalProgressBar');
+    const fill = $('globalProgressFill');
+    const pill = $('globalLoadingPill');
+    if (fill) fill.style.width = '100%';
+    globalProgressHideTimer = setTimeout(() => {
+      if (bar) bar.classList.remove('active');
+      if (pill) pill.classList.remove('active');
+      if (fill) fill.style.width = '0%';
+      globalProgressVal = 0;
+    }, 240);
+  }
+
+  async function runWithLoading(message, asyncFn, btnEl = null) {
+    if (btnEl && btnEl.dataset.busy === '1') return;
+    let prevHtml = '';
+    if (btnEl) {
+      btnEl.dataset.busy = '1';
+      prevHtml = btnEl.innerHTML;
+      btnEl.disabled = true;
+      btnEl.classList.add('is-loading');
+      btnEl.innerHTML = `<span class="mini-spinner"></span> <span>${escapeHtml(message)}</span>`;
+    }
+    startGlobalLoading(message);
+    try {
+      return await asyncFn();
+    } finally {
+      stopGlobalLoading();
+      if (btnEl) {
+        delete btnEl.dataset.busy;
+        btnEl.disabled = false;
+        btnEl.classList.remove('is-loading');
+        btnEl.innerHTML = prevHtml;
+      }
+    }
+  }
+
 
   function showAuthMsg(text, kind = 'error') {
     const box = $('authMsgBox');
@@ -1085,7 +1170,7 @@
               ${instPill}${refPill}
             </div>
           </div>
-          <strong class="num num-mask" style="white-space:nowrap; color:${it.type === 'income' ? 'var(--primary)' : 'var(--danger)'};">
+          <strong class="num num-mask" style="white-space:nowrap; color:${it.type === 'income' ? 'var(--income-color)' : 'var(--expense-color)'};">
             ${it.type === 'income' ? '+' : '-'}${C.format(it.amount, tx.currency)}
           </strong>
         </div>
@@ -1233,7 +1318,7 @@
       : `<div class="tx-amount num num-mask ${tx.type}">${tx.type === 'income' ? '+' : '-'}${C.format(tx.amount, tx.currency)}</div>`;
 
     const cardHtml = `
-      <div class="tx-card ${tx.is_paid ? 'paid' : ''} ${isStmtOpen ? 'stmt-open' : ''}" data-id="${tx.id}" data-has-stmt="${hasStmt ? '1' : '0'}">
+      <div class="tx-card tx-${tx.type} ${tx.is_paid ? 'paid' : ''} ${isStmtOpen ? 'stmt-open' : ''}" data-id="${tx.id}" data-has-stmt="${hasStmt ? '1' : '0'}">
         ${leftControl}
         <div class="tx-info">
           <div class="tx-title">${escapeHtml(tx.title)}</div>
@@ -1302,7 +1387,12 @@
           periodShift: meta.periodShift
         });
 
-        await S.updateTransaction(txId, { notes: nextNotes });
+        startGlobalLoading('Kategori güncelleniyor...');
+        try {
+          await S.updateTransaction(txId, { notes: nextNotes });
+        } finally {
+          stopGlobalLoading();
+        }
         showToast(updatedCount > 1
           ? `Aynı işyerinden ${updatedCount} harcama → "${newCat}" güncellendi`
           : `Harcama kategorisi "${newCat}" olarak güncellendi`);
@@ -1362,8 +1452,16 @@
     container.querySelectorAll('[data-toggle]').forEach((btn) => {
       btn.addEventListener('click', async (ev) => {
         ev.stopPropagation();
-        await S.togglePaid(btn.dataset.toggle);
-        showToast('Ödeme durumu güncellendi');
+        if (btn.dataset.busy === '1') return;
+        btn.dataset.busy = '1';
+        startGlobalLoading('Durum güncelleniyor...');
+        try {
+          await S.togglePaid(btn.dataset.toggle);
+          showToast('Ödeme durumu güncellendi');
+        } finally {
+          delete btn.dataset.busy;
+          stopGlobalLoading();
+        }
       });
     });
 
@@ -2274,7 +2372,7 @@
               <span style="font-size:10.5px; color:var(--text-muted);">${t.installment_total > 1 ? `${t.installment_index}/${t.installment_total} Taksit` : ''}${kindTag}</span>
             </div>
           </div>
-          <strong class="num" style="color:${t.type === 'income' ? 'var(--primary)' : 'var(--danger)'}; white-space:nowrap; margin-top:2px;">${t.type === 'income' ? '+' : '-'}${C.format(t.amount, t.currency)}</strong>
+          <strong class="num" style="color:${t.type === 'income' ? 'var(--income-color)' : 'var(--expense-color)'}; white-space:nowrap; margin-top:2px;">${t.type === 'income' ? '+' : '-'}${C.format(t.amount, t.currency)}</strong>
         </div>
       `;
     }).join('');
@@ -2615,7 +2713,7 @@
       const list = byDate[iso] || [];
       const cEvents = cardEventsByDay[iso] || [];
       const dots = list.slice(0, 3).map((t) => {
-        const col = t.type === 'income' ? 'var(--info)' : (t.is_paid ? 'var(--primary)' : 'var(--danger)');
+        const col = t.type === 'income' ? 'var(--income-border)' : (t.is_paid ? 'var(--primary)' : 'var(--expense-border)');
         return `<span class="cal-dot" style="background:${col}"></span>`;
       });
       if (cEvents.length) dots.push(`<span class="cal-dot cutoff" style="background:var(--warning)"></span>`);
@@ -3325,6 +3423,19 @@
     infoEl.textContent = `Otomatik hesaplandı: ${count} taksit (${startVal} → ${endVal})`;
   }
 
+  function updatePendingMonthsLabels() {
+    const newTot = Math.min(60, Math.max(1, parseInt($('txPendingNewMonths')?.value, 10) || 12));
+    if ($('lblPendingNewMonthsInfo')) {
+      $('lblPendingNewMonthsInfo').textContent = newTot <= 1
+        ? '(Sadece bu ay)'
+        : `(Bu ay + sonraki ${newTot - 1} ay)`;
+    }
+    const extCnt = Math.min(60, Math.max(1, parseInt($('txPendingExtendMonths')?.value, 10) || 11));
+    if ($('lblPendingExtendTotal')) {
+      $('lblPendingExtendTotal').textContent = `(Bu ay + ${extCnt} ay = toplam ${extCnt + 1} ay)`;
+    }
+  }
+
   function openAddTxModal(opts = {}) {
     $('txForm').reset();
     $('txId').value = '';
@@ -3342,8 +3453,12 @@
     $('txDate').value = opts.date || S.todayISO();
     $('txPendingAmount').checked = false;
     $('txPendingHint').style.display = 'none';
+    $('txPendingNewMonthsWrap').style.display = 'none';
+    $('txPendingNewMonths').value = '12';
+    updatePendingMonthsLabels();
     $('txPendingExtendWrap').style.display = 'none';
     $('txPendingExtendFuture').checked = false;
+    $('txPendingExtendMonths').value = '11';
     $('txPeriodShift').value = '0';
     $('txTags').value = '';
     if ($('txStmtInfoSlot')) $('txStmtInfoSlot').style.display = 'none';
@@ -3471,8 +3586,12 @@
     const seriesItems = tx.series_id ? S.getSeriesTransactions(tx.series_id) : [];
     const hasFutureInSeries = seriesItems.some((s) => s.due_date > tx.due_date);
     $('txPendingHint').style.display = meta.isPendingAmount ? 'block' : 'none';
+    $('txPendingNewMonthsWrap').style.display = 'none';
     $('txPendingExtendWrap').style.display = (meta.isPendingAmount && !hasFutureInSeries) ? 'flex' : 'none';
     $('txPendingExtendFuture').checked = false;
+    $('txPendingExtendMonths').value = '11';
+    $('txPendingExtendMonthsRow').style.display = 'none';
+    updatePendingMonthsLabels();
     $('txTags').value = meta.tags.map((t) => `#${t}`).join(' ');
     $('txNotes').value = meta.cleanNotes;
     if ($('txStmtInfoSlot')) {
@@ -3816,21 +3935,55 @@
       if (checked && !$('txAmount').value) $('txAmount').value = '0';
 
       if (!editId) {
-        // Yeni kayıtta "Tutar Bekleniyor" açılırsa otomatik Aylık Tekrar (12 ay) seçilir
-        if (checked && $('txRecurrence').value === 'none') {
-          $('txRecurrence').value = 'monthly';
-        }
+        $('txPendingNewMonthsWrap').style.display = checked ? 'flex' : 'none';
         $('txPendingExtendWrap').style.display = 'none';
+        if (checked) {
+          const curInst = parseInt($('txInstallments').value, 10) || 1;
+          const desired = curInst > 1 ? curInst : (parseInt($('txPendingNewMonths').value, 10) || 12);
+          $('txPendingNewMonths').value = String(desired);
+          $('txInstallments').value = String(desired);
+          if (desired > 1 && $('txRecurrence').value === 'none') {
+            $('txRecurrence').value = 'monthly';
+          }
+          updatePendingMonthsLabels();
+        }
       } else {
+        $('txPendingNewMonthsWrap').style.display = 'none';
         const curTx = S.getLocalTransactions().find((t) => t.id === editId);
         const sItems = curTx && curTx.series_id ? S.getSeriesTransactions(curTx.series_id) : [];
         const hasFuture = sItems.some((s) => s.due_date > curTx.due_date);
         $('txPendingExtendWrap').style.display = (checked && !hasFuture) ? 'flex' : 'none';
         if (checked && !hasFuture) {
           $('txPendingExtendFuture').checked = true;
+          $('txPendingExtendMonthsRow').style.display = 'flex';
+          updatePendingMonthsLabels();
         }
       }
     });
+
+    $('txPendingNewMonths').addEventListener('input', () => {
+      const val = Math.min(60, Math.max(1, parseInt($('txPendingNewMonths').value, 10) || 1));
+      $('txInstallments').value = String(val);
+      if (!$('txId').value && $('txPendingAmount').checked) {
+        $('txRecurrence').value = val > 1 ? 'monthly' : 'none';
+      }
+      updatePendingMonthsLabels();
+    });
+
+    $('txInstallments').addEventListener('input', () => {
+      if (!$('txId').value && $('txPendingAmount').checked) {
+        const val = Math.min(60, Math.max(1, parseInt($('txInstallments').value, 10) || 1));
+        $('txPendingNewMonths').value = String(val);
+        updatePendingMonthsLabels();
+      }
+    });
+
+    $('txPendingExtendFuture').addEventListener('change', (e) => {
+      $('txPendingExtendMonthsRow').style.display = e.target.checked ? 'flex' : 'none';
+      updatePendingMonthsLabels();
+    });
+
+    $('txPendingExtendMonths').addEventListener('input', updatePendingMonthsLabels);
 
     $('btnAddPartialPayment').addEventListener('click', async () => {
       const id = $('txId').value;
@@ -3839,102 +3992,113 @@
         showToast('Geçerli bir kısmi ödeme tutarı girin');
         return;
       }
-      try {
-        const res = await S.recordPartialPayment(id, val);
-        if (res && res.completed) {
-          $('txModal').classList.remove('open');
-          showToast('Tutarın tamamı kapandı — Ödendi işaretlendi!');
-        } else {
-          const updated = S.getLocalTransactions().find((t) => t.id === id);
-          if (updated) renderTxPartialSection(updated);
-          showToast(`Kısmi ödeme işlendi (Kalan: ${C.format(res.remaining, updated ? updated.currency : C.getBaseCurrency())})`);
+      await runWithLoading('Ödeme işleniyor...', async () => {
+        try {
+          const res = await S.recordPartialPayment(id, val);
+          if (res && res.completed) {
+            $('txModal').classList.remove('open');
+            showToast('Tutarın tamamı kapandı — Ödendi işaretlendi!');
+          } else {
+            const updated = S.getLocalTransactions().find((t) => t.id === id);
+            if (updated) renderTxPartialSection(updated);
+            showToast(`Kısmi ödeme işlendi (Kalan: ${C.format(res.remaining, updated ? updated.currency : C.getBaseCurrency())})`);
+          }
+        } catch (err) {
+          alert(err.message);
         }
-      } catch (err) {
-        alert(err.message);
-      }
+      }, $('btnAddPartialPayment'));
     });
 
     $('txForm').addEventListener('submit', async (e) => {
       e.preventDefault();
-      try {
-        const id = $('txId').value;
-        const isPending = Boolean($('txPendingAmount').checked);
-        const isPaidNow = Boolean($('txPaid').checked);
-        const rawAmt = parseFloat(String($('txAmount').value || '').replace(',', '.'));
-        const safeAmt = isNaN(rawAmt) ? 0 : Number(rawAmt.toFixed(2));
+      const saveBtn = $('btnSaveTx');
+      await runWithLoading('Kaydediliyor...', async () => {
+        try {
+          const id = $('txId').value;
+          const isPending = Boolean($('txPendingAmount').checked);
+          const isPaidNow = Boolean($('txPaid').checked);
+          const rawAmt = parseFloat(String($('txAmount').value || '').replace(',', '.'));
+          const safeAmt = isNaN(rawAmt) ? 0 : Number(rawAmt.toFixed(2));
 
-        let existingMeta = null;
-        let prevPaid = 0;
-        let prevLogs = [];
-        if (id) {
-          const existing = S.getLocalTransactions().find((t) => t.id === id);
-          if (existing) {
-            existingMeta = M.parse(existing);
-            if (!isPaidNow) {
-              prevPaid = existingMeta.paidAmount;
-              prevLogs = existingMeta.partialLogs;
+          let existingMeta = null;
+          let prevPaid = 0;
+          let prevLogs = [];
+          if (id) {
+            const existing = S.getLocalTransactions().find((t) => t.id === id);
+            if (existing) {
+              existingMeta = M.parse(existing);
+              if (!isPaidNow) {
+                prevPaid = existingMeta.paidAmount;
+                prevLogs = existingMeta.partialLogs;
+              }
             }
           }
-        }
 
-        const periodShiftVal = parseInt($('txPeriodShift').value, 10) || 0;
-        const recurrenceVal = $('txRecurrence').value;
-        const instTotalVal = parseInt($('txInstallments').value, 10) || 1;
-        const isCreatingSeries = !id && (recurrenceVal !== 'none' || instTotalVal > 1);
-        const extendFutureChecked = Boolean(id && isPending && $('txPendingExtendWrap').style.display !== 'none' && $('txPendingExtendFuture').checked);
-
-        // İlk ay için gerçek bir tutar girildiyse (> 1 ₺) ve gelecek aylar oluşturuluyorsa ilk ay normal kalır, sonraki aylar Tutar Bekleniyor olur
-        const pendingFutureOnly = isPending && safeAmt > 1 && (isCreatingSeries || extendFutureChecked);
-        const markCurrentPending = isPending && !isPaidNow && !pendingFutureOnly;
-
-        const composedNotes = M.compose({
-          cleanNotes: $('txNotes').value,
-          tags: M.parseTagList($('txTags').value),
-          isPendingAmount: markCurrentPending,
-          paidAmount: isPaidNow ? 0 : prevPaid,
-          partialLogs: isPaidNow ? [] : prevLogs,
-          statementItems: existingMeta ? existingMeta.statementItems : [],
-          periodShift: periodShiftVal
-        });
-
-        const payload = {
-          type: modalTxType,
-          title: $('txTitle').value,
-          amount: safeAmt,
-          currency: $('txCurrency').value,
-          category: $('txCategory').value,
-          subcategory: $('txSubcategory').value,
-          due_date: $('txDate').value,
-          payment_method: $('txMethod').value,
-          card_id: ($('txCardPickerBox').style.display !== 'none') ? ($('txCardId').value || null) : null,
-          recurrence: recurrenceVal,
-          installment_total: instTotalVal,
-          notes: composedNotes,
-          is_paid: isPaidNow,
-          pendingFutureOnly
-        };
-
-        if (id) {
-          const scope = $('txSeriesId').value ? $('txEditScope').value : 'single';
-          await S.updateTransaction(id, payload, scope);
-          if (extendFutureChecked) {
-            const added = await S.extendSeriesWithPending(id, 11);
-            showToast(added ? `Kayıt güncellendi ve sonraki ${added} ay “Tutar Bekleniyor” olarak eklendi!` : 'Kayıt güncellendi');
-          } else {
-            showToast('Kayıt güncellendi');
+          const periodShiftVal = parseInt($('txPeriodShift').value, 10) || 0;
+          let recurrenceVal = $('txRecurrence').value;
+          let instTotalVal = parseInt($('txInstallments').value, 10) || 1;
+          if (!id && isPending && $('txPendingNewMonthsWrap').style.display !== 'none') {
+            const customNewMonths = Math.min(60, Math.max(1, parseInt($('txPendingNewMonths').value, 10) || 1));
+            instTotalVal = customNewMonths;
+            recurrenceVal = customNewMonths > 1 ? (recurrenceVal === 'none' ? 'monthly' : recurrenceVal) : 'none';
           }
-        } else {
-          const created = await S.addTransaction(payload);
-          if (created.length > 1 && isPending) {
-            showToast(`${created.length} aylık kayıt oluşturuldu — gelecek aylar “Tutar Bekleniyor” olarak eklendi!`);
+          const isCreatingSeries = !id && (recurrenceVal !== 'none' || instTotalVal > 1);
+          const extendFutureChecked = Boolean(id && isPending && $('txPendingExtendWrap').style.display !== 'none' && $('txPendingExtendFuture').checked);
+          const customExtendMonths = Math.min(60, Math.max(1, parseInt($('txPendingExtendMonths').value, 10) || 11));
+
+          const pendingFutureOnly = isPending && safeAmt > 1 && (isCreatingSeries || extendFutureChecked);
+          const markCurrentPending = isPending && !isPaidNow && !pendingFutureOnly;
+
+          const composedNotes = M.compose({
+            cleanNotes: $('txNotes').value,
+            tags: M.parseTagList($('txTags').value),
+            isPendingAmount: markCurrentPending,
+            paidAmount: isPaidNow ? 0 : prevPaid,
+            partialLogs: isPaidNow ? [] : prevLogs,
+            statementItems: existingMeta ? existingMeta.statementItems : [],
+            periodShift: periodShiftVal
+          });
+
+          const payload = {
+            type: modalTxType,
+            title: $('txTitle').value,
+            amount: safeAmt,
+            currency: $('txCurrency').value,
+            category: $('txCategory').value,
+            subcategory: $('txSubcategory').value,
+            due_date: $('txDate').value,
+            payment_method: $('txMethod').value,
+            card_id: ($('txCardPickerBox').style.display !== 'none') ? ($('txCardId').value || null) : null,
+            recurrence: recurrenceVal,
+            installment_total: instTotalVal,
+            notes: composedNotes,
+            is_paid: isPaidNow,
+            pendingFutureOnly
+          };
+
+          if (id) {
+            const scope = $('txSeriesId').value ? $('txEditScope').value : 'single';
+            await S.updateTransaction(id, payload, scope);
+            if (extendFutureChecked) {
+              updateGlobalLoading(72, `Sonraki ${customExtendMonths} ay ekleniyor...`);
+              const added = await S.extendSeriesWithPending(id, customExtendMonths);
+              showToast(added ? `Kayıt güncellendi ve sonraki ${added} ay “Tutar Bekleniyor” olarak eklendi!` : 'Kayıt güncellendi');
+            } else {
+              showToast('Kayıt güncellendi');
+            }
           } else {
-            showToast(created.length > 1 ? `${created.length} taksit/tekrar oluşturuldu` : 'Kayıt eklendi');
+            const created = await S.addTransaction(payload);
+            if (created.length > 1 && isPending) {
+              showToast(`${created.length} aylık kayıt oluşturuldu — gelecek aylar “Tutar Bekleniyor” olarak eklendi!`);
+            } else {
+              showToast(created.length > 1 ? `${created.length} taksit/tekrar oluşturuldu` : 'Kayıt eklendi');
+            }
           }
+          $('txModal').classList.remove('open');
+        } catch (err) {
+          alert('Kaydetme hatası: ' + (err && err.message ? err.message : err));
         }
-        $('txModal').classList.remove('open');
-      } catch (err) {
-        alert('Kaydetme hatası: ' + (err && err.message ? err.message : err));
-      }
+      }, saveBtn);
     });
 
     $('btnDeleteTx').addEventListener('click', async () => {
@@ -3942,26 +4106,31 @@
       const hasSeries = Boolean($('txSeriesId').value);
       const scope = hasSeries ? $('txEditScope').value : 'single';
       if (!confirm(scope === 'future' ? 'Bu ve sonraki tüm bağlı kayıtlar silinsin mi?' : 'Bu kayıt silinsin mi?')) return;
-      await S.deleteTransaction(id, scope);
-      $('txModal').classList.remove('open');
-      showToast('Kayıt silindi');
+      await runWithLoading('Siliniyor...', async () => {
+        await S.deleteTransaction(id, scope);
+        $('txModal').classList.remove('open');
+        showToast('Kayıt silindi');
+      }, $('btnDeleteTx'));
     });
 
     // Kredi Kartı formu
     $('cardForm').addEventListener('submit', async (e) => {
       e.preventDefault();
-      await S.saveCard({
-        id: $('cardId').value || null,
-        name: $('cardName').value,
-        last4: $('cardLast4').value,
-        credit_limit: $('cardLimit').value,
-        currency: $('cardCurrency').value,
-        cutoff_day: $('cardCutoff').value,
-        due_day: $('cardDue').value,
-        color: $('cardColor').value
-      });
-      $('cardModal').classList.remove('open');
-      showToast('Kredi kartı kaydedildi');
+      const btn = $('cardForm').querySelector('button[type="submit"]');
+      await runWithLoading('Kart kaydediliyor...', async () => {
+        await S.saveCard({
+          id: $('cardId').value || null,
+          name: $('cardName').value,
+          last4: $('cardLast4').value,
+          credit_limit: $('cardLimit').value,
+          currency: $('cardCurrency').value,
+          cutoff_day: $('cardCutoff').value,
+          due_day: $('cardDue').value,
+          color: $('cardColor').value
+        });
+        $('cardModal').classList.remove('open');
+        showToast('Kredi kartı kaydedildi');
+      }, btn);
     });
 
     $('btnDeleteCard').addEventListener('click', async () => {
@@ -4125,8 +4294,10 @@
     });
 
     $('btnPullCloud').addEventListener('click', async () => {
-      await S.pullFromCloud();
-      showToast('Veriler buluttan yenilendi');
+      await runWithLoading('Buluttan yenileniyor...', async () => {
+        await S.pullFromCloud();
+        showToast('Veriler buluttan yenilendi');
+      }, $('btnPullCloud'));
     });
 
     $('btnSignOut').addEventListener('click', async () => {
@@ -4457,9 +4628,11 @@
         patches.push({ id: tx.id, amount: num, notes: nextNotes });
       });
       if (!patches.length) return showToast('Güncellenecek yeni tutar girmediniz');
-      const cnt = await S.batchUpdateTransactions(patches);
-      $('pendingAmountModal').classList.remove('open');
-      showToast(`${cnt} kaydın tutarı güncellendi!`);
+      await runWithLoading(`${patches.length} kayıt güncelleniyor...`, async () => {
+        const cnt = await S.batchUpdateTransactions(patches);
+        $('pendingAmountModal').classList.remove('open');
+        showToast(`${cnt} kaydın tutarı güncellendi!`);
+      }, $('btnSavePendingBatch'));
     });
 
     // Varlıklarım & Net Servet
@@ -4593,9 +4766,10 @@
       delete $('csvStmtAmount').dataset.userEdited;
       const extName = (file.name.split('.').pop() || '').toLowerCase();
 
+      startGlobalLoading('Ekstre okunuyor...');
       try {
         if (extName === 'pdf') {
-          showToast('PDF cihazınızda okunuyor...');
+          updateGlobalLoading(35, 'PDF cihazınızda okunuyor...');
           let parsed;
           try {
             parsed = await X.parsePdfStatementFile(file, { docTypeHint: 'auto' });
@@ -4631,6 +4805,7 @@
       } catch (err) {
         alert('Ekstre okuma hatası: ' + (err.message || err));
       } finally {
+        stopGlobalLoading();
         e.target.value = '';
       }
     });
@@ -4690,7 +4865,9 @@
 
       const importMode = $('csvImportMode').value;
       const payMethod = $('csvPayMethod').value || 'card';
+      const confirmBtn = $('btnConfirmCsvImport');
 
+      await runWithLoading('Ekstre aktarılıyor...', async () => {
       try {
         // Tek Ekstre modunda ödeme yöntemi Banka/EFT olsa bile bağlı kredi kartı kaydedilir (veya yeni kart oluşturulur)
         const allowCardLink = importMode === 'statement' || payMethod === 'card';
@@ -4712,6 +4889,7 @@
           const newCardDue = Math.min(31, Math.max(1, parseInt($('csvNewCardDue').value, 10) || 25));
           const newCardColor = $('csvNewCardColor').value || '#0f172a';
 
+          updateGlobalLoading(38, 'Yeni kredi kartı kaydediliyor...');
           createdCard = await S.saveCard({
             name: newCardName,
             last4: newCardLast4,
@@ -4805,6 +4983,7 @@
               notes: composedNotes,
               updated_at: new Date().toISOString()
             };
+            updateGlobalLoading(72, 'Ekstre buluta kaydediliyor...');
             await S.importActiveGroupData({ transactions: [newTx] });
             savedId = newTx.id;
           }
@@ -4837,6 +5016,7 @@
       } catch (err) {
         alert('Ekstre aktarım hatası: ' + (err && err.message ? err.message : err));
       }
+      }, confirmBtn);
     });
 
     // Öğrenilen İşyeri Kuralları Yönetimi
