@@ -2,7 +2,7 @@
 <html lang="tr">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>ArtıEksi — Gelir, Gider & Ödeme Takibi</title>
   <meta name="description" content="Faturalar, krediler, kredi kartı ekstreleri, taksitler, ortak bütçe, Sankey akış diyagramı ve enflasyonlu birikim planlayıcı." />
   <meta name="theme-color" content="#059669" />
@@ -102,12 +102,12 @@
 
       <form id="authScreenForm">
         <div id="authNameGroup" class="form-group" style="display:none;">
-          <label>Adınız (Ortak bütçede görünecek ad)</label>
+          <label for="authInputName">Adınız (Ortak bütçede görünecek ad)</label>
           <input id="authInputName" type="text" class="form-control" autocomplete="name" placeholder="Örn: Görkem" />
         </div>
 
         <div id="authEmailGroup" class="form-group">
-          <label>E-posta</label>
+          <label for="authInputEmail">E-posta</label>
           <input id="authInputEmail" type="email" class="form-control" autocomplete="email" required placeholder="ornek@mail.com" />
         </div>
 
@@ -246,7 +246,7 @@
         <div id="homeTagFilterBar" class="tag-filter-bar" style="display:none;"></div>
 
         <div class="search-tools-row">
-          <input id="txtSearch" type="search" class="search-input" placeholder="Tüm dönem harcama, işyeri (Migros, Trendyol...), kart veya #etiket ara..." />
+          <input id="txtSearch" type="search" class="search-input" placeholder="Tüm dönem harcama, işyeri (Migros, Trendyol...), kart veya #etiket ara..." aria-label="Tüm dönem harcama, işyeri (Migros, Trendyol...), kart veya #etiket ara..." />
           <button type="button" id="btnToggleGlobalSearch" class="btn btn-secondary btn-sm" title="Tüm aylarda ara">🌐 Tümü</button>
           <button type="button" id="btnToggleBulkMode" class="btn btn-secondary btn-sm" title="Toplu seçim ve işlem">☑️ Seç</button>
         </div>
@@ -589,7 +589,7 @@
         <div id="lblGroupMembers" class="hint-text" style="margin-bottom:10px;"></div>
 
         <div class="form-row" style="margin-bottom:10px;">
-          <input id="inpJoinCode" type="text" class="form-control" placeholder="Davet kodu (Örn: A7K9M2)" style="text-transform:uppercase;" />
+          <input id="inpJoinCode" type="text" class="form-control" placeholder="Davet kodu (Örn: A7K9M2)" style="text-transform:uppercase;" aria-label="Davet kodu (Örn: A7K9M2)" />
           <button id="btnJoinGroup" class="btn btn-secondary">Gruba Katıl</button>
         </div>
 
@@ -607,10 +607,10 @@
         </div>
         <div id="lblRateUpdated" class="hint-text" style="margin-bottom:8px;"></div>
         <div class="form-group">
-          <label>Ana Gösterim Para Birimi</label>
+          <label for="selSettingsBaseCurrency">Ana Gösterim Para Birimi</label>
           <select id="selSettingsBaseCurrency" class="form-control"></select>
         </div>
-        <input id="txtCurrencySearch" type="search" class="search-input" placeholder="Para birimi ara (USD, EUR, Altın, CHF...)" style="margin-bottom:8px;" />
+        <input id="txtCurrencySearch" type="search" class="search-input" placeholder="Para birimi ara (USD, EUR, Altın, CHF...)" style="margin-bottom:8px;" aria-label="Para birimi ara (USD, EUR, Altın, CHF...)" />
         <div id="ratesListBox" class="rate-list"></div>
         <button id="btnSaveManualRates" class="btn btn-secondary btn-sm btn-block">Düzenlenen Kurları Kaydet</button>
       </div>
@@ -629,7 +629,7 @@
           <button type="button" id="btnDisablePin" class="btn btn-danger btn-sm" style="display:none;">🔓 PIN’i Kaldır</button>
         </div>
         <div id="pinAutoLockBox" class="form-group" style="display:none; margin-bottom:0;">
-          <label>Arka Planda Otomatik Kilitleme</label>
+          <label for="selPinAutoLock">Arka Planda Otomatik Kilitleme</label>
           <select id="selPinAutoLock" class="form-control">
             <option value="0">Her açılışta ve arka plandan dönünce hemen</option>
             <option value="60">1 dakika arka planda kalınca</option>
@@ -667,7 +667,7 @@
       <div class="card">
         <div class="card-title"><span>⚙️ Görünüm & Veri Yönetimi</span></div>
         <div class="form-group">
-          <label>Tema</label>
+          <label for="selTheme">Tema</label>
           <select id="selTheme" class="form-control">
             <option value="system">Sistem Varsayılanı</option>
             <option value="light">Açık Tema</option>
@@ -686,7 +686,7 @@
         </div>
 
         <div class="form-group">
-          <label>Dönem Başlangıç Günü (Maaş Günü)</label>
+          <label for="selPeriodStartDay">Dönem Başlangıç Günü (Maaş Günü)</label>
           <select id="selPeriodStartDay" class="form-control">
             <option value="1">Ayın 1. günü (Takvim Ayı)</option>
             <option value="2">Ayın 2. günü</option>
@@ -825,17 +825,17 @@
         </div>
 
         <div class="form-group">
-          <label>Başlık / Açıklama</label>
+          <label for="txTitle">Başlık / Açıklama</label>
           <input id="txTitle" type="text" class="form-control" required placeholder="Örn: Elektrik Faturası, Kredi Kartı, Maaş..." />
         </div>
 
         <div class="form-row">
           <div class="form-group">
-            <label>Tutar</label>
+            <label for="txAmount">Tutar</label>
             <input id="txAmount" type="number" step="any" min="0" class="form-control num" required placeholder="0.00" />
           </div>
           <div class="form-group">
-            <label>Para Birimi</label>
+            <label for="txCurrency">Para Birimi</label>
             <select id="txCurrency" class="form-control"></select>
           </div>
         </div>
@@ -870,22 +870,22 @@
 
         <div class="form-row">
           <div class="form-group">
-            <label>Kategori</label>
+            <label for="txCategory">Kategori</label>
             <select id="txCategory" class="form-control"></select>
           </div>
           <div class="form-group">
-            <label>Alt Kategori</label>
+            <label for="txSubcategory">Alt Kategori</label>
             <select id="txSubcategory" class="form-control"></select>
           </div>
         </div>
 
         <div class="form-row">
           <div class="form-group">
-            <label>Başlangıç / İlk Ödeme Tarihi</label>
+            <label for="txDate">Başlangıç / İlk Ödeme Tarihi</label>
             <input id="txDate" type="date" class="form-control" required />
           </div>
           <div class="form-group">
-            <label>Ödeme Yöntemi</label>
+            <label for="txMethod">Ödeme Yöntemi</label>
             <select id="txMethod" class="form-control">
               <option value="card">💳 Kredi Kartı</option>
               <option value="bank">🏦 Banka / EFT</option>
@@ -898,7 +898,7 @@
 
         <!-- Kredi Kartı Seçici (Kart harcamaları ve Kredi Kartı ekstre ödemeleri için) -->
         <div id="txCardPickerBox" class="form-group">
-          <label id="lblTxCardPicker">Hangi Kredi Kartı? (Ekstre takibi için)</label>
+          <label id="lblTxCardPicker" for="txCardId">Hangi Kredi Kartı? (Ekstre takibi için)</label>
           <select id="txCardId" class="form-control"></select>
         </div>
 
@@ -914,7 +914,7 @@
 
         <!-- Bütçe / Maaş Dönemi Eşleştirmesi (Örn: Ayın 5-10'unda yatan Ek Ders → 15'i Maaş Dönemine dahil et) -->
         <div class="form-group">
-          <label>Bütçe Dönemi (Maaş Dönemi Eşleştirmesi)</label>
+          <label for="txPeriodShift">Bütçe Dönemi (Maaş Dönemi Eşleştirmesi)</label>
           <select id="txPeriodShift" class="form-control">
             <option value="0">Otomatik (İşlem tarihine göre)</option>
             <option value="1">⏭️ Sonraki Maaş Dönemine Dahil Et (Örn: 5–10’u Ek Ders → 15’i Dönemi)</option>
@@ -926,7 +926,7 @@
         <div id="txRecurrenceBox">
           <div class="form-row">
             <div class="form-group">
-              <label>Tekrar Durumu</label>
+              <label for="txRecurrence">Tekrar Durumu</label>
               <select id="txRecurrence" class="form-control">
                 <option value="none">Tek Seferlik</option>
                 <option value="monthly">Her Ay</option>
@@ -935,13 +935,13 @@
               </select>
             </div>
             <div class="form-group">
-              <label>Bitiş Tarihi (Otomatik Taksit)</label>
+              <label for="txEndDate">Bitiş Tarihi (Otomatik Taksit)</label>
               <input id="txEndDate" type="date" class="form-control" />
             </div>
           </div>
           <div class="form-row">
             <div class="form-group">
-              <label>Taksit / Tekrar Sayısı</label>
+              <label for="txInstallments">Taksit / Tekrar Sayısı</label>
               <input id="txInstallments" type="number" min="1" max="120" value="1" class="form-control num" />
             </div>
             <div class="form-group" style="display:flex; align-items:flex-end;">
@@ -951,7 +951,7 @@
         </div>
 
         <div id="txScopeBox" class="form-group" style="display:none;">
-          <label>Tekrarlayan / Taksitli Kayıt Düzenleme Kapsamı</label>
+          <label for="txEditScope">Tekrarlayan / Taksitli Kayıt Düzenleme Kapsamı</label>
           <select id="txEditScope" class="form-control">
             <option value="single">Sadece bu ödeme</option>
             <option value="future">Bu ve sonrakiler</option>
@@ -959,7 +959,7 @@
         </div>
 
         <div class="form-group">
-          <label>Etiketler (İsteğe Bağlı — #ev #araç #okul #kişi)</label>
+          <label for="txTags">Etiketler (İsteğe Bağlı — #ev #araç #okul #kişi)</label>
           <input id="txTags" type="text" class="form-control" placeholder="Örn: #ev #araç #okul" />
           <div id="txTagSuggestions" style="display:flex; gap:5px; flex-wrap:wrap; margin-top:6px;"></div>
         </div>
@@ -967,7 +967,7 @@
         <div id="txStmtInfoSlot" class="hint-text" style="display:none; background:var(--primary-soft); color:var(--text); padding:8px 10px; border-radius:10px; margin-bottom:10px; font-weight:600;"></div>
 
         <div class="form-group">
-          <label>Not (İsteğe Bağlı)</label>
+          <label for="txNotes">Not (İsteğe Bağlı)</label>
           <input id="txNotes" type="text" class="form-control" placeholder="Ek açıklama..." />
         </div>
 
@@ -978,7 +978,7 @@
             <span id="lblPartialStatus" class="pill pill-partial"></span>
           </div>
           <div style="display:flex; gap:6px; align-items:center;">
-            <input id="inpPartialAdd" type="number" step="any" min="0" class="form-control num" placeholder="Ödenen tutar (ör. 10000)" style="flex:1;" />
+            <input id="inpPartialAdd" type="number" step="any" min="0" class="form-control num" placeholder="Ödenen tutar (ör. 10000)" style="flex:1;" aria-label="Ödenen tutar (ör. 10000)" />
             <button type="button" id="btnAddPartialPayment" class="btn btn-primary btn-sm">Ödeme İşle</button>
           </div>
           <div id="txPartialLogs" class="hint-text" style="margin-top:6px;"></div>
@@ -1037,36 +1037,36 @@
         <input type="hidden" id="cardId" />
         <div class="form-row">
           <div class="form-group">
-            <label>Kart Adı / Banka</label>
+            <label for="cardName">Kart Adı / Banka</label>
             <input id="cardName" type="text" class="form-control" required placeholder="Örn: Bonus, Maximum, Axess" />
           </div>
           <div class="form-group">
-            <label>Son 4 Hane (İsteğe Bağlı)</label>
+            <label for="cardLast4">Son 4 Hane (İsteğe Bağlı)</label>
             <input id="cardLast4" type="text" maxlength="4" class="form-control num" placeholder="4821" />
           </div>
         </div>
         <div class="form-row">
           <div class="form-group">
-            <label>Kart Limiti</label>
+            <label for="cardLimit">Kart Limiti</label>
             <input id="cardLimit" type="number" step="any" min="0" class="form-control num" required placeholder="100000" />
           </div>
           <div class="form-group">
-            <label>Para Birimi</label>
+            <label for="cardCurrency">Para Birimi</label>
             <select id="cardCurrency" class="form-control"></select>
           </div>
         </div>
         <div class="form-row">
           <div class="form-group">
-            <label>Hesap Kesim Günü (1-31)</label>
+            <label for="cardCutoff">Hesap Kesim Günü (1-31)</label>
             <input id="cardCutoff" type="number" min="1" max="31" value="15" class="form-control num" required />
           </div>
           <div class="form-group">
-            <label>Son Ödeme Günü (1-31)</label>
+            <label for="cardDue">Son Ödeme Günü (1-31)</label>
             <input id="cardDue" type="number" min="1" max="31" value="25" class="form-control num" required />
           </div>
         </div>
         <div class="form-group">
-          <label>Kart Rengi</label>
+          <label for="cardColor">Kart Rengi</label>
           <input type="hidden" id="cardColor" value="#0f172a" />
           <div id="cardColorSwatches" class="swatch-row"></div>
         </div>
@@ -1095,11 +1095,11 @@
       <form id="newGroupForm">
         <div class="form-row">
           <div class="form-group">
-            <label>Yeni Bütçe Grubu Adı</label>
+            <label for="inpNewGroupName">Yeni Bütçe Grubu Adı</label>
             <input id="inpNewGroupName" type="text" class="form-control" required placeholder="Örn: Aile, İş, Tatil..." />
           </div>
           <div class="form-group">
-            <label>Ana Para Birimi</label>
+            <label for="selNewGroupCurrency">Ana Para Birimi</label>
             <select id="selNewGroupCurrency" class="form-control"></select>
           </div>
         </div>
@@ -1120,22 +1120,22 @@
       <form id="goalForm">
         <input type="hidden" id="goalId" />
         <div class="form-group">
-          <label>Hedef Adı</label>
+          <label for="goalTitle">Hedef Adı</label>
           <input id="goalTitle" type="text" class="form-control" required placeholder="Örn: Acil Durum Fonu, Araç Yenileme..." />
         </div>
         <div class="form-row">
           <div class="form-group">
-            <label>Hedef Tutar (Bugünün Parasıyla)</label>
+            <label for="goalTarget">Hedef Tutar (Bugünün Parasıyla)</label>
             <input id="goalTarget" type="number" step="any" min="1" class="form-control num" required placeholder="250000" />
           </div>
           <div class="form-group">
-            <label>Para Birimi</label>
+            <label for="goalCurrency">Para Birimi</label>
             <select id="goalCurrency" class="form-control"></select>
           </div>
         </div>
         <div class="form-row">
           <div class="form-group">
-            <label>Mevcut Birikim</label>
+            <label for="goalCurrent">Mevcut Birikim</label>
             <input id="goalCurrent" type="number" step="any" min="0" class="form-control num" value="0" />
           </div>
           <div class="form-group">
@@ -1148,16 +1148,16 @@
         </div>
         <div class="form-row">
           <div class="form-group">
-            <label>Yıllık Enflasyon Beklentisi (%)</label>
+            <label for="goalInflation">Yıllık Enflasyon Beklentisi (%)</label>
             <input id="goalInflation" type="number" step="any" min="0" max="200" class="form-control num" value="32" />
           </div>
           <div class="form-group">
-            <label>Yıllık Getiri / Faiz Beklentisi (%)</label>
+            <label for="goalReturn">Yıllık Getiri / Faiz Beklentisi (%)</label>
             <input id="goalReturn" type="number" step="any" min="0" max="200" class="form-control num" value="40" />
           </div>
         </div>
         <div class="form-group">
-          <label>Plan Başlangıç Tarihi (Geçmişten yeniden hesaplamak için geri alabilirsiniz)</label>
+          <label for="goalStartDate">Plan Başlangıç Tarihi (Geçmişten yeniden hesaplamak için geri alabilirsiniz)</label>
           <input id="goalStartDate" type="date" class="form-control" required />
         </div>
 
@@ -1211,16 +1211,16 @@
         <input type="hidden" id="catMgrEditIsCustom" />
         <div class="form-row">
           <div class="form-group" style="margin-bottom:8px;">
-            <label id="lblCatMgrFormTitle">Yeni Kategori Adı</label>
+            <label id="lblCatMgrFormTitle" for="catMgrName">Yeni Kategori Adı</label>
             <input id="catMgrName" type="text" class="form-control" required placeholder="Örn: Motosiklet" />
           </div>
           <div class="form-group" style="margin-bottom:8px;">
-            <label>Renk</label>
+            <label for="catMgrColor">Renk</label>
             <input id="catMgrColor" type="color" class="form-control" value="#10b981" style="height:42px; padding:4px;" />
           </div>
         </div>
         <div class="form-group" style="margin-bottom:8px;">
-          <label>Alt Kategoriler (virgülle ayırın)</label>
+          <label for="catMgrSubs">Alt Kategoriler (virgülle ayırın)</label>
           <input id="catMgrSubs" type="text" class="form-control" placeholder="Örn: Akü, Bakım, Sigorta" />
         </div>
         <div style="display:flex; gap:8px;">
@@ -1292,12 +1292,12 @@
       <form id="assetForm">
         <input type="hidden" id="assetId" />
         <div class="form-group">
-          <label id="lblAssetName">Varlık Adı</label>
+          <label id="lblAssetName" for="assetName">Varlık Adı</label>
           <input id="assetName" type="text" class="form-control" required placeholder="Örn: Gram Altın, Vadeli Hesap, BES, Dolar..." />
         </div>
         <div class="form-row">
           <div class="form-group">
-            <label>Tür</label>
+            <label for="assetType">Tür</label>
             <select id="assetType" class="form-control">
               <option value="cash">🏦 Nakit / Banka</option>
               <option value="gold">🪙 Altın / Gümüş</option>
@@ -1310,35 +1310,35 @@
             </select>
           </div>
           <div class="form-group">
-            <label>Birim / Para Birimi</label>
+            <label for="assetCurrency">Birim / Para Birimi</label>
             <select id="assetCurrency" class="form-control"></select>
           </div>
         </div>
         <div class="form-group">
           <label id="lblAssetQuantity">Miktar / Tutar <small style="color:var(--text-muted);">(Örn: Altın için gram sayısı, TL/Döviz için tutar)</small></label>
-          <input id="assetQuantity" type="number" step="any" min="0" class="form-control num" required placeholder="0" />
+          <input id="assetQuantity" type="number" step="any" min="0" class="form-control num" required placeholder="0" aria-label="0" />
         </div>
 
         <!-- Ek Hesap / KMH Özel Alanları -->
         <div id="assetOverdraftFields" class="od-form-box" style="display:none;">
           <div class="form-row" style="margin-bottom:7px;">
             <div class="form-group" style="margin-bottom:0;">
-              <label>Toplam Ek Hesap Limiti</label>
+              <label for="assetOverdraftLimit">Toplam Ek Hesap Limiti</label>
               <input id="assetOverdraftLimit" type="number" step="any" min="0" class="form-control num" placeholder="Örn: 50000" />
             </div>
             <div class="form-group" style="margin-bottom:0;">
-              <label>Aylık Faiz Oranı (%)</label>
+              <label for="assetOverdraftRate">Aylık Faiz Oranı (%)</label>
               <input id="assetOverdraftRate" type="number" step="any" min="0" max="30" value="4.25" class="form-control num" placeholder="4.25" />
             </div>
           </div>
           <div class="form-group" style="margin-bottom:6px;">
-            <label>Faiz Kesim / Ödeme Günü</label>
+            <label for="assetOverdraftDay">Faiz Kesim / Ödeme Günü</label>
             <input id="assetOverdraftDay" type="number" min="1" max="31" value="30" class="form-control num" />
           </div>
           <div id="lblAssetOverdraftPreview" class="hint-text" style="margin:0; font-weight:700; color:var(--expense-color);"></div>
         </div>
         <div class="form-group">
-          <label>Not (İsteğe Bağlı)</label>
+          <label for="assetNotes">Not (İsteğe Bağlı)</label>
           <input id="assetNotes" type="text" class="form-control" placeholder="Banka / kurum adı veya açıklama..." />
         </div>
         <div style="display:flex; gap:8px; margin-top:12px;">
@@ -1379,42 +1379,42 @@
 
       <div class="form-row">
         <div class="form-group">
-          <label>Gelir Değişimi (%)</label>
+          <label for="wiIncomePct">Gelir Değişimi (%)</label>
           <input id="wiIncomePct" type="number" step="1" min="-80" max="300" value="0" class="form-control num" />
         </div>
         <div class="form-group">
-          <label>Sabit Aylık Ek Gelir</label>
+          <label for="wiExtraIncome">Sabit Aylık Ek Gelir</label>
           <input id="wiExtraIncome" type="number" step="any" value="0" class="form-control num" />
         </div>
       </div>
 
       <div class="form-row">
         <div class="form-group">
-          <label>Yeni Taksit (Aylık Tutar)</label>
+          <label for="wiNewInstAmt">Yeni Taksit (Aylık Tutar)</label>
           <input id="wiNewInstAmt" type="number" step="any" min="0" value="0" class="form-control num" />
         </div>
         <div class="form-group">
-          <label>Yeni Taksit Sayısı (Ay)</label>
+          <label for="wiNewInstMonths">Yeni Taksit Sayısı (Ay)</label>
           <input id="wiNewInstMonths" type="number" min="0" max="60" value="12" class="form-control num" />
         </div>
       </div>
 
       <div class="form-row">
         <div class="form-group">
-          <label>Erken Kapatılacak Borç</label>
+          <label for="wiCloseDebt">Erken Kapatılacak Borç</label>
           <select id="wiCloseDebt" class="form-control">
             <option value="">Yok (Mevcut borçlar kalsın)</option>
           </select>
         </div>
         <div class="form-group">
-          <label>Aylık Gider Kesintisi</label>
+          <label for="wiMonthlyCut">Aylık Gider Kesintisi</label>
           <input id="wiMonthlyCut" type="number" step="any" min="0" value="0" class="form-control num" />
         </div>
       </div>
 
       <div class="form-row">
         <div class="form-group">
-          <label>Başlangıç Zamanı</label>
+          <label for="wiStartOffset">Başlangıç Zamanı</label>
           <select id="wiStartOffset" class="form-control">
             <option value="0">Bu Dönemden İtibaren</option>
             <option value="1">Gelecek Aydan İtibaren</option>
@@ -1424,7 +1424,7 @@
           </select>
         </div>
         <div class="form-group">
-          <label>Simülasyon Ufku</label>
+          <label for="wiHorizon">Simülasyon Ufku</label>
           <select id="wiHorizon" class="form-control">
             <option value="12">12 Ay (1 Yıl)</option>
             <option value="24">24 Ay (2 Yıl)</option>
@@ -1476,13 +1476,13 @@
       <div id="pdfStatusBanner" class="hint-text" style="display:none; background:var(--primary-soft); color:var(--text); padding:8px 10px; border-radius:10px; margin-bottom:8px; font-weight:600;"></div>
 
       <div id="csvPasteBox" class="form-group" style="margin-bottom:8px;">
-        <textarea id="txtPasteCsv" rows="2" class="form-control" placeholder="Veya Excel / tablodan kopyaladığınız satırları buraya yapıştırın..."></textarea>
+        <textarea id="txtPasteCsv" rows="2" class="form-control" placeholder="Veya Excel / tablodan kopyaladığınız satırları buraya yapıştırın..." aria-label="Veya Excel / tablodan kopyaladığınız satırları buraya yapıştırın..."></textarea>
       </div>
 
       <div id="csvMappingArea" style="display:none;">
         <!-- PDF Belge Türü Seçici (Sadece PDF yüklendiğinde görünür) -->
         <div id="pdfDocTypeRow" class="form-group" style="display:none; margin-bottom:8px;">
-          <label>PDF Ekstre Türü</label>
+          <label for="selPdfDocType">PDF Ekstre Türü</label>
           <select id="selPdfDocType" class="form-control">
             <option value="card">💳 Kredi Kartı Ekstresi (Harcamalar + Ödeme/İade ayrımı)</option>
             <option value="bank">🏦 Vadesiz Hesap Dökümü (Gelen / Giden hareketler)</option>
@@ -1491,7 +1491,7 @@
 
         <!-- Aktarım Biçimi: Tek Ekstre Gideri (Önerilen) vs Ayrı Satırlar -->
         <div class="form-group" style="margin-bottom:8px;">
-          <label>Aktarım Biçimi</label>
+          <label for="csvImportMode">Aktarım Biçimi</label>
           <select id="csvImportMode" class="form-control">
             <option value="statement">📦 Tek Ekstre Gideri Olarak Aktar (Son Ödeme Gününe · Altında Harcama Detaylı)</option>
             <option value="individual">📋 Ayrı Ayrı İşlem Satırı Olarak Aktar (Vadesiz Hesap / Tekil)</option>
@@ -1505,21 +1505,21 @@
             <span id="lblCsvStmtAutoHint" style="font-size:10.5px; font-weight:600; color:var(--text-muted);"></span>
           </div>
           <div class="form-group" style="margin-bottom:7px;">
-            <label>Gider Başlığı</label>
+            <label for="csvStmtTitle">Gider Başlığı</label>
             <input id="csvStmtTitle" type="text" class="form-control" placeholder="Örn: Ziraat Kredi Kartı Aralık 2026 Ekstre Borcu" />
           </div>
           <div class="form-row" style="margin-bottom:7px;">
             <div class="form-group" style="margin-bottom:0;">
-              <label>Son Ödeme Tarihi</label>
+              <label for="csvStmtDueDate">Son Ödeme Tarihi</label>
               <input id="csvStmtDueDate" type="date" class="form-control" />
             </div>
             <div class="form-group" style="margin-bottom:0;">
-              <label>Ekstre Dönem Borcu</label>
+              <label for="csvStmtAmount">Ekstre Dönem Borcu</label>
               <input id="csvStmtAmount" type="number" step="any" min="0" class="form-control" placeholder="0.00" />
             </div>
           </div>
           <div class="form-group" style="margin-bottom:0;">
-            <label>Mevcut Kayda Bağla (İsteğe Bağlı)</label>
+            <label for="csvStmtLinkExisting">Mevcut Kayda Bağla (İsteğe Bağlı)</label>
             <select id="csvStmtLinkExisting" class="form-control">
               <option value="">🆕 Yeni ekstre gideri oluştur</option>
             </select>
@@ -1531,21 +1531,21 @@
         <div id="csvColumnSelectors">
           <div class="form-row">
             <div class="form-group">
-              <label>Tarih Sütunu</label>
+              <label for="csvColDate">Tarih Sütunu</label>
               <select id="csvColDate" class="form-control"></select>
             </div>
             <div class="form-group">
-              <label>Açıklama Sütunu</label>
+              <label for="csvColDesc">Açıklama Sütunu</label>
               <select id="csvColDesc" class="form-control"></select>
             </div>
           </div>
           <div class="form-row">
             <div class="form-group">
-              <label>Tutar Sütunu</label>
+              <label for="csvColAmount">Tutar Sütunu</label>
               <select id="csvColAmount" class="form-control"></select>
             </div>
             <div class="form-group">
-              <label>Tür Sütunu (Opsiyonel)</label>
+              <label for="csvColType">Tür Sütunu (Opsiyonel)</label>
               <select id="csvColType" class="form-control"></select>
             </div>
           </div>
@@ -1553,7 +1553,7 @@
 
         <div class="form-row">
           <div class="form-group">
-            <label>İşaret Kuralı</label>
+            <label for="csvSignMode">İşaret Kuralı</label>
             <select id="csvSignMode" class="form-control">
               <option value="signed">Otomatik / İşaretli (- Gider, + Gelir)</option>
               <option value="all_expense">Tüm satırlar Gider (Kart ekstresi)</option>
@@ -1561,14 +1561,14 @@
             </select>
           </div>
           <div class="form-group">
-            <label>Varsayılan Kategori</label>
+            <label for="csvDefaultCat">Varsayılan Kategori</label>
             <select id="csvDefaultCat" class="form-control"></select>
           </div>
         </div>
 
         <div class="form-row">
           <div class="form-group">
-            <label>Ödeme Yöntemi</label>
+            <label for="csvPayMethod">Ödeme Yöntemi</label>
             <select id="csvPayMethod" class="form-control">
               <option value="bank">🏦 Banka / EFT</option>
               <option value="auto">⚡ Otomatik Talimat</option>
@@ -1578,7 +1578,7 @@
             </select>
           </div>
           <div class="form-group" id="csvCardSelectWrap">
-            <label>Bağlı Kredi Kartı</label>
+            <label for="csvCardId">Bağlı Kredi Kartı</label>
             <select id="csvCardId" class="form-control"></select>
           </div>
         </div>
@@ -1591,21 +1591,21 @@
           </div>
           <div class="form-row" style="margin-bottom:7px;">
             <div class="form-group" style="margin-bottom:0; flex:2;">
-              <label>Kart Adı</label>
+              <label for="csvNewCardName">Kart Adı</label>
               <input id="csvNewCardName" type="text" class="form-control" placeholder="Örn: İş Bankası Maximum" />
             </div>
             <div class="form-group" style="margin-bottom:0; flex:1;">
-              <label>Son 4 Hane</label>
+              <label for="csvNewCardLast4">Son 4 Hane</label>
               <input id="csvNewCardLast4" type="text" maxlength="4" inputmode="numeric" class="form-control num" placeholder="3141" />
             </div>
           </div>
           <div class="form-row" style="margin-bottom:7px;">
             <div class="form-group" style="margin-bottom:0;">
-              <label>Kart Limiti</label>
+              <label for="csvNewCardLimit">Kart Limiti</label>
               <input id="csvNewCardLimit" type="number" step="any" min="0" class="form-control num" placeholder="100000" />
             </div>
             <div class="form-group" style="margin-bottom:0;">
-              <label>Kart Rengi</label>
+              <label for="csvNewCardColor">Kart Rengi</label>
               <select id="csvNewCardColor" class="form-control">
                 <option value="#0f172a">⬛ Gece Laciverti</option>
                 <option value="#059669">🟩 Zümrüt Yeşili</option>
@@ -1620,18 +1620,18 @@
           </div>
           <div class="form-row" style="margin-bottom:0;">
             <div class="form-group" style="margin-bottom:0;">
-              <label>Hesap Kesim Günü</label>
+              <label for="csvNewCardCutoff">Hesap Kesim Günü</label>
               <input id="csvNewCardCutoff" type="number" min="1" max="31" value="15" class="form-control num" />
             </div>
             <div class="form-group" style="margin-bottom:0;">
-              <label>Son Ödeme Günü</label>
+              <label for="csvNewCardDue">Son Ödeme Günü</label>
               <input id="csvNewCardDue" type="number" min="1" max="31" value="25" class="form-control num" />
             </div>
           </div>
         </div>
 
         <div class="form-group" style="margin-bottom:8px;">
-          <label>Etiket (Opsiyonel)</label>
+          <label for="csvDefaultTags">Etiket (Opsiyonel)</label>
           <input id="csvDefaultTags" type="text" class="form-control" placeholder="#isbankasi #ekstre" />
         </div>
 
@@ -1685,19 +1685,19 @@
       <!-- Yeni Kural Ekleme Kutusu -->
       <div class="merchant-rule-add-box">
         <div class="form-group" style="margin-bottom:7px;">
-          <label>İşyeri / Anahtar Kelime</label>
+          <label for="inpNewRuleMerchant">İşyeri / Anahtar Kelime</label>
           <input id="inpNewRuleMerchant" type="text" class="form-control" placeholder="Örn: Elvan Çakır, Sizin Yufka, Toypa..." />
         </div>
         <div class="form-row" style="margin-bottom:8px;">
           <div class="form-group" style="margin-bottom:0;">
-            <label>Tür</label>
+            <label for="selNewRuleType">Tür</label>
             <select id="selNewRuleType" class="form-control">
               <option value="expense">Gider</option>
               <option value="income">Gelir / İade</option>
             </select>
           </div>
           <div class="form-group" style="margin-bottom:0;">
-            <label>Kategori</label>
+            <label for="selNewRuleCat">Kategori</label>
             <select id="selNewRuleCat" class="form-control"></select>
           </div>
         </div>
@@ -1705,7 +1705,7 @@
       </div>
 
       <!-- Arama & Tür Filtresi -->
-      <input id="txtMerchantRuleSearch" type="search" class="search-input" placeholder="Kural veya kategori ara..." style="margin-bottom:8px;" />
+      <input id="txtMerchantRuleSearch" type="search" class="search-input" placeholder="Kural veya kategori ara..." style="margin-bottom:8px;" aria-label="Kural veya kategori ara..." />
       <div id="merchantRuleTypeFilter" class="filter-chips" style="margin-bottom:8px;">
         <button type="button" class="chip active" data-rule-type="all">Tümü</button>
         <button type="button" class="chip" data-rule-type="expense">Gider</button>
@@ -1740,39 +1740,39 @@
         <!-- Ekle / Düzenle Alanları -->
         <div id="stmtItemEditFields">
           <div class="form-group">
-            <label>İşyeri / Harcama Açıklaması</label>
+            <label for="stmtItemTitle">İşyeri / Harcama Açıklaması</label>
             <input id="stmtItemTitle" type="text" class="form-control" placeholder="Örn: Migros, Trendyol..." />
           </div>
           <div class="form-row">
             <div class="form-group">
-              <label>İşlem Tarihi</label>
+              <label for="stmtItemDate">İşlem Tarihi</label>
               <input id="stmtItemDate" type="date" class="form-control" />
             </div>
             <div class="form-group">
-              <label>Tutar</label>
+              <label for="stmtItemAmount">Tutar</label>
               <input id="stmtItemAmount" type="number" step="any" min="0.01" class="form-control num" placeholder="0.00" />
             </div>
           </div>
           <div class="form-row">
             <div class="form-group">
-              <label>Tür</label>
+              <label for="stmtItemType">Tür</label>
               <select id="stmtItemType" class="form-control">
                 <option value="expense">Gider (Harcama)</option>
                 <option value="income">İade / İndirim (+)</option>
               </select>
             </div>
             <div class="form-group">
-              <label>Kategori</label>
+              <label for="stmtItemCategory">Kategori</label>
               <select id="stmtItemCategory" class="form-control"></select>
             </div>
           </div>
           <div class="form-row">
             <div class="form-group">
-              <label>Taksit Sırası</label>
+              <label for="stmtItemInstIdx">Taksit Sırası</label>
               <input id="stmtItemInstIdx" type="number" min="1" max="36" value="1" class="form-control num" />
             </div>
             <div class="form-group">
-              <label>Toplam Taksit</label>
+              <label for="stmtItemInstTot">Toplam Taksit</label>
               <input id="stmtItemInstTot" type="number" min="1" max="36" value="1" class="form-control num" />
             </div>
           </div>
@@ -1787,31 +1787,31 @@
           <div id="stmtSplitSummaryBox" class="split-preview-box"></div>
           <div class="form-row">
             <div class="form-group">
-              <label>1. Parça Kategori</label>
+              <label for="stmtSplitCat1">1. Parça Kategori</label>
               <select id="stmtSplitCat1" class="form-control"></select>
             </div>
             <div class="form-group">
-              <label>1. Parça Tutar</label>
+              <label for="stmtSplitAmt1">1. Parça Tutar</label>
               <input id="stmtSplitAmt1" type="number" step="any" min="0.01" class="form-control num" placeholder="0.00" />
             </div>
           </div>
           <div class="form-group">
-            <label>1. Parça Not / Başlık</label>
+            <label for="stmtSplitTitle1">1. Parça Not / Başlık</label>
             <input id="stmtSplitTitle1" type="text" class="form-control" />
           </div>
           <hr style="border:none; border-top:1px dashed var(--border); margin:10px 0;" />
           <div class="form-row">
             <div class="form-group">
-              <label>2. Parça Kategori</label>
+              <label for="stmtSplitCat2">2. Parça Kategori</label>
               <select id="stmtSplitCat2" class="form-control"></select>
             </div>
             <div class="form-group">
-              <label>2. Parça Kalan Tutar</label>
+              <label for="stmtSplitAmt2">2. Parça Kalan Tutar</label>
               <input id="stmtSplitAmt2" type="number" step="any" readonly class="form-control num" style="font-weight:800; opacity:0.9;" />
             </div>
           </div>
           <div class="form-group">
-            <label>2. Parça Not / Başlık</label>
+            <label for="stmtSplitTitle2">2. Parça Not / Başlık</label>
             <input id="stmtSplitTitle2" type="text" class="form-control" />
           </div>
         </div>
@@ -1943,7 +1943,7 @@
       </div>
 
       <div class="form-group" style="margin-bottom:10px;">
-        <input id="txtHelpSearch" type="search" class="form-control" placeholder="🔍 Konu veya soru ara (ör. ekstre, ek ders, kmh, taksit, yedek)..." style="font-size:13.5px; padding:8px 11px;" />
+        <input id="txtHelpSearch" type="search" class="form-control" placeholder="🔍 Konu veya soru ara (ör. ekstre, ek ders, kmh, taksit, yedek)..." style="font-size:13.5px; padding:8px 11px;" aria-label="🔍 Konu veya soru ara (ör. ekstre, ek ders, kmh, taksit, yedek)..." />
       </div>
 
       <div id="helpContentContainer"></div>

@@ -1,0 +1,553 @@
+#!/usr/bin/env node
+// ArtıEksi PWA — Sıfır Bağımlılıklı Otomatik Regresyon & Entegrasyon Test Paketi
+// Çalıştırmak için: node tests/run_tests.js
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+const crypto = require('crypto');
+
+const ROOT = path.resolve(__dirname, '..');
+
+function createEnv() {
+  const store = new Map();
+  const sessStore = new Map();
+  const mkStorage = (m) => ({
+    getItem: (k) => (m.has(k) ? m.get(k) : null),
+    setItem: (k, v) => m.set(String(k), String(v)),
+    removeItem: (k) => m.delete(String(k)),
+    clear: () => m.clear(),
+    get length() { return m.size; },
+    key: (i) => Array.from(m.keys())[i] ?? null
+  });
+
+  class SimpleEl {
+    constructor(tag, text = '', children = []) {
+      this.tagName = tag.toUpperCase();
+      this._text = text;
+      this.children = children;
+    }
+    get textContent() {
+      if (this.children.length) return this.children.map((c) => c.textContent).join(' ');
+      return this._text;
+    }
+    querySelector(sel) {
+      if (sel === 'table') return this.children.some((c) => c.tagName === 'TABLE') ? this.children[0] : null;
+      return null;
+    }
+    querySelectorAll(sel) {
+      if (sel === 'td, th') return this.children.filter((c) => c.tagName === 'TD' || c.tagName === 'TH');
+      if (sel === 'tr') return this._trs || [];
+      return [];
+    }
+  }
+
+  class MockDOMParser {
+    parseFromString(htmlStr) {
+      const trs = [];
+      const trRe = /<tr[^>]*>([\s\S]*?)<\/tr>/gi;
+      let m;
+      while ((m = trRe.exec(htmlStr)) !== null) {
+        const inner = m[1];
+        const hasNestedTable = /<table\b/i.test(inner);
+        const cells = [];
+        const cellRe = /<(td|th)[^>]*>([\s\S]*?)<\/\1>/gi;
+        let cm;
+        while ((cm = cellRe.exec(inner)) !== null) {
+          const txt = cm[2].replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').trim();
+          cells.push(new SimpleEl(cm[1], txt));
+        }
+        trs.push(new SimpleEl('tr', '', hasNestedTable ? [new SimpleEl('table')] : cells));
+      }
+      const plain = htmlStr.replace(/<[^>]+>/g, ' ');
+      const doc = new SimpleEl('document', plain);
+      doc._trs = trs;
+      doc.body = new SimpleEl('body', plain);
+      return doc;
+    }
+  }
+
+  let lastBlob = null;
+  let lastFilename = null;
+
+  const sandbox = {
+    console, setTimeout, clearTimeout, setInterval, clearInterval,
+    Date, Math, JSON, Number, String, Boolean, Array, Object, Map, Set, RegExp, Error, TypeError, Promise, Intl,
+    TextEncoder, TextDecoder, Uint8Array, Uint32Array,
+    btoa: (s) => Buffer.from(s, 'binary').toString('base64'),
+    atob: (s) => Buffer.from(s, 'base64').toString('binary'),
+    localStorage: mkStorage(store),
+    sessionStorage: mkStorage(sessStore),
+    navigator: { onLine: true, userAgent: 'NodeTest', canShare: () => false },
+    location: { hash: '', search: '', pathname: '/', origin: 'http://localhost' },
+    history: { replaceState: () => {} },
+    crypto: crypto.webcrypto,
+    DOMParser: MockDOMParser,
+    FileReader: class MockFR {
+      readAsText(file) {
+        Promise.resolve(file._text).then((t) => {
+          this.result = t;
+          if (this.onload) this.onload({ target: { result: t } });
+        });
+      }
+    },
+    Blob: class MockBlob {
+      constructor(parts, opts) { this.parts = parts; this.type = opts?.type || ''; }
+      get textContent() { return this.parts.join(''); }
+    },
+    URL: {
+      createObjectURL: (blob) => { lastBlob = blob; return 'blob:mock'; },
+      revokeObjectURL: () => {}
+    },
+    alert: (msg) => { sandbox._lastAlert = msg; },
+    document: {
+      title: 'ArtıEksi',
+      visibilityState: 'visible',
+      documentElement: { getAttribute: () => 'light' },
+      addEventListener: () => {},
+      createElement: (tag) => ({
+        tagName: tag.toUpperCase(),
+        style: {},
+        click: function () { lastFilename = this.download; },
+        remove: () => {}
+      }),
+      body: { appendChild: () => {} },
+      head: { appendChild: () => {} }
+    },
+    addEventListener: () => {},
+    _getLastDownload: () => ({ blob: lastBlob, filename: lastFilename }),
+    _resetLastDownload: () => { lastBlob = null; lastFilename = null; }
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+
+  const ctx = vm.createContext(sandbox);
+  const loadOrder = [
+    'js/config.js',
+    'js/tx_meta.js',
+    'js/extensions.js',
+    'js/currencies.js',
+    'js/storage.js',
+    'js/analytics.js',
+    'js/sankey.js',
+    'js/treemap.js',
+    'js/finance_coach.js',
+    'js/exports.js'
+  ];
+  for (const rel of loadOrder) {
+    const code = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+    vm.runInContext(code, ctx, { filename: rel });
+  }
+  return ctx;
+}
+
+const results = [];
+async function test(category, name, fn) {
+  const env = createEnv();
+  try {
+    await fn(env);
+    results.push({ category, name, status: 'PASS', detail: '' });
+  } catch (err) {
+    results.push({ category, name, status: 'FAIL', detail: err.message || String(err) });
+  }
+}
+
+function assert(cond, msg) {
+  if (!cond) throw new Error(msg || 'Assertion failed');
+}
+function assertEq(actual, expected, msg) {
+  if (actual !== expected) {
+    throw new Error(`${msg || 'Mismatch'}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+  }
+}
+function assertClose(actual, expected, tol = 0.05, msg) {
+  if (typeof actual !== 'number' || isNaN(actual) || Math.abs(actual - expected) > tol) {
+    throw new Error(`${msg || 'Numeric mismatch'}: expected ~${expected}, got ${actual}`);
+  }
+}
+
+(async () => {
+  // ==================== 1. STATIC INTEGRITY & SECURITY CHECKS ====================
+  await test('Static/SQL', 'Supabase RLS blocks direct non-owner group_members insert & created_by hijack', () => {
+    const sql = fs.readFileSync(path.join(ROOT, 'supabase_schema.sql'), 'utf8');
+    assert(sql.includes('prevent_group_owner_hijack'), 'Missing owner hijack trigger');
+    assert(sql.includes('bg.created_by = auth.uid()'), 'members_insert must require created_by = auth.uid()');
+  });
+
+  await test('Static/CSS', 'All CSS custom properties used via var(--*) are defined', () => {
+    const css = fs.readFileSync(path.join(ROOT, 'css/styles.css'), 'utf8');
+    const defined = new Set([...css.matchAll(/(--[a-zA-Z0-9_-]+)\s*:/g)].map((m) => m[1]));
+    const used = new Set([...css.matchAll(/var\(\s*(--[a-zA-Z0-9_-]+)\s*(?:,|\))/g)].map((m) => m[1]));
+    const missing = [...used].filter((v) => !defined.has(v));
+    assertEq(missing.length, 0, 'Undefined CSS vars: ' + missing.join(', '));
+  });
+
+  await test('Static/HTML', 'Zero duplicate IDs and accessible viewport (no user-scalable=no)', () => {
+    const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+    assert(!html.includes('user-scalable=no'), 'viewport must allow pinch-to-zoom');
+    const ids = [...html.matchAll(/\bid=["']([^"']+)["']/g)].map((m) => m[1]);
+    const counts = {};
+    ids.forEach((id) => { counts[id] = (counts[id] || 0) + 1; });
+    const dups = Object.entries(counts).filter(([, c]) => c > 1);
+    assertEq(dups.length, 0, 'Duplicate IDs: ' + JSON.stringify(dups));
+  });
+
+  await test('Static/SW', 'Service Worker caches API responses and handles offline fallbacks', () => {
+    const sw = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8');
+    assert(sw.includes('./icons/icon.svg'), 'icon.svg should be in APP_SHELL');
+    assert(sw.includes('ignoreSearch: true'), 'Same-origin offline cache match should ignore query string');
+    assert((sw.match(/cache\.put\(/g) || []).length >= 3, 'er-api/gold-api responses must be cached via cache.put()');
+  });
+
+  // ==================== 2. CURRENCIES ====================
+  await test('Currencies', 'TRY/USD/EUR/GA conversion math & TRY=1 protection', (w) => {
+    const C = w.CurrencyService;
+    assertClose(C.convert(100, 'USD', 'TRY'), 3650, 0.01);
+    assertClose(C.convert(3650, 'TRY', 'USD'), 100, 0.01);
+    assertClose(C.convert(1, 'GA', 'TRY'), 3450, 0.01);
+    C.setManualRate('TRY', 5);
+    assertEq(C.getRates().TRY, 1, 'TRY baseline must remain 1');
+  });
+
+  await test('Currencies', 'formatCompact uses Turkish comma decimal', (w) => {
+    const compact = w.CurrencyService.formatCompact(12500, 'TRY');
+    assert(compact.includes(','), `Expected comma in "${compact}"`);
+  });
+
+  // ==================== 3. TX_META ====================
+  await test('TxMeta', 'Round-trip compose/parse, instIdx clamping, paid 0-amount cleanup', (w) => {
+    const M = w.TxMeta;
+    const notes = M.compose({
+      cleanNotes: 'Elektrik faturası',
+      tags: ['ev', '#Ortak', 'ev'],
+      isPendingAmount: true,
+      paidAmount: 250.5,
+      partialLogs: [{ date: '2026-03-10', amount: 250.5 }],
+      periodShift: 1,
+      statementItems: [{ date: '2026-03-01', title: 'Migros Şişli', amount: 420.75, category: 'Market & Gıda', type: 'expense', instIdx: 5, instTot: 3 }]
+    });
+    const p = M.parse({ notes, amount: 1000, is_paid: false });
+    assertEq(p.cleanNotes, 'Elektrik faturası');
+    assertEq(p.tags.length, 2);
+    assertEq(p.remainingAmount, 749.5);
+    assertEq(p.periodShift, 1);
+    assertEq(p.statementItems[0].instIdx, 3, 'instIdx clamped to instTot');
+
+    const pZero = M.parse({ notes: '[Kismi:100]', amount: 0, is_paid: true });
+    assertEq(pZero.paidAmount, 0, 'paidAmount must be 0 when amount is 0');
+  });
+
+  // ==================== 4. STORAGE & CRUD ====================
+  await test('Storage', 'addMonthsSafe, CRUD lifecycle, extend small amounts (<=1)', async (w) => {
+    const S = w.StorageService;
+    assertEq(S.addMonthsSafe('2026-01-31', 1), '2026-02-28');
+    assertEq(S.addMonthsSafe('2024-01-31', 1), '2024-02-29');
+    const created = await S.addTransaction({
+      type: 'expense', title: 'iCloud 50GB', amount: 0.99, currency: 'USD',
+      category: 'Abonelikler', due_date: '2026-01-15', recurrence: 'monthly', installment_total: 2,
+      pendingFutureOnly: true
+    });
+    await S.extendSeriesFromEnd(created[0].series_id, 1, false);
+    const items = S.getSeriesTransactions(created[0].series_id);
+    assertClose(items[2].amount, 0.99, 0.001, 'Extended small USD amount preserved');
+  });
+
+  await test('Storage', 'scope="future" edit preserves future items own partial/pending metadata', async (w) => {
+    const S = w.StorageService;
+    const M = w.TxMeta;
+    const created = await S.addTransaction({
+      type: 'expense', title: 'Fatura', amount: 1000, currency: 'TRY',
+      category: 'Faturalar', due_date: '2026-01-10', recurrence: 'monthly', installment_total: 3,
+      pendingFutureOnly: true
+    });
+    await S.recordPartialPayment(created[0].id, 400, '2026-01-05');
+    const m1 = S.getLocalTransactions().find((t) => t.id === created[0].id);
+    await S.updateTransaction(m1.id, { title: 'Yeni Fatura', notes: m1.notes }, 'future');
+    const m2 = S.getLocalTransactions().find((t) => t.id === created[1].id);
+    const m2Meta = M.parse(m2);
+    assertEq(m2.title, 'Yeni Fatura');
+    assertEq(m2Meta.paidAmount, 0, 'Month 2 must NOT inherit month 1 partial payment');
+    assertEq(m2Meta.isPendingAmount, true, 'Month 2 must keep [TutarBekleniyor]');
+  });
+
+  await test('Storage', 'clearSampleData never deletes real user transactions without sample tag', async (w) => {
+    const S = w.StorageService;
+    await S.addTransaction({ type: 'expense', title: 'Elektrik Faturası', amount: 1850, currency: 'TRY', category: 'Faturalar', due_date: '2026-04-18', notes: 'Otomatik talimat' });
+    await S.addTransaction({ type: 'expense', title: 'Site Aidatı', amount: 2200, currency: 'TRY', category: 'Faturalar', due_date: '2026-04-05', notes: '' });
+    await S.addTransaction({ type: 'expense', title: 'Örnek Kayıt', amount: 100, currency: 'TRY', category: 'Faturalar', due_date: '2026-04-06', notes: '[Örnek]' });
+    await S.clearSampleData();
+    assertEq(S.getLocalTransactions().length, 2, 'Only tagged sample tx should be deleted');
+  });
+
+  await test('Storage', 'updateCategory renames category in statementItems, categoryLimits, and merchantRules', async (w) => {
+    const S = w.StorageService;
+    const M = w.TxMeta;
+    const X = w.ExtensionsService;
+    const notes = M.compose({
+      cleanNotes: 'Ekstre',
+      statementItems: [{ date: '2026-03-01', title: 'Migros', amount: 500, category: 'Market & Gıda', type: 'expense' }]
+    });
+    const [tx] = await S.addTransaction({ type: 'expense', title: 'Kart Ekstre', amount: 500, currency: 'TRY', category: 'Kredi Kartı', due_date: '2026-03-25', notes });
+    X.saveCategoryLimits({ 'Market & Gıda': 12000 });
+    X.saveMerchantRule('Migros', 'expense', 'Market & Gıda');
+    await S.updateCategory('expense', 'expense::Market & Gıda', false, { name: 'Süpermarketler', subs: [], color: '#10b981' });
+    const updated = S.getLocalTransactions().find((t) => t.id === tx.id);
+    assertEq(M.parse(updated).statementItems[0].category, 'Süpermarketler');
+    assertEq(X.getCategoryLimits()['Süpermarketler'], 12000);
+    assertEq(X.getMerchantRules()['expense::migros'], 'Süpermarketler');
+  });
+
+  await test('Storage', 'signOut wipes local financial data, extensions, and finance coach state', async (w) => {
+    const S = w.StorageService;
+    const X = w.ExtensionsService;
+    const FC = w.FinanceCoach;
+    await S.addTransaction({ type: 'expense', title: 'Gizli Gider', amount: 5000, currency: 'TRY', category: 'Faturalar', due_date: '2026-03-10' });
+    X.saveAsset({ name: 'Altın', asset_type: 'gold', quantity: 10, currency: 'GA' });
+    FC.evaluateAnswers({ q1: 100 });
+    await S.signOut();
+    assertEq(S.getLocalTransactions().length, 0, 'Transactions wiped on signOut');
+    assertEq(X.getAssets().length, 0, 'Assets wiped on signOut');
+    assertEq(FC.getTestHistory().length, 0, 'FinanceCoach history wiped on signOut');
+  });
+
+  // ==================== 5. ANALYTICS ====================
+  await test('Analytics', 'getProjection preserves statement installments in default "spend" mode', (w) => {
+    const A = w.AnalyticsService;
+    const M = w.TxMeta;
+    const rawTxs = [{
+      id: 's1', card_id: 'c1', type: 'expense', title: 'Mart Ekstre', amount: 5000,
+      currency: 'TRY', category: 'Kredi Kartı', payment_method: 'bank',
+      due_date: '2026-03-25', is_paid: false,
+      notes: M.compose({ statementItems: [{ date: '2026-03-05', title: 'Laptop Taksit', amount: 5000, category: 'Kredi Kartı', type: 'expense', instIdx: 1, instTot: 6 }] })
+    }];
+    const analyticsTxs = A.buildAnalyticsTransactions(rawTxs, 'spend');
+    const proj = A.getProjection(analyticsTxs, '2026-03', 12, 'TRY', false);
+    assertClose(proj.totalProjectedStmtInst, 25000, 1, 'Remaining 5 installments (25,000 TL) projected');
+  });
+
+  await test('Analytics', 'getNextMonthCardLoadEstimate expires finished (3/3) and stale installments', (w) => {
+    const A = w.AnalyticsService;
+    const M = w.TxMeta;
+    const card = { id: 'c1', name: 'Test Card', credit_limit: 50000, currency: 'TRY', cutoff_day: 15, due_day: 25 };
+    const febStmt = {
+      id: 'st1', card_id: 'c1', type: 'expense', title: 'Şubat Ekstre', amount: 1000, currency: 'TRY',
+      category: 'Kredi Kartı', due_date: '2026-02-25', is_paid: true,
+      notes: M.compose({ statementItems: [{ date: '2026-01-20', title: 'Buzdolabı', amount: 1000, category: 'Konut & Kira', type: 'expense', instIdx: 2, instTot: 3 }] })
+    };
+    const marStmt = {
+      id: 'st2', card_id: 'c1', type: 'expense', title: 'Mart Ekstre', amount: 1000, currency: 'TRY',
+      category: 'Kredi Kartı', due_date: '2026-03-25', is_paid: true,
+      notes: M.compose({ statementItems: [{ date: '2026-01-20', title: 'Buzdolabı', amount: 1000, category: 'Konut & Kira', type: 'expense', instIdx: 3, instTot: 3 }] })
+    };
+    const est = A.getNextMonthCardLoadEstimate([febStmt, marStmt], [card], '2026-03', 'TRY');
+    assertEq(est.totalCommitted, 0, 'Completed 3/3 installment must expire');
+  });
+
+  await test('Analytics', 'getCardCycleSummary short-month cutoff=31 on Feb 28 & due==cutoff rollover', (w) => {
+    const A = w.AnalyticsService;
+    const card = { id: 'c1', name: 'Card', credit_limit: 20000, currency: 'TRY', cutoff_day: 31, due_day: 10 };
+    const unpaidJan = { id: 't1', card_id: 'c1', type: 'expense', title: 'Test', amount: 500, currency: 'TRY', due_date: '2026-01-25', is_paid: false, notes: '' };
+    const s = A.getCardCycleSummary(card, [unpaidJan], '2026-02-28');
+    assertEq(s.cycleEnd, '2026-02-28', 'Feb 28 should close Feb cycle when cutoff_day=31');
+
+    const eqCard = { id: 'c2', name: 'Eq', credit_limit: 10000, currency: 'TRY', cutoff_day: 15, due_day: 15 };
+    const s2 = A.getCardCycleSummary(eqCard, [], '2026-03-16');
+    assert(s2.statementDueDate > s2.cycleEnd, 'due === cutoff must roll to next month');
+  });
+
+  await test('Analytics', 'getCategoryBreakdown attributes refunds regardless of item order', (w) => {
+    const A = w.AnalyticsService;
+    const M = w.TxMeta;
+    const tx = {
+      id: 't1', type: 'expense', title: 'Ekstre', amount: 1200, currency: 'TRY',
+      category: 'Kredi Kartı', due_date: '2026-03-25', is_paid: false,
+      notes: M.compose({
+        statementItems: [
+          { date: '2026-03-10', title: 'Trendyol İade', amount: 300, category: 'Giyim & Kişisel', type: 'income' },
+          { date: '2026-03-08', title: 'Trendyol', amount: 500, category: 'Giyim & Kişisel', type: 'expense' },
+          { date: '2026-03-05', title: 'Migros', amount: 1000, category: 'Market & Gıda', type: 'expense' }
+        ]
+      })
+    };
+    const br = A.getCategoryBreakdown([tx], '2026-03', 'expense', 'TRY', false);
+    assertClose(br.list.find((c) => c.name === 'Giyim & Kişisel')?.amount, 200, 0.5);
+    assertClose(br.list.find((c) => c.name === 'Market & Gıda')?.amount, 1000, 0.5);
+  });
+
+  await test('Analytics', 'getDebtFreedomSummary weekly 52-week series reports ~12 months (not 52)', (w) => {
+    const A = w.AnalyticsService;
+    const txs = [];
+    for (let i = 0; i < 52; i++) {
+      const dt = new Date(2026, 2, 1 + i * 7);
+      const iso = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+      txs.push({ id: 'w' + i, series_id: 's-week', type: 'expense', title: 'Haftalık Kurs', amount: 500, currency: 'TRY', category: 'Eğitim & Çocuk', due_date: iso, is_paid: false, recurrence: 'weekly', installment_index: i + 1, installment_total: 52, notes: '' });
+    }
+    const f = A.getDebtFreedomSummary(txs, '2026-03', 'TRY');
+    assert(f.activeDebts[0].monthsLeft <= 13, `Got ${f.activeDebts[0].monthsLeft} monthsLeft`);
+  });
+
+  await test('Analytics', 'calculateSavingsPlan includes exact crossing month (m=8) on chart', (w) => {
+    const p = w.AnalyticsService.calculateSavingsPlan({ target_amount: 100000, current_amount: 20000, monthly_contribution: 10000, annual_inflation: 0, annual_return: 0, start_date: '2026-01-01' });
+    assertEq(p.reachedMonth, 8);
+    assertClose(p.seriesNominalBalance[p.seriesNominalBalance.length - 1], 100000, 1);
+  });
+
+  await test('Analytics', 'detectSubscriptionsAndHikes excludes cancelled 2023 subscriptions', (w) => {
+    const sub = w.AnalyticsService.detectSubscriptionsAndHikes([
+      { id: '1', type: 'expense', title: 'NETFLIX.COM', amount: 150, currency: 'TRY', category: 'Abonelikler', due_date: '2023-01-10', is_paid: true, notes: '' },
+      { id: '2', type: 'expense', title: 'NETFLIX.COM', amount: 150, currency: 'TRY', category: 'Abonelikler', due_date: '2023-02-10', is_paid: true, notes: '' }
+    ], 'TRY');
+    assertEq(sub.items.length, 0);
+  });
+
+  // ==================== 6. EXTENSIONS: PAYOFF, WHAT-IF, PARSERS, PIN ====================
+  await test('Extensions/Payoff', 'Snowball/Avalanche amortizes 36-month bank loan accurately (~36 months)', (w) => {
+    const X = w.ExtensionsService;
+    const txs = [];
+    for (let i = 0; i < 36; i++) {
+      txs.push({
+        id: 'loan-' + i, series_id: 'loan-1', type: 'expense', title: 'İhtiyaç Kredisi',
+        amount: 10000, currency: 'TRY', category: 'Kredi & Borç',
+        due_date: w.StorageService.addMonthsSafe('2026-03-15', i),
+        is_paid: false, recurrence: 'monthly', installment_index: i + 1, installment_total: 36, notes: ''
+      });
+    }
+    const debts = X.buildDebtPortfolio(txs, '2026-03', 'TRY');
+    const res = X.comparePayoffStrategies(debts, { extraMonthly: 5000, lumpSum: 0, rolloverPower: true, rateOverrides: { 'loan-1': '3,2' } });
+    assertEq(res.baseline.months, 36, 'Baseline 36-month loan should finish in 36 months');
+    assert(res.avalanche.months < 36 && res.avalanche.interestSaved > 0, 'Extra payment must save months and interest');
+  });
+
+  await test('Extensions/WhatIf', 'What-If simulation works accurately with periodStartDay=20', (w) => {
+    w.StorageService.saveSettings({ periodStartDay: 20 }, { silent: true });
+    const sim = w.ExtensionsService.runWhatIfSimulation([], '2026-03', 'TRY', { months: 12, extraMonthlyIncome: 10000, raiseStartOffset: 0 });
+    const sum = sim.simNets.reduce((a, b) => a + b, 0);
+    assertClose(sum, 120000, 1, 'All 12 months must receive 10,000 TL');
+  });
+
+  await test('Extensions/Parser', 'parseTurkishNumber handles US/QNB thousands ("50,000", "1,250,000") & Turkish ("1.250,50")', (w) => {
+    const X = w.ExtensionsService;
+    const csv = 'Tarih;Açıklama;Tutar\n01.03.2026;QNB;50,000\n02.03.2026;US;1,250,000\n03.03.2026;TR;1.250,50';
+    const parsed = X.parseDelimitedText(csv);
+    const txs = X.buildStatementTransactions(parsed, parsed.suggested, { signMode: 'all_expense', autoCategory: false });
+    assertClose(txs[0].amount, 50000, 0.01);
+    assertClose(txs[1].amount, 1250000, 0.01);
+    assertClose(txs[2].amount, 1250.5, 0.01);
+  });
+
+  await test('Extensions/Parser', 'parseHtmlStatementText extracts Son Ödeme & Hesap Kesim dates (Ziraat HTML)', (w) => {
+    const html = `
+      <html><body>
+        <div>Ziraat Bankası Bankkart Hesap Özeti</div>
+        <table>
+          <tr><td>Kart No</td><td>4546 **** **** 1234</td></tr>
+          <tr><td>Hesap Kesim Tarihi</td><td>05.03.2026</td></tr>
+          <tr><td>Son Ödeme Tarihi</td><td>15.03.2026</td></tr>
+          <tr><td>Dönem Borcu TL</td><td>2.450,00</td></tr>
+          <tr><td>01.03.2026</td><td>MIGROS ANKARA</td><td></td><td>1.250,00 TL</td></tr>
+        </table>
+      </body></html>
+    `;
+    const parsed = w.ExtensionsService.parseHtmlStatementText(html);
+    assertEq(parsed.statementDueDate, '2026-03-15');
+    assertEq(parsed.statementCutoffDate, '2026-03-05');
+  });
+
+  await test('Extensions/Parser', 'parsePdfVisualLines handles Dec->Jan year rollover on DD.MM dates', (w) => {
+    const lines = [
+      { page: 1, y: 800, text: 'İş Bankası Maximum Hesap Özeti', cells: [{ text: 'İş Bankası Maximum Hesap Özeti', x0: 20, x1: 200, cx: 110 }] },
+      { page: 1, y: 780, text: 'Hesap Kesim Tarihi: 05.01.2027 Son Ödeme Tarihi: 15.01.2027', cells: [{ text: 'Hesap Kesim Tarihi: 05.01.2027 Son Ödeme Tarihi: 15.01.2027', x0: 20, x1: 300, cx: 160 }] },
+      { page: 1, y: 740, text: 'Tarih Açıklama Tutar', cells: [{ text: 'Tarih', x0: 20, x1: 60, cx: 40 }, { text: 'Açıklama', x0: 70, x1: 200, cx: 135 }, { text: 'Tutar', x0: 350, x1: 420, cx: 385 }] },
+      { page: 1, y: 720, text: '28.12 MIGROS MARKET 500,00', cells: [{ text: '28.12', x0: 20, x1: 55, cx: 37 }, { text: 'MIGROS MARKET', x0: 70, x1: 200, cx: 135 }, { text: '500,00', x0: 350, x1: 420, cx: 385 }] },
+      { page: 1, y: 700, text: '02.01 SHELL PETROL 900,00', cells: [{ text: '02.01', x0: 20, x1: 55, cx: 37 }, { text: 'SHELL PETROL', x0: 70, x1: 200, cx: 135 }, { text: '900,00', x0: 350, x1: 420, cx: 385 }] }
+    ];
+    const parsed = w.ExtensionsService.parsePdfVisualLines(lines, 'card');
+    assertEq(parsed.dataRows[0][0], '2026-12-28');
+    assertEq(parsed.dataRows[1][0], '2027-01-02');
+  });
+
+  await test('Extensions/Parser', 'classifyTransactionTitle matches "FİLE" and rejects invalid calendar date 31.02.2026', (w) => {
+    const X = w.ExtensionsService;
+    assertEq(X.classifyTransactionTitle('FİLE', 'expense', 'Kredi Kartı').category, 'Market & Gıda');
+    const csv = 'Tarih;Açıklama;Tutar\n31.02.2026;Hatalı Tarih;100,00';
+    const parsed = X.parseDelimitedText(csv);
+    const txs = X.buildStatementTransactions(parsed, parsed.suggested, { signMode: 'all_expense', autoCategory: false });
+    assert(txs[0].due_date !== '2026-02-31', 'Invalid date 2026-02-31 must be rejected');
+  });
+
+  // ==================== 7. XSS, FINANCE COACH & EXPORTS ====================
+  await test('Security/XSS', 'Sankey and Treemap block malicious color XSS payloads', (w) => {
+    const sc = { innerHTML: '' };
+    w.SankeyRenderer.render(sc, {
+      totalFlow: 1000, totalIncome: 1000, totalExpense: 500, net: 500,
+      sources: [{ name: 'Maaş', value: 1000, color: '#000" onload="alert(1)' }],
+      targets: [{ name: 'Kira', value: 500, color: '#ef4444' }]
+    }, 'TRY');
+    assert(!sc.innerHTML.includes('onload='), 'Sankey must sanitize color');
+
+    const tc = { innerHTML: '', querySelectorAll: () => [], querySelector: () => null };
+    w.TreemapRenderer.render(tc, {
+      total: 1000,
+      list: [{ name: 'Market', amount: 1000, share: 100, count: 1, color: '#000" onclick="alert(1)' }]
+    }, 'TRY');
+    assert(!tc.innerHTML.includes('onclick='), 'Treemap must sanitize color');
+  });
+
+  await test('FinanceCoach', 'evaluateAnswers handles malformed inputs and resetForUserSwitch(null) clears data', (w) => {
+    const FC = w.FinanceCoach;
+    const answers = {};
+    FC.QUESTIONS.forEach((q) => { answers[q.id] = 'invalid'; });
+    const res = FC.evaluateAnswers(answers);
+    assertEq(res.totalScore, 0);
+    FC.setRawState(FC.getTestHistory(), { r1_1: true }, new Date().toISOString(), 'user-A');
+    FC.resetForUserSwitch(null);
+    assertEq(FC.getTestHistory().length, 0);
+  });
+
+  await test('Exports/CSV', 'exportCSV neutralizes formula injection and strips Base64 [EkstreDetay:...]', (w) => {
+    w._resetLastDownload();
+    const notes = w.TxMeta.compose({
+      cleanNotes: 'Mart Ekstresi',
+      statementItems: [{ date: '2026-03-01', title: 'Migros', amount: 250, category: 'Market & Gıda', type: 'expense' }]
+    });
+    w.ExportService.exportCSV([{
+      id: '1', type: 'expense', title: '=HYPERLINK("http://evil.com","Click")',
+      amount: 250, currency: 'TRY', category: 'Kredi Kartı', subcategory: '',
+      payment_method: 'card', due_date: '2026-03-25', is_paid: false, notes
+    }], '2026-03');
+    const csv = w._getLastDownload().blob.textContent;
+    assert(csv.includes('"\'=HYPERLINK'), 'Formula cell must be prefixed with apostrophe');
+    assert(!csv.includes('[EkstreDetay:'), 'Raw Base64 statement blob must not leak into CSV');
+  });
+
+  await test('Exports/ICS', 'exportICS emits RFC 5545 compliant DTEND = DTSTART + 1 day', (w) => {
+    w._resetLastDownload();
+    const cnt = w.ExportService.exportICS([{
+      id: '1', type: 'expense', title: 'Elektrik Faturası', amount: 800, currency: 'TRY',
+      category: 'Faturalar', due_date: '2026-12-31', is_paid: false, notes: ''
+    }]);
+    assert(cnt >= 1);
+    const ics = w._getLastDownload().blob.textContent;
+    assert(ics.includes('DTSTART;VALUE=DATE:20261231'), 'Expected DTSTART 20261231');
+    assert(ics.includes('DTEND;VALUE=DATE:20270101'), 'Expected DTEND 20270101 (next day across year rollover!)');
+  });
+
+  await test('Exports/JSON', 'exportJSON + importJSON round-trips customCategories and manual rates', async (w) => {
+    w._resetLastDownload();
+    await w.StorageService.addCustomCategory('expense', 'Evcil Hayvan', ['Mama'], '#ff5500');
+    w.CurrencyService.setManualRate('USD', 42.5);
+    await w.ExportService.exportJSON();
+    const jsonText = w._getLastDownload().blob.textContent;
+    const w2 = createEnv();
+    await w2.ExportService.importJSON({ _text: jsonText });
+    assert(w2.StorageService.getAllCategories('expense').some((c) => c.name === 'Evcil Hayvan'), 'Custom category restored');
+    assertClose(w2.CurrencyService.getRates().USD, 42.5, 0.01, 'Manual USD rate restored');
+  });
+
+  const passed = results.filter((r) => r.status === 'PASS').length;
+  const failed = results.filter((r) => r.status === 'FAIL').length;
+  console.log(`\n========== ARTIEKSI TEST SUITE: ${passed} PASS / ${failed} FAIL (Total: ${results.length}) ==========\n`);
+  for (const r of results) {
+    console.log(`[${r.status}] [${r.category}] ${r.name}${r.detail ? '\n       -> ' + r.detail : ''}`);
+  }
+  process.exit(failed > 0 ? 1 : 0);
+})();

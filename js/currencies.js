@@ -33,8 +33,16 @@ window.CurrencyService = (() => {
       const raw = localStorage.getItem(STORAGE_KEY) || localStorage.getItem('artieksi_rates_v1');
       if (raw) {
         const parsed = JSON.parse(raw);
+        const safeRates = { ...DEFAULT_RATES_TO_TRY };
+        if (parsed && parsed.rates && typeof parsed.rates === 'object') {
+          Object.entries(parsed.rates).forEach(([k, v]) => {
+            const num = Number(v);
+            if (k !== 'TRY' && Number.isFinite(num) && num > 0) safeRates[k] = num;
+          });
+        }
+        safeRates.TRY = 1;
         return {
-          rates: { ...DEFAULT_RATES_TO_TRY, ...(parsed.rates || {}) },
+          rates: safeRates,
           updatedAt: parsed.updatedAt || null,
           metalsUpdatedAt: parsed.metalsUpdatedAt || null,
           baseCurrency: parsed.baseCurrency || window.ARTIEKSI_CONFIG.DEFAULT_BASE_CURRENCY || 'TRY'
@@ -50,7 +58,9 @@ window.CurrencyService = (() => {
   }
 
   function saveState() {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    } catch (e) {}
   }
 
   async function fetchLiveRates() {
@@ -94,7 +104,11 @@ window.CurrencyService = (() => {
           metalsOk = true;
         }
       }
-      if (metalsOk) state.metalsUpdatedAt = new Date().toISOString();
+      if (metalsOk) {
+        const nowIso = new Date().toISOString();
+        state.metalsUpdatedAt = nowIso;
+        if (!fiatOk) state.updatedAt = nowIso;
+      }
     } catch (e) {}
 
     if (fiatOk || metalsOk) saveState();
@@ -102,8 +116,9 @@ window.CurrencyService = (() => {
   }
 
   function setManualRate(code, tryValue) {
-    const val = parseFloat(tryValue);
-    if (!isNaN(val) && val > 0) {
+    if (!code || code === 'TRY') return;
+    const val = parseFloat(String(tryValue).replace(',', '.'));
+    if (Number.isFinite(val) && val > 0) {
       state.rates[code] = val;
       state.updatedAt = new Date().toISOString();
       saveState();
@@ -137,8 +152,10 @@ window.CurrencyService = (() => {
     const target = toCode || state.baseCurrency || 'TRY';
     const num = Number(amount) || 0;
     if (fromCode === target) return num;
-    const fromToTry = state.rates[fromCode] || 1;
-    const targetToTry = state.rates[target] || 1;
+    const rawFrom = Number(state.rates[fromCode]);
+    const rawTarget = Number(state.rates[target]);
+    const fromToTry = Number.isFinite(rawFrom) && rawFrom > 0 ? rawFrom : 1;
+    const targetToTry = Number.isFinite(rawTarget) && rawTarget > 0 ? rawTarget : 1;
     return (num * fromToTry) / targetToTry;
   }
 
@@ -160,8 +177,8 @@ window.CurrencyService = (() => {
     const meta = window.CURRENCY_META[code] || { symbol: code };
     const num = Number(amount) || 0;
     const abs = Math.abs(num);
-    if (abs >= 1000000) return `${(num / 1000000).toFixed(1)}M ${meta.symbol}`;
-    if (abs >= 1000) return `${(num / 1000).toFixed(1)}B ${meta.symbol}`;
+    if (abs >= 1000000) return `${(num / 1000000).toFixed(1).replace('.', ',')}M ${meta.symbol}`;
+    if (abs >= 1000) return `${(num / 1000).toFixed(1).replace('.', ',')}B ${meta.symbol}`;
     return `${Math.round(num)} ${meta.symbol}`;
   }
 

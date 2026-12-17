@@ -29,7 +29,7 @@ window.ExtensionsService = (() => {
     try { return JSON.parse(localStorage.getItem(key) || 'null') ?? fallback; } catch (e) { return fallback; }
   }
   function writeJson(key, val) {
-    localStorage.setItem(key, JSON.stringify(val));
+    try { localStorage.setItem(key, JSON.stringify(val)); } catch (e) { console.warn('Extensions storage warning:', e); }
   }
   function getGid() {
     return window.StorageService ? window.StorageService.getActiveGroupId() : 'local_default';
@@ -110,10 +110,13 @@ window.ExtensionsService = (() => {
     const limit = Math.max(0, Number(account?.credit_limit) || 0);
     const available = Math.max(0, limit - used);
     const usedRatio = limit > 0 ? Math.min(100, Math.round((used / limit) * 100)) : (used > 0 ? 100 : 0);
-    const rate = Math.max(0, Number(account?.monthly_rate ?? 4.25) || 0);
+    const rawRate = (account?.monthly_rate === '' || account?.monthly_rate === null || account?.monthly_rate === undefined)
+      ? 4.25
+      : parseFloat(String(account.monthly_rate).replace(',', '.'));
+    const rate = Math.max(0, Number.isFinite(rawRate) ? rawRate : 4.25);
     const taxMultiplier = 1.30; // %15 KKDF + %15 BSMV
     const monthlyCost = Number(((used * (rate / 100)) * taxMultiplier).toFixed(2));
-    const dailyCost = Number((monthlyCost / 30).toFixed(2));
+    const dailyCost = Number((((used * (rate / 100)) * taxMultiplier) / 30).toFixed(2));
     return {
       used: Number(used.toFixed(2)),
       limit: Number(limit.toFixed(2)),
@@ -430,7 +433,7 @@ window.ExtensionsService = (() => {
 
     const simTxs = [];
     (transactions || []).forEach((t) => {
-      const ym = A.getMonthKey(t.due_date);
+      const ym = A.getEffectivePeriodYm(t);
       const sKey = t.series_id || (t.installment_total > 1 ? `inst_${t.title}_${t.installment_total}` : '');
       if (closeSeriesKey && sKey === closeSeriesKey && ym >= closeStartYm && !t.is_paid) {
         return;
@@ -446,6 +449,7 @@ window.ExtensionsService = (() => {
       const virtualSeries = 'whatif_new_inst';
       for (let i = 0; i < newInstMonths; i++) {
         const ym = A.shiftMonthKey(currentYm, newInstStartOffset + i);
+        const periodStartDate = A.getPeriodRange(ym).start;
         simTxs.push({
           id: `whatif_i_${i}`,
           series_id: virtualSeries,
@@ -454,7 +458,7 @@ window.ExtensionsService = (() => {
           amount: newInstAmount,
           currency: baseCurrency,
           category: 'Diğer Gider',
-          due_date: `${ym}-15`,
+          due_date: periodStartDate,
           is_paid: false,
           installment_index: i + 1,
           installment_total: newInstMonths,
@@ -465,6 +469,7 @@ window.ExtensionsService = (() => {
 
     for (let i = 0; i < months; i++) {
       const ym = A.shiftMonthKey(currentYm, i);
+      const periodStartDate = A.getPeriodRange(ym).start;
       if (extraMonthlyIncome !== 0 && i >= raiseStartOffset) {
         simTxs.push({
           id: `whatif_inc_${i}`,
@@ -474,7 +479,7 @@ window.ExtensionsService = (() => {
           amount: Math.abs(extraMonthlyIncome),
           currency: baseCurrency,
           category: extraMonthlyIncome > 0 ? 'Ek Gelir' : 'Diğer Gider',
-          due_date: `${ym}-15`,
+          due_date: periodStartDate,
           is_paid: false,
           installment_index: 1,
           installment_total: 1,
@@ -490,7 +495,7 @@ window.ExtensionsService = (() => {
           amount: monthlySavingsCut,
           currency: baseCurrency,
           category: 'Diğer Gelir',
-          due_date: `${ym}-15`,
+          due_date: periodStartDate,
           is_paid: false,
           installment_index: 1,
           installment_total: 1,
@@ -526,6 +531,17 @@ window.ExtensionsService = (() => {
   }
 
   // ==================== 5. BORÇ ERKEN KAPAMA (KARTOPU / ÇIĞ) HESAPLAYICI ====================
+  // Sabit taksitli (faiz dahil) borç serisinin kalan brüt toplamından bugünkü anaparasını (PV) hesaplar
+  function calcAmortizedPrincipal(monthlyPayment, remainingMonths, monthlyRatePct, grossRemaining) {
+    const pmt = Math.max(0, Number(monthlyPayment) || 0);
+    const n = Math.max(1, parseInt(remainingMonths, 10) || 1);
+    const r = Math.max(0, Number(monthlyRatePct) || 0) / 100;
+    const gross = Math.max(0, Number(grossRemaining) || (pmt * n));
+    if (r <= 0.00001 || pmt <= 0) return Number(gross.toFixed(2));
+    const pv = pmt * ((1 - Math.pow(1 + r, -n)) / r);
+    return Number(Math.min(gross, pv).toFixed(2));
+  }
+
   function buildDebtPortfolio(transactions, currentYm, baseCurrency) {
     const C = window.CurrencyService;
     const A = window.AnalyticsService;
@@ -542,8 +558,8 @@ window.ExtensionsService = (() => {
 
     const debts = [];
     Object.entries(seriesMap).forEach(([key, list]) => {
-      list.sort((a, b) => a.due_date.localeCompare(b.due_date));
-      const unpaid = list.filter((t) => !t.is_paid && A.getMonthKey(t.due_date) >= currentYm);
+      list.sort((a, b) => (a.due_date || '').localeCompare(b.due_date || ''));
+      const unpaid = list.filter((t) => !t.is_paid && A.getEffectivePeriodYm(t) >= currentYm);
       if (!unpaid.length) return;
 
       const first = unpaid[0];
@@ -559,12 +575,15 @@ window.ExtensionsService = (() => {
       if (remainingPrincipal < 1 || monthlyPayment < 1) return;
 
       const defaultRate = first.category === 'Kredi & Borç' ? 3.2 : first.category === 'Kredi Kartı' ? 4.25 : 0;
+      const grossRemaining = Number(remainingPrincipal.toFixed(2));
+      const presentPrincipal = calcAmortizedPrincipal(monthlyPayment, unpaid.length, defaultRate, grossRemaining);
 
       debts.push({
         key,
         title: first.title,
         category: first.category,
-        balance: Number(remainingPrincipal.toFixed(2)),
+        balance: presentPrincipal,
+        grossBalance: grossRemaining,
         monthlyPayment: Number(monthlyPayment.toFixed(2)),
         remainingMonths: unpaid.length,
         monthlyRatePct: defaultRate
@@ -579,14 +598,22 @@ window.ExtensionsService = (() => {
       return { months: 0, totalInterest: 0, order: [], lumpSumTarget: null };
     }
 
-    const items = debtsInput.map((d) => ({
-      key: d.key,
-      title: d.title,
-      balance: Number(d.balance),
-      minPay: Number(d.monthlyPayment),
-      rate: Math.max(0, Number(rateOverrides[d.key] !== undefined ? rateOverrides[d.key] : d.monthlyRatePct)) / 100,
-      closedMonth: null
-    }));
+    const items = debtsInput.map((d) => {
+      const rawOv = rateOverrides[d.key] !== undefined ? rateOverrides[d.key] : d.monthlyRatePct;
+      const parsedPct = parseFloat(String(rawOv ?? 0).replace(',', '.'));
+      const ratePct = Math.max(0, Number.isFinite(parsedPct) ? parsedPct : 0);
+      const bal = (d.grossBalance !== undefined && d.remainingMonths)
+        ? calcAmortizedPrincipal(d.monthlyPayment, d.remainingMonths, ratePct, d.grossBalance)
+        : Number(d.balance);
+      return {
+        key: d.key,
+        title: d.title,
+        balance: bal,
+        minPay: Number(d.monthlyPayment),
+        rate: ratePct / 100,
+        closedMonth: null
+      };
+    });
 
     const pickOrder = (arr) => {
       const alive = arr.filter((x) => x.balance > 0.01);
@@ -860,29 +887,28 @@ window.ExtensionsService = (() => {
   function parseTurkishDate(raw, fallbackYear = null) {
     const s = String(raw || '').trim();
     if (!s) return null;
+    const validateIso = (yrStr, moNum, dyNum) => {
+      const y = parseInt(yrStr, 10);
+      if (!Number.isFinite(y) || moNum < 1 || moNum > 12 || dyNum < 1 || dyNum > 31) return null;
+      const dt = new Date(y, moNum - 1, dyNum);
+      if (dt.getFullYear() !== y || dt.getMonth() !== moNum - 1 || dt.getDate() !== dyNum) return null;
+      return `${String(y).padStart(4, '0')}-${String(moNum).padStart(2, '0')}-${String(dyNum).padStart(2, '0')}`;
+    };
     const firstTok = s.split(/\s+/)[0];
     let m = firstTok.match(/^(\d{4})[-.\/](\d{1,2})[-.\/](\d{1,2})$/);
     if (m) {
-      const mo = Number(m[2]), dy = Number(m[3]);
-      if (mo >= 1 && mo <= 12 && dy >= 1 && dy <= 31) {
-        return `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`;
-      }
+      return validateIso(m[1], Number(m[2]), Number(m[3]));
     }
     m = firstTok.match(/^(\d{1,2})[.\/-](\d{1,2})[.\/-](\d{2,4})$/);
     if (m) {
       const dy = Number(m[1]), mo = Number(m[2]);
-      if (mo >= 1 && mo <= 12 && dy >= 1 && dy <= 31) {
-        const y = m[3].length === 2 ? `20${m[3]}` : m[3];
-        return `${y}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
-      }
+      const y = m[3].length === 2 ? `20${m[3]}` : m[3];
+      return validateIso(y, mo, dy);
     }
     // DD.MM (yıl belirtilmemişse ekstre yılı kullanılır)
     m = firstTok.match(/^(\d{1,2})[.\/-](\d{1,2})$/);
     if (m && fallbackYear) {
-      const dy = Number(m[1]), mo = Number(m[2]);
-      if (mo >= 1 && mo <= 12 && dy >= 1 && dy <= 31) {
-        return `${fallbackYear}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
-      }
+      return validateIso(String(fallbackYear), Number(m[2]), Number(m[1]));
     }
     // "15 Ara 2026" veya "15 Aralık 2026"
     m = s.match(/^(\d{1,2})\s+([A-Za-zÇĞİÖŞÜçğıöşü]+)(?:\s+(\d{4}))?/);
@@ -891,7 +917,7 @@ window.ExtensionsService = (() => {
       const mo = TR_MONTHS[m[2].toLocaleLowerCase('tr')] || TR_MONTHS[key];
       const yr = m[3] || fallbackYear;
       if (mo && yr) {
-        return `${yr}-${mo}-${m[1].padStart(2, '0')}`;
+        return validateIso(String(yr), Number(mo), Number(m[1]));
       }
     }
     return null;
@@ -915,22 +941,32 @@ window.ExtensionsService = (() => {
 
     const lastComma = s.lastIndexOf(',');
     const lastDot = s.lastIndexOf('.');
-    if (lastComma > lastDot) {
-      s = s.replace(/\./g, '').replace(',', '.');
-    } else if (lastDot > lastComma) {
-      // 1.250.00 veya 1250.50 kontrolü; 1.450 gibi binlik nokta ayrımı
-      const afterDot = s.slice(lastDot + 1);
-      if (afterDot.length === 3 && lastComma === -1) {
-        s = s.replace(/\./g, '');
+    const commaCount = (s.match(/,/g) || []).length;
+    const dotCount = (s.match(/\./g) || []).length;
+
+    if (lastComma >= 0 && lastDot >= 0) {
+      if (lastComma > lastDot) {
+        // Türkçe: 1.250,50
+        s = s.replace(/\./g, '').replace(',', '.');
       } else {
+        // İngilizce/QNB: 1,250.50
         s = s.replace(/,/g, '');
       }
     } else if (lastComma >= 0) {
       const afterComma = s.slice(lastComma + 1);
-      if (afterComma.length === 3 && lastDot === -1) {
+      // Birden fazla virgül (1,250,000) veya tam 3 haneli İngilizce binlik (50,000)
+      if (commaCount > 1 || (afterComma.length === 3 && /^\d{1,3},/.test(s))) {
         s = s.replace(/,/g, '');
       } else {
         s = s.replace(',', '.');
+      }
+    } else if (lastDot >= 0) {
+      const afterDot = s.slice(lastDot + 1);
+      if (dotCount > 1 && afterDot.length === 2) {
+        // 1.250.00 -> son nokta ondalık, öncekiler binlik
+        s = s.slice(0, lastDot).replace(/\./g, '') + '.' + afterDot;
+      } else if (dotCount > 1 || (afterDot.length === 3 && /^\d{1,3}\./.test(s))) {
+        s = s.replace(/\./g, '');
       }
     }
     const val = parseFloat(s);
@@ -1093,7 +1129,7 @@ window.ExtensionsService = (() => {
   function needsEbcdicFallback(lines) {
     if (!Array.isArray(lines) || !lines.length) return true;
     const txt = lines.map((l) => l.text.toLocaleLowerCase('tr')).join('\n');
-    const hasYear = /\b202\d\b/.test(txt);
+    const hasYear = /\b20\d{2}\b/.test(txt);
     const hasKw = (
       txt.includes('dönem borcu') ||
       /d[öo\s]?nem\s+borcu/.test(txt) ||
@@ -1116,7 +1152,7 @@ window.ExtensionsService = (() => {
   function isReadableBankStatementLines(lines) {
     if (!Array.isArray(lines) || !lines.length) return false;
     const txt = lines.map((l) => l.text.toLocaleLowerCase('tr')).join('\n');
-    const hasYear = /\b202\d\b/.test(txt);
+    const hasYear = /\b20\d{2}\b/.test(txt);
     const hasKw = (
       txt.includes('dönem borcu') ||
       txt.includes('kart limiti') ||
@@ -1378,9 +1414,9 @@ window.ExtensionsService = (() => {
     try {
       const ds = new DecompressionStream('deflate');
       const writer = ds.writable.getWriter();
-      writer.write(u8);
-      writer.close();
+      const writePromise = writer.write(u8).then(() => writer.close()).catch(() => {});
       const ab = await new Response(ds.readable).arrayBuffer();
+      await writePromise;
       return new Uint8Array(ab);
     } catch (e) {
       return null;
@@ -1619,7 +1655,7 @@ window.ExtensionsService = (() => {
     const bankName = detectBankName(fullTextLower);
 
     let statementYear = new Date().getFullYear();
-    const yearMatches = fullTextLower.match(/\b(202[0-9])\b/g);
+    const yearMatches = fullTextLower.match(/\b(20\d{2})\b/g);
     if (yearMatches && yearMatches.length) {
       const freq = {};
       yearMatches.forEach((y) => { freq[y] = (freq[y] || 0) + 1; });
@@ -1911,7 +1947,19 @@ window.ExtensionsService = (() => {
       const ln = lines[i];
       const cc = lineCols[i] || {};
       const dm = ln.text.match(UNIVERSAL_DATE_START_RE);
-      const isoDate = parseTurkishDate(dm[1], statementYear);
+      // Yılsız DD.MM tarihlerinde Ocak/Şubat ekstresindeki Kasım/Aralık işlemleri bir önceki yıla aittir
+      let effYear = statementYear;
+      const isYearlessToken = /^\d{1,2}[.\/-]\d{1,2}$/.test(dm[1].trim());
+      if (isYearlessToken) {
+        const refStmtDate = statementCutoffDate || statementDueDate;
+        if (refStmtDate && /^\d{4}-\d{2}/.test(refStmtDate)) {
+          const refYr = parseInt(refStmtDate.slice(0, 4), 10);
+          const refMo = parseInt(refStmtDate.slice(5, 7), 10);
+          const tokMo = parseInt(dm[1].trim().split(/[.\/-]/)[1], 10);
+          effYear = (refMo <= 2 && tokMo >= 11) ? (refYr - 1) : refYr;
+        }
+      }
+      const isoDate = parseTurkishDate(dm[1], effYear);
       if (!isoDate) continue;
 
       const tutarCol = cc.tutar || null;
@@ -2208,6 +2256,13 @@ window.ExtensionsService = (() => {
     const doc = parser.parseFromString(String(htmlText || ''), 'text/html');
     const bodyTextLower = (doc.body ? doc.body.textContent : htmlText).toLocaleLowerCase('tr');
     const bankName = detectBankName(bodyTextLower);
+    let htmlFallbackYear = new Date().getFullYear();
+    const hYears = bodyTextLower.match(/\b(20\d{2})\b/g);
+    if (hYears && hYears.length) {
+      const freq = {};
+      hYears.forEach((y) => { freq[y] = (freq[y] || 0) + 1; });
+      htmlFallbackYear = Number(Object.entries(freq).sort((a, b) => b[1] - a[1])[0][0]);
+    }
     const isCardDoc = bodyTextLower.includes('kredi kart') || bodyTextLower.includes('hesap özeti') || bodyTextLower.includes('bankkart') || bodyTextLower.includes('dönem borcu');
 
     let statementTotal = null;
@@ -2240,16 +2295,16 @@ window.ExtensionsService = (() => {
         if (typeof limRes === 'number') statementCardLimit = limRes;
       }
       if (!statementDueDate && (joinedLower.includes('son ödeme tarihi') || joinedLower.includes('son odeme tarihi')) && !joinedLower.includes('sonraki')) {
-        const md = joined.match(new RegExp('son\s+[öo]deme\s+tarihi[^0-9]*?' + ANY_DATE_RE.source, 'i'));
-        if (md) statementDueDate = parseTurkishDate(md[1]);
+        const md = joined.match(new RegExp('son\\s+[öo]deme\\s+tarihi[^0-9]*?' + ANY_DATE_RE.source, 'i'));
+        if (md) statementDueDate = parseTurkishDate(md[1], htmlFallbackYear);
       }
       if (!statementCutoffDate && (joinedLower.includes('hesap kesim tarihi') || joinedLower.includes('ekstre tarihi')) && !joinedLower.includes('sonraki')) {
-        const mc = joined.match(new RegExp('(?:hesap\s+kesim|ekstre)\s+tarihi[^0-9]*?' + ANY_DATE_RE.source, 'i'));
-        if (mc) statementCutoffDate = parseTurkishDate(mc[1]);
+        const mc = joined.match(new RegExp('(?:hesap\\s+kesim|ekstre)\\s+tarihi[^0-9]*?' + ANY_DATE_RE.source, 'i'));
+        if (mc) statementCutoffDate = parseTurkishDate(mc[1], htmlFallbackYear);
       }
       if (statementTotal === null && (joinedLower.includes('dönem borcu tl') || joinedLower.includes('hesap özeti borcu') || joinedLower.includes('ekstre borcu'))) {
         for (const c of cells) {
-          const m = c.match(/((?:\d{1,3}(?:\.\d{3})+|\d+),\d{2})/);
+          const m = c.match(ANY_AMT_RE);
           if (m) {
             const v = parseTurkishNumber(m[1]);
             if (!isNaN(v) && v > 0) { statementTotal = v; break; }
@@ -2257,12 +2312,12 @@ window.ExtensionsService = (() => {
         }
       }
       if (joinedLower.includes('=') && joinedLower.includes('+') && cells.length >= 7) {
-        const ms = cells[2].match(/((?:\d{1,3}(?:\.\d{3})+|\d+),\d{2})/);
+        const ms = cells[2].match(ANY_AMT_RE);
         if (ms) statementSpending = parseTurkishNumber(ms[1]);
         return;
       }
 
-      const isoDate = parseTurkishDate(cells[0]);
+      const isoDate = parseTurkishDate(cells[0], htmlFallbackYear);
       if (!isoDate) return;
 
       const desc = (cells[1] || '').trim();
@@ -2284,7 +2339,8 @@ window.ExtensionsService = (() => {
 
       const isCreditSign = amtStr.includes('+') || amtStr.includes('-') || val < 0;
       const isRepayment = isCardDoc && REPAYMENT_ONLY_RE.test(desc);
-      const isRefund = isCardDoc && (REFUND_ONLY_RE.test(desc) || REFUND_ONLY_RE.test(taksitStr));
+      const isReversalExpense = isCardDoc && !isCreditSign && REVERSAL_EXPENSE_RE.test(desc);
+      const isRefund = isCardDoc && !isReversalExpense && (REFUND_ONLY_RE.test(desc) || REFUND_ONLY_RE.test(taksitStr));
 
       let direction = 'Gider';
       let preUnchecked = false;
@@ -2295,6 +2351,9 @@ window.ExtensionsService = (() => {
           direction = 'Gelir';
           preUnchecked = true;
           rowKind = 'repayment';
+        } else if (isReversalExpense) {
+          direction = 'Gider';
+          rowKind = 'expense';
         } else if (isRefund || isCreditSign) {
           direction = 'Gelir';
           preUnchecked = false;
@@ -2516,7 +2575,7 @@ window.ExtensionsService = (() => {
     const rules = [
       { cat: 'Market & Gıda', keys: [
         'migros', 'bim ', ' bim', 'bima.s', 'a101', '9931-f060', '9931 f060', 'şok', 'sok market', 'carrefour',
-        'file market', 'file ', 'fİle', 'tarım kredi', 'macrocenter', 'getir', 'yemeksepeti', 'trendyol yemek',
+        'file market', 'file ', 'file', 'tarım kredi', 'macrocenter', 'getir', 'yemeksepeti', 'trendyol yemek',
         'starbucks', 'kahve', 'coffee', 'fırın', 'firin', 'kasap', 'manav', 'market', 'gıda', 'gida',
         'restoran', 'lokanta', 'kebap', 'köfteci', 'kofteci', 'döner', 'doner', 'pasta', 'şekerleme', 'sekerleme',
         'fırıncı', 'firinci', 'çitlekçi', 'citlekci', 'gross', 'oba gıda', 'abone gıda', 'yufka', 'aspava',
@@ -2820,6 +2879,50 @@ window.ExtensionsService = (() => {
     return { ...extSyncStatus };
   }
 
+  function clearLocalUserData() {
+    try {
+      [KEYS.ASSETS, KEYS.CAT_LIMITS, KEYS.NET_WORTH_HIST, KEYS.EXT_UPDATED, KEYS.MERCHANT_RULES].forEach((k) => {
+        localStorage.removeItem(k);
+      });
+    } catch (e) {}
+    extSyncStatus = { state: 'local', message: '' };
+  }
+
+  function renameCategoryReferences(oldName, newName, type = 'expense', gid = null) {
+    if (!oldName || !newName || oldName === newName) return;
+    const targetGid = gid || getGid();
+    let touched = false;
+    if (type === 'expense') {
+      const allLimits = readJson(KEYS.CAT_LIMITS, {});
+      const cur = allLimits[targetGid];
+      if (cur && typeof cur === 'object' && Object.prototype.hasOwnProperty.call(cur, oldName)) {
+        cur[newName] = cur[oldName];
+        delete cur[oldName];
+        allLimits[targetGid] = cur;
+        writeJson(KEYS.CAT_LIMITS, allLimits);
+        touched = true;
+      }
+    }
+    const rules = getMerchantRules();
+    let rulesChanged = false;
+    Object.keys(rules).forEach((k) => {
+      const sep = k.indexOf('::');
+      const rType = sep > 0 ? k.slice(0, sep) : 'expense';
+      if (rType === type && rules[k] === oldName) {
+        rules[k] = newName;
+        rulesChanged = true;
+      }
+    });
+    if (rulesChanged) {
+      writeJson(KEYS.MERCHANT_RULES, rules);
+      touched = true;
+    }
+    if (touched) {
+      touchGroup(targetGid);
+      triggerCloudPush(targetGid);
+    }
+  }
+
   return {
     ASSET_TYPES,
     getAssets,
@@ -2870,6 +2973,8 @@ window.ExtensionsService = (() => {
     hasLocalGroupData,
     hasLocalMetaData,
     setSyncStatus,
-    getSyncStatus
+    getSyncStatus,
+    clearLocalUserData,
+    renameCategoryReferences
   };
 })();

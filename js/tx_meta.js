@@ -64,8 +64,8 @@ window.TxMeta = (() => {
       if (isNaN(amt) || amt <= 0) return;
       const rawType = it.type !== undefined ? it.type : it.y;
       const type = (rawType === 'income' || rawType === 'i') ? 'income' : 'expense';
-      const instIdx = Math.max(1, parseInt(it.instIdx !== undefined ? it.instIdx : (it.ii || 1), 10) || 1);
       const instTot = Math.max(1, parseInt(it.instTot !== undefined ? it.instTot : (it.it || 1), 10) || 1);
+      const instIdx = Math.min(instTot, Math.max(1, parseInt(it.instIdx !== undefined ? it.instIdx : (it.ii || 1), 10) || 1));
       out.push({
         date: String(it.date !== undefined ? it.date : (it.d || '')).slice(0, 10),
         title: String(it.title !== undefined ? it.title : (it.t || 'Harcama')).trim().slice(0, 85),
@@ -124,9 +124,11 @@ window.TxMeta = (() => {
     if (pm) {
       paidAmount = Math.max(0, parseFloat(pm[1]) || 0);
     }
-    if (isPaid && amount > 0) {
-      paidAmount = amount;
-    } else if (amount > 0 && paidAmount > amount) {
+    if (isPaid) {
+      paidAmount = amount > 0 ? amount : 0;
+    } else if (amount <= 0) {
+      paidAmount = 0;
+    } else if (paidAmount > amount) {
       paidAmount = amount;
     }
 
@@ -160,11 +162,11 @@ window.TxMeta = (() => {
 
     // Metadata bloklarını çıkarıp etiketleri ve temiz notu ayır
     const stripped = raw
-      .replace(STMT_DETAIL_RE, ' ')
-      .replace(PERIOD_SHIFT_RE, ' ')
+      .replace(new RegExp(STMT_DETAIL_RE.source, 'g'), ' ')
+      .replace(new RegExp(PERIOD_SHIFT_RE.source, 'gi'), ' ')
       .replace(PENDING_RE, ' ')
-      .replace(PARTIAL_RE, ' ')
-      .replace(PARTIAL_LOG_RE, ' ');
+      .replace(new RegExp(PARTIAL_RE.source, 'gi'), ' ')
+      .replace(new RegExp(PARTIAL_LOG_RE.source, 'gi'), ' ');
 
     const tags = [];
     const seenTags = new Set();
@@ -206,11 +208,11 @@ window.TxMeta = (() => {
   function compose({ cleanNotes = '', tags = [], isPendingAmount = false, paidAmount = 0, partialLogs = [], statementItems = [], periodShift = 0 }) {
     const parts = [];
     const note = String(cleanNotes || '')
-      .replace(STMT_DETAIL_RE, ' ')
-      .replace(PERIOD_SHIFT_RE, ' ')
+      .replace(new RegExp(STMT_DETAIL_RE.source, 'g'), ' ')
+      .replace(new RegExp(PERIOD_SHIFT_RE.source, 'gi'), ' ')
       .replace(PENDING_RE, ' ')
-      .replace(PARTIAL_RE, ' ')
-      .replace(PARTIAL_LOG_RE, ' ')
+      .replace(new RegExp(PARTIAL_RE.source, 'gi'), ' ')
+      .replace(new RegExp(PARTIAL_LOG_RE.source, 'gi'), ' ')
       .replace(/\s{2,}/g, ' ')
       .trim();
 

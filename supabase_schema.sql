@@ -151,7 +151,26 @@ create policy "group_insert" on public.budget_groups
 
 drop policy if exists "group_update" on public.budget_groups;
 create policy "group_update" on public.budget_groups
-  for update using (public.is_group_member(id));
+  for update using (public.is_group_member(id))
+  with check (public.is_group_member(id));
+
+-- Grup sahibi (created_by) alanının üyeler tarafından değiştirilip grubun ele geçirilmesini engelle
+create or replace function public.prevent_group_owner_hijack()
+returns trigger
+language plpgsql
+as $$
+begin
+  if new.created_by is distinct from old.created_by and auth.uid() is not null then
+    raise exception 'Grup sahibi (created_by) değiştirilemez.';
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_prevent_group_owner_hijack on public.budget_groups;
+create trigger trg_prevent_group_owner_hijack
+  before update on public.budget_groups
+  for each row execute function public.prevent_group_owner_hijack();
 
 drop policy if exists "group_delete" on public.budget_groups;
 create policy "group_delete" on public.budget_groups
@@ -161,9 +180,16 @@ drop policy if exists "members_select" on public.group_members;
 create policy "members_select" on public.group_members
   for select using (public.is_group_member(group_id) or user_id = auth.uid());
 
+-- Doğrudan INSERT sadece grubun kurucusuna izin verir; davetliler join_group_by_code RPC'si ile katılır
 drop policy if exists "members_insert" on public.group_members;
 create policy "members_insert" on public.group_members
-  for insert with check (user_id = auth.uid());
+  for insert with check (
+    user_id = auth.uid()
+    and exists (
+      select 1 from public.budget_groups bg
+      where bg.id = group_id and bg.created_by = auth.uid()
+    )
+  );
 
 drop policy if exists "members_delete" on public.group_members;
 create policy "members_delete" on public.group_members

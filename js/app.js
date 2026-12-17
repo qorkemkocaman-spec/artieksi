@@ -68,6 +68,8 @@
   let pinFlowMode = 'unlock'; // 'unlock' | 'setup1' | 'setup2' | 'disable'
   let pinBuffer = '';
   let pinFirstEntry = '';
+  let pinFailCount = 0;
+  let pinLockedUntil = 0;
   let lastHiddenAt = 0;
 
   let chart12Instance = null;
@@ -80,6 +82,14 @@
 
   function escapeHtml(str) {
     return String(str ?? '').replace(/[&<>"']/g, (m) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+  }
+
+  function safeColor(color, fallback = '#64748b') {
+    const c = String(color || '').trim();
+    if (/^#([0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(c)) return c;
+    if (/^(?:rgb|hsl)a?\(\s*[0-9.,%\s/]+\)$/i.test(c)) return c;
+    if (/^var\(--[a-z0-9_-]+\)$/i.test(c)) return c;
+    return fallback;
   }
 
   let toastTimer = null;
@@ -1545,11 +1555,13 @@
       `;
       const half = Number((stmtSplitTotalAmt / 2).toFixed(2));
       const rem = Number((stmtSplitTotalAmt - half).toFixed(2));
-      const expCats = S.getAllCategories('expense');
-      const altCat = (expCats.find((c) => c.name !== target.category) || expCats[0] || { name: 'Diğer Gider' }).name;
+      const splitType = target.type === 'income' ? 'income' : 'expense';
+      const splitCats = S.getAllCategories(splitType);
+      const fallbackSplitCat = splitType === 'income' ? 'Diğer Gelir' : 'Diğer Gider';
+      const altCat = (splitCats.find((c) => c.name !== target.category) || splitCats[0] || { name: fallbackSplitCat }).name;
 
-      populateStmtItemCategorySelect('stmtSplitCat1', 'expense', target.category);
-      populateStmtItemCategorySelect('stmtSplitCat2', 'expense', altCat);
+      populateStmtItemCategorySelect('stmtSplitCat1', splitType, target.category);
+      populateStmtItemCategorySelect('stmtSplitCat2', splitType, altCat);
       $('stmtSplitAmt1').value = half.toFixed(2);
       $('stmtSplitAmt2').value = rem.toFixed(2);
       $('stmtSplitTitle1').value = `${target.title} (1)`;
@@ -2140,7 +2152,7 @@
               ${amtHtml}
             </div>
             <div class="debt-bar-bg">
-              <div class="debt-bar-fg" style="width:${Math.max(6, d.progressPct)}%; background:${d.color};"></div>
+              <div class="debt-bar-fg" style="width:${Math.max(6, d.progressPct)}%; background:${safeColor(d.color, '#3b82f6')};"></div>
             </div>
             <div style="display:flex; justify-content:space-between; font-size:11px; color:var(--text-muted); margin-top:4px;">
               <span>${d.paidCount}/${d.totalCount} ödendi (%${d.progressPct})</span>
@@ -2961,7 +2973,7 @@
     $('budgetLimitsEditList').innerHTML = cats.map((c) => `
       <div class="hist-row">
         <div style="display:flex; align-items:center; gap:8px; flex:1; min-width:0;">
-          <span class="cat-mgr-dot" style="background:${c.color};"></span>
+          <span class="cat-mgr-dot" style="background:${safeColor(c.color)};"></span>
           <strong style="font-size:13.5px;">${escapeHtml(c.name)}</strong>
         </div>
         <div style="display:flex; align-items:center; gap:5px;">
@@ -3801,6 +3813,11 @@
   }
 
   async function handlePinKeyPress(key) {
+    if (pinFlowMode === 'unlock' && Date.now() < pinLockedUntil) {
+      const leftSec = Math.ceil((pinLockedUntil - Date.now()) / 1000);
+      $('lblPinError').textContent = `Çok fazla hatalı deneme. ${leftSec} sn bekleyin.`;
+      return;
+    }
     $('lblPinError').textContent = '';
     if (key === 'clear') {
       pinBuffer = '';
@@ -3822,11 +3839,20 @@
     if (pinFlowMode === 'unlock') {
       const ok = await X.verifyPin(code);
       if (ok) {
+        pinFailCount = 0;
+        pinLockedUntil = 0;
         pinUnlocked = true;
         hidePinOverlay();
       } else {
+        pinFailCount++;
         updatePinDots(true);
-        $('lblPinError').textContent = 'Hatalı PIN, tekrar deneyin.';
+        if (pinFailCount >= 5) {
+          pinLockedUntil = Date.now() + 30000;
+          pinFailCount = 0;
+          $('lblPinError').textContent = '5 hatalı deneme — 30 saniye kilitlendi.';
+        } else {
+          $('lblPinError').textContent = `Hatalı PIN, tekrar deneyin (${5 - pinFailCount} hak kaldı).`;
+        }
         setTimeout(() => { pinBuffer = ''; updatePinDots(false); }, 450);
       }
     } else if (pinFlowMode === 'setup1') {
@@ -4032,7 +4058,7 @@
       ${topDiffs.length ? topDiffs.map((c) => `
         <div class="cat-row" style="padding:6px 0;">
           <div class="cat-row-top" style="font-size:12.5px;">
-            <span><span style="color:${c.color}">●</span> ${escapeHtml(c.name)}</span>
+            <span><span style="color:${safeColor(c.color)}">●</span> ${escapeHtml(c.name)}</span>
             <span class="num num-mask"><strong>${C.formatCompact(c.curAmt, base)}</strong> <small>(${c.diff >= 0 ? '+' : ''}${C.formatCompact(c.diff, base)} · ${fmtPctBadge(c.pct, true)})</small></span>
           </div>
         </div>
@@ -4053,7 +4079,7 @@
         return `
           <div class="budget-row">
             <div class="cat-row-top" style="font-size:13px;">
-              <span><span style="color:${l.color}">●</span> <strong>${escapeHtml(l.category)}</strong></span>
+              <span><span style="color:${safeColor(l.color)}">●</span> <strong>${escapeHtml(l.category)}</strong></span>
               <span class="num num-mask"><strong>${C.formatCompact(l.spent, base)}</strong> / ${C.formatCompact(l.limit, base)} <span class="pill ${l.status === 'over' ? 'pill-danger' : l.status === 'warn' ? 'pill-warning' : 'pill-primary'}">%${l.pct}</span></span>
             </div>
             <div class="budget-bar-bg"><div class="budget-bar-fg" style="width:${Math.min(100, l.pct)}%; background:${barColor};"></div></div>
@@ -4130,10 +4156,10 @@
       ? breakdown.list.map((c) => `
           <div class="cat-row">
             <div class="cat-row-top">
-              <span><span style="color:${c.color}">●</span> ${escapeHtml(c.name)} <small style="color:var(--text-muted)">(%${c.share.toFixed(1)})</small></span>
+              <span><span style="color:${safeColor(c.color)}">●</span> ${escapeHtml(c.name)} <small style="color:var(--text-muted)">(%${c.share.toFixed(1)})</small></span>
               <span class="num">${C.format(c.amount, base)}</span>
             </div>
-            <div class="cat-bar-bg"><div class="cat-bar-fg" style="width:${c.share}%; background:${c.color}"></div></div>
+            <div class="cat-bar-bg"><div class="cat-bar-fg" style="width:${c.share}%; background:${safeColor(c.color)}"></div></div>
             <div class="cat-subs">${c.subList.map((s) => `${escapeHtml(s.name)}: ${C.formatCompact(s.amount, base)}`).join(' · ')}</div>
           </div>
         `).join('')
@@ -4541,13 +4567,15 @@
     } else {
       $('btnStartFinanceTest').textContent = 'Testi Yenile';
       const dtStr = new Date(latest.date).toLocaleDateString('tr-TR');
-      const barsHtml = latest.breakdown.map((b) => `
+      const levelObj = latest.level && typeof latest.level === 'object' ? latest.level : { label: 'Skor', color: '#059669', desc: '' };
+      const levelCol = safeColor(levelObj.color, '#059669');
+      const barsHtml = (Array.isArray(latest.breakdown) ? latest.breakdown : []).map((b) => `
         <div class="cat-row" style="padding:7px 0;">
           <div class="cat-row-top" style="font-size:12.5px;">
-            <span><span style="color:${b.color}">●</span> ${escapeHtml(b.name)}</span>
-            <span><span class="pill ${b.pct >= 75 ? 'pill-primary' : b.pct >= 50 ? 'pill-warning' : 'pill-danger'}">${b.status} · %${b.pct}</span></span>
+            <span><span style="color:${safeColor(b.color)}">●</span> ${escapeHtml(b.name)}</span>
+            <span><span class="pill ${b.pct >= 75 ? 'pill-primary' : b.pct >= 50 ? 'pill-warning' : 'pill-danger'}">${escapeHtml(b.status)} · %${Number(b.pct || 0)}</span></span>
           </div>
-          <div class="cat-bar-bg"><div class="cat-bar-fg" style="width:${b.pct}%; background:${b.color};"></div></div>
+          <div class="cat-bar-bg"><div class="cat-bar-fg" style="width:${Math.min(100, Math.max(0, Number(b.pct || 0)))}%; background:${safeColor(b.color)};"></div></div>
         </div>
       `).join('');
 
@@ -4557,13 +4585,13 @@
 
       box.innerHTML = `
         <div class="score-hero">
-          <div class="score-circle" style="background:${latest.level.color};">
+          <div class="score-circle" style="background:${levelCol};">
             <span class="sc-num num">${latest.totalScore}</span>
             <span class="sc-max">/ ${latest.maxScore}</span>
           </div>
           <div>
-            <div style="font-size:17px; font-weight:900; color:${latest.level.color};">${escapeHtml(latest.level.label)}</div>
-            <div style="font-size:12.5px; color:var(--text-muted); margin-top:2px;">${escapeHtml(latest.level.desc)}</div>
+            <div style="font-size:17px; font-weight:900; color:${levelCol};">${escapeHtml(levelObj.label)}</div>
+            <div style="font-size:12.5px; color:var(--text-muted); margin-top:2px;">${escapeHtml(levelObj.desc)}</div>
             <div class="hint-text">Son test: ${dtStr}</div>
           </div>
         </div>
@@ -5214,7 +5242,7 @@
     el.innerHTML = list.map((c) => `
       <div class="cat-mgr-row">
         <div style="display:flex; align-items:center; gap:9px; min-width:0; flex:1;">
-          <span class="cat-mgr-dot" style="background:${c.color};"></span>
+          <span class="cat-mgr-dot" style="background:${safeColor(c.color)};"></span>
           <div style="min-width:0;">
             <div style="font-weight:700; font-size:13.5px;">${escapeHtml(c.name)}</div>
             <div class="hint-text" style="margin:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${(c.subs && c.subs.length) ? escapeHtml(c.subs.join(', ')) : 'Alt kategori yok'}</div>
@@ -5402,6 +5430,13 @@
     });
 
     document.addEventListener('keydown', (ev) => {
+      const pinEl = $('pinLockOverlay');
+      if (pinEl && !pinEl.classList.contains('app-hidden')) {
+        if (/^\d$/.test(ev.key)) { ev.preventDefault(); handlePinKeyPress(ev.key); return; }
+        if (ev.key === 'Backspace') { ev.preventDefault(); handlePinKeyPress('back'); return; }
+        if (ev.key === 'Delete') { ev.preventDefault(); handlePinKeyPress('clear'); return; }
+        return;
+      }
       if (ev.key !== 'Escape') return;
       const openModals = Array.from(document.querySelectorAll('.modal-backdrop.open'));
       if (openModals.length) {
@@ -5626,7 +5661,7 @@
 
     $('btnAddPartialPayment').addEventListener('click', async () => {
       const id = $('txId').value;
-      const val = parseFloat($('inpPartialAdd').value);
+      const val = parseFloat(String($('inpPartialAdd').value || '').replace(',', '.'));
       if (!id || isNaN(val) || val <= 0) {
         showToast('Geçerli bir kısmi ödeme tutarı girin');
         return;
@@ -5685,7 +5720,7 @@
           const extendFutureChecked = Boolean(id && isPending && $('txPendingExtendWrap').style.display !== 'none' && $('txPendingExtendFuture').checked);
           const customExtendMonths = Math.min(60, Math.max(1, parseInt($('txPendingExtendMonths').value, 10) || 11));
 
-          const pendingFutureOnly = isPending && safeAmt > 1 && (isCreatingSeries || extendFutureChecked);
+          const pendingFutureOnly = isPending && safeAmt > 0 && (isCreatingSeries || extendFutureChecked);
           const markCurrentPending = isPending && !isPaidNow && !pendingFutureOnly;
 
           const composedNotes = M.compose({
@@ -5731,7 +5766,10 @@
               ? ($('txOverdraftId')?.value || '')
               : '';
             if (odId && safeAmt > 0) {
-              X.adjustOverdraftBalance(odId, safeAmt);
+              const odObj = X.getOverdraftAccounts().find((o) => o.id === odId);
+              const odCur = (odObj && odObj.currency) || C.getBaseCurrency();
+              const odAmt = payload.currency === odCur ? safeAmt : C.convert(safeAmt, payload.currency, odCur);
+              X.adjustOverdraftBalance(odId, odAmt);
             }
             if (created.length > 1 && isPending) {
               showToast(`${created.length} aylık kayıt oluşturuldu — gelecek aylar “Tutar Bekleniyor” olarak eklendi!`);
@@ -6274,7 +6312,7 @@
       inputs.forEach((inp) => {
         const raw = inp.value.trim();
         if (!raw) return;
-        const num = parseFloat(raw);
+        const num = parseFloat(raw.replace(',', '.'));
         if (isNaN(num) || num <= 0) return;
         const tx = all.find((t) => t.id === inp.dataset.pendingInput);
         if (!tx) return;
@@ -6288,7 +6326,7 @@
           statementItems: meta.statementItems,
           periodShift: meta.periodShift
         });
-        patches.push({ id: tx.id, amount: num, notes: nextNotes });
+        patches.push({ id: tx.id, amount: Number(num.toFixed(2)), notes: nextNotes });
       });
       if (!patches.length) return showToast('Güncellenecek yeni tutar girmediniz');
       await runWithLoading(`${patches.length} kayıt güncelleniyor...`, async () => {
@@ -6410,7 +6448,7 @@
     $('btnSaveBudgetLimits').addEventListener('click', () => {
       const map = {};
       $('budgetLimitsEditList').querySelectorAll('[data-budget-cat]').forEach((inp) => {
-        const val = parseFloat(inp.value);
+        const val = parseFloat(String(inp.value || '').replace(',', '.'));
         if (!isNaN(val) && val > 0) map[inp.dataset.budgetCat] = val;
       });
       X.saveCategoryLimits(map);
@@ -6695,6 +6733,10 @@
               tags,
               statementItems
             });
+            const linkedCardObj = resolvedCardId ? S.getLocalCards().find((c) => c.id === resolvedCardId) : null;
+            const stmtCurrency = (linkedCardObj && linkedCardObj.currency)
+              ? linkedCardObj.currency
+              : ((csvParsedData && csvParsedData.bankName) ? 'TRY' : C.getBaseCurrency());
             const newTx = {
               id: S.uuid(),
               series_id: null,
@@ -6702,7 +6744,7 @@
               type: 'expense',
               title: stmtTitle,
               amount: stmtAmount,
-              currency: C.getBaseCurrency(),
+              currency: stmtCurrency,
               category: 'Kredi Kartı',
               subcategory: 'Ekstre Ödemesi',
               payment_method: payMethod,
@@ -6880,6 +6922,14 @@
       const targetId = $('periodCloseTarget').value;
       const transferAmt = parseFloat(String($('periodCloseAmount').value || '0').replace(',', '.')) || 0;
       const jumpNext = Boolean($('periodCloseJumpNext').checked);
+      const wasAlreadyClosed = S.isPeriodClosed(currentYm);
+      // Bekleyen giderler taşınmadan ÖNCE gerçek dönem netini hesapla (eksi bakiyenin artıya dönmesini önler)
+      const preCarrySum = A.summarizeMonth(allTxs, currentYm, base);
+      const isNegBeforeCarry = preCarrySum.remainingIncome < 0;
+
+      if (wasAlreadyClosed && ['asset', 'goal', 'overdraft'].includes(action) && transferAmt > 0.01) {
+        if (!confirm('Bu dönem zaten kapalı görünüyor. Seçtiğiniz bakiye aktarımı tekrar işlensin mi?')) return;
+      }
 
       await runWithLoading('Dönem kapatılıyor...', async () => {
         const summaryParts = [];
@@ -6930,24 +6980,34 @@
               summaryParts.push(`${C.format(transferAmt, base)} ile "${od.name}" eksi bakiyesi azaltıldı`);
             }
           } else if (action === 'rollover') {
-            const curSum = A.summarizeMonth(S.getLocalTransactions(), currentYm, base);
-            const isNegVal = curSum.remainingIncome < 0;
+            const isNegVal = isNegBeforeCarry;
             const rolloverTag = `[Devir:${currentYm}]`;
-            await S.addTransaction({
-              type: isNegVal ? 'expense' : 'income',
-              title: isNegVal ? `${A.formatMonthLabel(currentYm, false)} Devreden Eksi Bakiye` : `${A.formatMonthLabel(currentYm, false)} Devreden Kalan Bakiye`,
-              amount: Number(transferAmt.toFixed(2)),
-              currency: base,
-              category: isNegVal ? 'Diğer Gider' : 'Diğer Gelir',
-              subcategory: '',
-              due_date: nextStart,
-              payment_method: 'bank',
-              card_id: null,
-              recurrence: 'none',
-              installment_total: 1,
-              notes: `${rolloverTag} Dönem kapatma devri`,
-              is_paid: !isNegVal
-            });
+            const existingRollover = S.getLocalTransactions().find((t) => String(t.notes || '').includes(rolloverTag));
+            if (existingRollover) {
+              await S.updateTransaction(existingRollover.id, {
+                title: isNegVal ? `${A.formatMonthLabel(currentYm, false)} Devreden Eksi Bakiye` : `${A.formatMonthLabel(currentYm, false)} Devreden Kalan Bakiye`,
+                amount: Number(transferAmt.toFixed(2)),
+                currency: base,
+                due_date: nextStart,
+                is_paid: !isNegVal
+              }, 'single');
+            } else {
+              await S.addTransaction({
+                type: isNegVal ? 'expense' : 'income',
+                title: isNegVal ? `${A.formatMonthLabel(currentYm, false)} Devreden Eksi Bakiye` : `${A.formatMonthLabel(currentYm, false)} Devreden Kalan Bakiye`,
+                amount: Number(transferAmt.toFixed(2)),
+                currency: base,
+                category: isNegVal ? 'Diğer Gider' : 'Diğer Gelir',
+                subcategory: '',
+                due_date: nextStart,
+                payment_method: 'bank',
+                card_id: null,
+                recurrence: 'none',
+                installment_total: 1,
+                notes: `${rolloverTag} Dönem kapatma devri`,
+                is_paid: !isNegVal
+              });
+            }
             summaryParts.push(`${C.format(transferAmt, base)} ${A.formatMonthLabel(nextYm, false)} dönemine devredildi`);
           }
         }

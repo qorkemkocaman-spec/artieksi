@@ -36,7 +36,8 @@ window.AnalyticsService = (() => {
 
   // Bugünkü tarih hangi bütçe dönemine (YYYY-MM) düşüyor?
   function getCurrentPeriodYm(refIso = null, startDay = null) {
-    const sDay = startDay || getPeriodStartDay();
+    const rawDay = startDay || getPeriodStartDay();
+    const sDay = Math.min(28, Math.max(1, Number(rawDay) || 1));
     const iso = refIso || window.StorageService.todayISO();
     const [y, m, d] = iso.split('-').map(Number);
     const baseYm = `${y}-${String(m).padStart(2, '0')}`;
@@ -46,7 +47,8 @@ window.AnalyticsService = (() => {
 
   // Seçili dönem (ym) için başlangıç-bitiş ISO tarihleri ve etiket
   function getPeriodRange(ym, startDay = null) {
-    const sDay = startDay || getPeriodStartDay();
+    const rawDay = startDay || getPeriodStartDay();
+    const sDay = Math.min(28, Math.max(1, Number(rawDay) || 1));
     const [y, m] = ym.split('-').map(Number);
     if (sDay <= 1) {
       const start = `${ym}-01`;
@@ -105,8 +107,9 @@ window.AnalyticsService = (() => {
     const M = window.TxMeta;
     if (!M) return transactions;
 
-    const sDay = startDay || getPeriodStartDay();
+    const sDay = Math.min(28, Math.max(1, Number(startDay || getPeriodStartDay()) || 1));
     const out = [];
+    const rawStatements = [];
 
     transactions.forEach((tx) => {
       if (!tx || tx.type !== 'expense') {
@@ -119,6 +122,7 @@ window.AnalyticsService = (() => {
         out.push(tx);
         return;
       }
+      rawStatements.push(tx);
 
       const txAmount = Number(tx.amount || 0);
       if (txAmount <= 0) {
@@ -132,6 +136,14 @@ window.AnalyticsService = (() => {
       const tagOnlyNotes = meta.tags && meta.tags.length
         ? meta.tags.map((t) => `#${t}`).join(' ')
         : '';
+      const partialRatio = (!tx.is_paid && meta.paidAmount > 0 && txAmount > 0)
+        ? Math.min(1, meta.paidAmount / txAmount)
+        : 0;
+      const makeRowNotes = (amt) => {
+        if (partialRatio <= 0 || amt <= 0) return tagOnlyNotes;
+        const pAmt = Number((amt * partialRatio).toFixed(2));
+        return M.compose({ cleanNotes: '', tags: meta.tags || [], paidAmount: pAmt });
+      };
 
       const expBuckets = [];
       const refunds = [];
@@ -179,7 +191,8 @@ window.AnalyticsService = (() => {
       });
 
       if (!expBuckets.length) {
-        // Sadece iade içeren ekstrede yapay gider üretme
+        // Ekstre kalemi sadece iade olsa bile ana ekstre borcu (>0) varsa kaybolmasın
+        out.push({ ...tx, notes: makeRowNotes(txAmount), _fromStatement: true, _parentStatementId: tx.id });
         return;
       }
 
@@ -236,6 +249,7 @@ window.AnalyticsService = (() => {
       const activeSum = activeItems.reduce((acc, b) => acc + b.remaining, 0);
 
       if (activeSum <= 0.005) {
+        out.push({ ...tx, notes: makeRowNotes(txAmount), _fromStatement: true, _parentStatementId: tx.id });
         return;
       }
 
@@ -264,7 +278,7 @@ window.AnalyticsService = (() => {
           recurrence: 'none',
           installment_index: b.instIdx,
           installment_total: b.instTot,
-          notes: tagOnlyNotes,
+          notes: makeRowNotes(finalAmt),
           _fromStatement: true,
           _parentStatementId: tx.id,
           updated_at: tx.updated_at
@@ -291,7 +305,7 @@ window.AnalyticsService = (() => {
           recurrence: 'none',
           installment_index: 1,
           installment_total: 1,
-          notes: tagOnlyNotes,
+          notes: makeRowNotes(remainder),
           _fromStatement: true,
           _parentStatementId: tx.id,
           updated_at: tx.updated_at
@@ -299,6 +313,8 @@ window.AnalyticsService = (() => {
       }
     });
 
+    // Spend modunda projeksiyonların devam eden ekstre taksitlerini kaybetmemesi için ham ekstre referansını iliştir
+    Object.defineProperty(out, '_rawStatements', { value: rawStatements, enumerable: false });
     return out;
   }
 
@@ -323,13 +339,13 @@ window.AnalyticsService = (() => {
         paidExpense += paidVal;
         if (!tx.is_paid) {
           unpaidExpense += remVal;
-          if (tx.due_date < today) overdueCount++;
+          if (tx.due_date && tx.due_date < today) overdueCount++;
         }
       }
     });
 
     const remainingIncome = totalIncome - totalExpense;
-    const paidRatio = totalExpense > 0 ? Math.min(100, Math.round((paidExpense / totalExpense) * 100)) : 100;
+    const paidRatio = totalExpense > 0 ? Math.max(0, Math.min(100, Math.round((paidExpense / totalExpense) * 100))) : 100;
 
     return {
       items,
@@ -371,7 +387,7 @@ window.AnalyticsService = (() => {
       const cStart = `${sDt.getFullYear()}-${String(sDt.getMonth() + 1).padStart(2, '0')}-${String(sDt.getDate()).padStart(2, '0')}`;
 
       let dY = year, dM = monthIndex;
-      if (due < cutoff) {
+      if (due <= cutoff) {
         dM += 1;
         if (dM > 11) { dM = 0; dY += 1; }
       }
@@ -381,7 +397,8 @@ window.AnalyticsService = (() => {
 
     // En son kesilmiş dönem (cycleEnd <= todayStr) ve bir sonraki açık (biriken) dönem
     let closedY = ry, closedM = rm - 1;
-    if (rd < cutoff) {
+    const thisMonthCutoff = clampDate(ry, rm - 1, cutoff);
+    if (todayStr < thisMonthCutoff) {
       closedM -= 1;
       if (closedM < 0) { closedM = 11; closedY -= 1; }
     }
@@ -394,7 +411,7 @@ window.AnalyticsService = (() => {
     const cardCur = card.currency || window.CurrencyService.getBaseCurrency();
     const cardTxs = transactions.filter((t) => t.card_id === card.id && t.type === 'expense');
 
-    const hasUnpaidInClosed = cardTxs.some((t) => !t.is_paid && t.due_date <= closedCycle.statementDueDate);
+    const hasUnpaidInClosed = cardTxs.some((t) => !t.is_paid && t.due_date >= closedCycle.cycleStart && t.due_date <= closedCycle.statementDueDate);
     const hasPaidInClosed = cardTxs.some((t) => t.is_paid && t.due_date >= closedCycle.cycleStart && t.due_date <= closedCycle.statementDueDate);
 
     // Kesilmiş ekstrenin ödenmemiş borcu varsa VEYA kesim-son ödeme penceresindeysek (ve ödenmemişse) kesilmiş dönemi baz al!
@@ -408,21 +425,33 @@ window.AnalyticsService = (() => {
     let earliestUnpaidBillDue = null;
 
     const M = window.TxMeta;
+    const hasStmtInActiveCycle = cardTxs.some((t) => {
+      const m = M ? M.parse(t) : null;
+      const isBill = t.category === 'Kredi Kartı' || Boolean(m && m.hasStatementDetails);
+      if (!isBill) return false;
+      return (t.due_date >= cycleStart && t.due_date <= cycleEnd) || (t.due_date > cycleEnd && t.due_date <= statementDueDate);
+    });
+
     cardTxs.forEach((t) => {
       const val = window.CurrencyService.convert(t.amount, t.currency, cardCur);
       const meta = M ? M.parse(t) : null;
       const unpaidVal = t.is_paid ? 0 : (meta ? window.CurrencyService.convert(meta.remainingAmount, t.currency, cardCur) : val);
       const isStatementBill = t.category === 'Kredi Kartı' || Boolean(meta && meta.hasStatementDetails);
 
+      const inActiveCycle = (t.due_date >= cycleStart && t.due_date <= cycleEnd)
+        || (isStatementBill && t.due_date > cycleEnd && t.due_date <= statementDueDate);
+
+      // Aynı dönemde hem ekstre faturası hem tekil kart harcaması varsa çift sayımı önle
+      if (hasStmtInActiveCycle && !isStatementBill && inActiveCycle) {
+        return;
+      }
+
       if (!t.is_paid) {
         totalUnpaidDebt += unpaidVal;
-        if (isStatementBill && (!earliestUnpaidBillDue || t.due_date < earliestUnpaidBillDue)) {
+        if (isStatementBill && t.due_date >= closedCycle.cycleStart && (!earliestUnpaidBillDue || t.due_date < earliestUnpaidBillDue)) {
           earliestUnpaidBillDue = t.due_date;
         }
       }
-
-      const inActiveCycle = (t.due_date >= cycleStart && t.due_date <= cycleEnd)
-        || (isStatementBill && t.due_date > cycleEnd && t.due_date <= statementDueDate);
 
       if (inActiveCycle) {
         cycleTotal += val;
@@ -498,15 +527,20 @@ window.AnalyticsService = (() => {
       .trim()
       .slice(0, 36);
 
-    const statements = transactions
+    const sourceForStmts = (Array.isArray(transactions._rawStatements) && transactions._rawStatements.length)
+      ? transactions._rawStatements
+      : transactions;
+
+    const statements = sourceForStmts
       .filter((t) => t.type === 'expense' && M.parse(t).hasStatementDetails)
       .sort((a, b) => (a.due_date || '').localeCompare(b.due_date || ''));
 
     // Hangi kartın hangi dönemde zaten aktarılmış ekstresi var? (çift sayım önlemi)
     const cardStmtPeriods = new Set();
     statements.forEach((st) => {
-      const cid = st.card_id || '__unassigned__';
-      cardStmtPeriods.add(`${cid}::${getEffectivePeriodYm(st)}`);
+      if (st.card_id) {
+        cardStmtPeriods.add(`${st.card_id}::${getEffectivePeriodYm(st)}`);
+      }
     });
 
     const latestChains = new Map();
@@ -522,7 +556,7 @@ window.AnalyticsService = (() => {
         const amtBase = C.convert(it.amount, st.currency || baseCurrency, baseCurrency);
         if (amtBase <= 0.01) return;
 
-        const key = `${cid}::${normInstKey(it.title)}::${tot}`;
+        const key = `${cid}::${normInstKey(it.title)}::${tot}::${Math.round(amtBase)}`;
         const prev = latestChains.get(key);
         if (!prev || parentYm > prev.parentYm || (parentYm === prev.parentYm && idx >= prev.instIdx)) {
           latestChains.set(key, {
@@ -554,7 +588,7 @@ window.AnalyticsService = (() => {
       const futureYms = [];
       for (let step = 1; step <= remSteps; step++) {
         const targetYm = shiftMonthKey(ch.parentYm, step);
-        if (cardStmtPeriods.has(`${ch.cid}::${targetYm}`)) continue;
+        if (ch.cardId && cardStmtPeriods.has(`${ch.cardId}::${targetYm}`)) continue;
         byYm[targetYm] = (byYm[targetYm] || 0) + ch.amountBase;
         totalVirtualRemaining += ch.amountBase;
         futureYms.push(targetYm);
@@ -646,7 +680,7 @@ window.AnalyticsService = (() => {
     let maxMonthsLeft = 0;
 
     Object.entries(seriesMap).forEach(([key, list]) => {
-      list.sort((a, b) => a.due_date.localeCompare(b.due_date));
+      list.sort((a, b) => (a.due_date || '').localeCompare(b.due_date || ''));
       const futureOrCurrent = list.filter((t) => getEffectivePeriodYm(t) >= currentYm && !t.is_paid);
       if (!futureOrCurrent.length) return;
 
@@ -663,7 +697,8 @@ window.AnalyticsService = (() => {
       // Bu dönem zaten ödendiyse (firstUnpaidYm > currentYm), kalan ay sayısı currentYm..lastYm farkına eşittir (off-by-one düzeltmesi)
       const hasUnpaidInCurrent = firstUnpaidYm <= currentYm;
       const calendarMonths = Math.max(1, monthsBetweenYm(currentYm, lastYm) + (hasUnpaidInCurrent ? 1 : 0));
-      const monthsLeft = Math.min(remainingCount, calendarMonths) === remainingCount ? remainingCount : calendarMonths;
+      const isNonMonthly = list.some((t) => t.recurrence === 'weekly' || t.recurrence === 'yearly');
+      const monthsLeft = isNonMonthly ? calendarMonths : Math.min(remainingCount, calendarMonths);
       if (calendarMonths > maxMonthsLeft) maxMonthsLeft = calendarMonths;
 
       const firstMeta = M ? M.parse(firstUnpaidTx) : { isPendingAmount: false };
@@ -671,7 +706,7 @@ window.AnalyticsService = (() => {
       let isPendingAmount = Boolean(firstMeta.isPendingAmount && Number(firstUnpaidTx.amount) <= 1);
       let lastKnownAmount = 0;
       if (isPendingAmount) {
-        const refTx = [...list].reverse().find((x) => Number(x.amount) > 1);
+        const refTx = [...list].reverse().find((x) => Number(x.amount) > 0);
         if (refTx) lastKnownAmount = conv(refTx);
       }
 
@@ -680,10 +715,10 @@ window.AnalyticsService = (() => {
         title: lastTx.title,
         category: lastTx.category,
         color: colorMap[lastTx.category] || '#3b82f6',
-        monthsLeft: remainingCount,
+        monthsLeft,
         calendarMonths,
         remainingCount,
-        remainingLabel: `${formatDurationTR(remainingCount)} kaldı`,
+        remainingLabel: `${formatDurationTR(monthsLeft)} kaldı`,
         monthlyAmount,
         isPendingAmount,
         lastKnownAmount,
@@ -706,8 +741,8 @@ window.AnalyticsService = (() => {
       totalDebt += addRem;
 
       const lastYm = futureActive[futureActive.length - 1];
-      const paidCount = ch.parentPaid ? ch.instIdx : Math.max(0, ch.instIdx - 1);
-      const remainingCount = Math.max(1, ch.instTot - paidCount);
+      const remainingCount = futureActive.length;
+      const paidCount = Math.max(0, ch.instTot - remainingCount);
       const progressPct = ch.instTot > 0 ? Math.round((paidCount / ch.instTot) * 100) : 0;
 
       // Eğer ekstre bu ayda ve zaten ödendiyse kalan taksitler gelecek aydan başlar (+0), ödenmediyse bu ay da dahildir (+1)
@@ -831,17 +866,19 @@ window.AnalyticsService = (() => {
     });
 
     // Her dönem için sonraki döneme geçişte tam olarak HANGİ borç/taksitlerin bittiğini hesapla
-    const periods = rawPeriods
-      .filter((p) => p.expense > 0)
-      .map((p, idx, arr) => {
-        const nextPeriod = idx + 1 < arr.length ? arr[idx + 1] : null;
-        const nextExp = nextPeriod ? nextPeriod.expense : 0;
-        const nextYm = nextPeriod ? nextPeriod.startYm : shiftMonthKey(p.endYm, 1);
-        const powerGain = Number(Math.max(0, p.expense - nextExp).toFixed(2));
-        const powerDelta = Number((p.expense - nextExp).toFixed(2));
+    const horizonEndYm = horizonYms[horizonYms.length - 1];
+    const periods = [];
+    rawPeriods.forEach((p, idx) => {
+      if (p.expense <= 0) return;
+      const nextRaw = idx + 1 < rawPeriods.length ? rawPeriods[idx + 1] : null;
+      const hitsHorizonCap = p.endYm === horizonEndYm && maxMonthsLeft >= horizon;
+      const nextExp = hitsHorizonCap ? p.expense : (nextRaw ? nextRaw.expense : 0);
+      const nextYm = nextRaw ? nextRaw.startYm : shiftMonthKey(p.endYm, 1);
+      const powerGain = Number(Math.max(0, p.expense - nextExp).toFixed(2));
+      const powerDelta = Number((p.expense - nextExp).toFixed(2));
 
-        const endItems = monthlyItemsByYm[p.endYm] || {};
-        const nextItems = monthlyItemsByYm[nextYm] || {};
+      const endItems = monthlyItemsByYm[p.endYm] || {};
+      const nextItems = hitsHorizonCap ? endItems : (monthlyItemsByYm[nextYm] || {});
         const endingItems = [];
         const startingItems = [];
 
@@ -878,10 +915,10 @@ window.AnalyticsService = (() => {
           : `${formatMonthLabel(p.startYm, false)} – ${endMonthLabel}`;
         const endOff = typeof p.endOffset === 'number' ? p.endOffset : p.startOffset;
 
-        return {
+        periods.push({
           ...p,
           nextYm,
-          hasNextPeriod: Boolean(nextPeriod),
+          hasNextPeriod: Boolean(nextRaw && nextRaw.expense > 0),
           endMonthLabel,
           periodLabel,
           // Artı Güç bu dönemin BİTİŞİNDE (endYm) kazanıldığı için kalan süre endOffset'e göre gösterilir
@@ -890,8 +927,8 @@ window.AnalyticsService = (() => {
           powerDelta,
           endingItems,
           startingItems
-        };
-      });
+        });
+    });
 
     return {
       totalDebt,
@@ -962,17 +999,25 @@ window.AnalyticsService = (() => {
         const stmtCatCnt = {};
         let totalRefundUnmatched = 0;
 
+        // 1. Geçiş: Önce tüm gider kalemlerini kategorilere topla (satır sırasından bağımsız)
         meta.statementItems.forEach((it) => {
+          if (it.type === 'income') return;
           const itemVal = window.CurrencyService.convert(it.amount, tx.currency, baseCurrency);
-          if (it.type === 'income') {
-            if (stmtCatNet[it.category]) {
-              stmtCatNet[it.category] = Math.max(0, stmtCatNet[it.category] - itemVal);
-            } else {
-              totalRefundUnmatched += itemVal;
-            }
+          stmtCatNet[it.category] = (stmtCatNet[it.category] || 0) + itemVal;
+          stmtCatCnt[it.category] = (stmtCatCnt[it.category] || 0) + 1;
+        });
+
+        // 2. Geçiş: İadeleri kendi kategorisinden düş, taşan kısmı genel iadeye aktar
+        meta.statementItems.forEach((it) => {
+          if (it.type !== 'income') return;
+          const itemVal = window.CurrencyService.convert(it.amount, tx.currency, baseCurrency);
+          const avail = stmtCatNet[it.category] || 0;
+          if (avail > 0) {
+            const used = Math.min(avail, itemVal);
+            stmtCatNet[it.category] = avail - used;
+            if (itemVal - used > 0.005) totalRefundUnmatched += (itemVal - used);
           } else {
-            stmtCatNet[it.category] = (stmtCatNet[it.category] || 0) + itemVal;
-            stmtCatCnt[it.category] = (stmtCatCnt[it.category] || 0) + 1;
+            totalRefundUnmatched += itemVal;
           }
         });
 
@@ -1063,7 +1108,8 @@ window.AnalyticsService = (() => {
 
   function getPurchasingPowerAnalysis(transactions, annualInflationPct, baseCurrency, excludeCard = false) {
     const curPeriodYm = getCurrentPeriodYm();
-    const monthlyRate = Math.pow(1 + Math.max(0, annualInflationPct) / 100, 1 / 12) - 1;
+    const safeInf = Number.isFinite(Number(annualInflationPct)) ? Math.max(0, Number(annualInflationPct)) : 0;
+    const monthlyRate = Math.pow(1 + safeInf / 100, 1 / 12) - 1;
 
     const rows = [];
     for (let i = -5; i <= 0; i++) {
@@ -1095,7 +1141,8 @@ window.AnalyticsService = (() => {
 
     const mInf = Math.pow(1 + annualInf, 1 / 12) - 1;
     const mRet = Math.pow(1 + annualRet, 1 / 12) - 1;
-    const startDate = goal.start_date ? new Date(goal.start_date + 'T00:00:00') : new Date();
+    const parsedStart = goal.start_date ? new Date(goal.start_date + 'T00:00:00') : new Date();
+    const startDate = isNaN(parsedStart.getTime()) ? new Date() : parsedStart;
     const maxMonths = 240;
 
     let balance = startBal;
@@ -1110,17 +1157,19 @@ window.AnalyticsService = (() => {
       const deflator = Math.pow(1 + mInf, m);
       const realBal = balance / deflator;
 
-      if (m === 0 || m % 3 === 0 || m === reachedMonth) {
+      const justReached = reachedMonth === null && balance >= nominalTarget;
+      if (justReached) {
+        reachedMonth = m;
+      }
+
+      if (m === 0 || m % 3 === 0 || m === reachedMonth || m === maxMonths) {
         seriesLabels.push(label);
         seriesRealBalance.push(Number(realBal.toFixed(0)));
         seriesNominalBalance.push(Number(balance.toFixed(0)));
         seriesNominalTarget.push(Number(nominalTarget.toFixed(0)));
       }
 
-      if (reachedMonth === null && balance >= nominalTarget) {
-        reachedMonth = m;
-        if (m >= 6) break;
-      }
+      if (justReached && m >= 6) break;
       if (reachedMonth !== null && m >= reachedMonth + 2) break;
 
       const adjustedContrib = monthlyContrib * deflator;
@@ -1137,7 +1186,7 @@ window.AnalyticsService = (() => {
     const realProgressPct = Math.min(100, Math.round((startBal / targetToday) * 100));
     const finalNominalTarget = reachedMonth !== null
       ? targetToday * Math.pow(1 + mInf, reachedMonth)
-      : targetToday * Math.pow(1 + mInf, 60);
+      : targetToday * Math.pow(1 + mInf, maxMonths);
 
     return {
       reachedMonth,
@@ -1310,6 +1359,8 @@ window.AnalyticsService = (() => {
     };
 
     const groups = new Map();
+    const minSubThreshold = Math.max(0.01, C.convert(5, 'TRY', baseCurrency));
+    const recentCutoffYm = shiftMonthKey(getCurrentPeriodYm(), -4);
     const pushOcc = (key, occ) => {
       if (!key || key.length < 3) return;
       if (!groups.has(key)) groups.set(key, []);
@@ -1325,7 +1376,7 @@ window.AnalyticsService = (() => {
           if (it.type === 'income') return;
           if ((it.instTot || 1) > 1) return;
           const valBase = C.convert(it.amount, tx.currency || baseCurrency, baseCurrency);
-          if (valBase < 5) return;
+          if (valBase < minSubThreshold) return;
           const dt = (it.date && /^\d{4}-\d{2}-\d{2}$/.test(it.date)) ? it.date : tx.due_date;
           const ym = getMonthKey(dt);
           pushOcc(cleanSubKey(it.title), {
@@ -1334,21 +1385,23 @@ window.AnalyticsService = (() => {
             ym,
             date: dt,
             amount: Number(valBase.toFixed(2)),
-            source: 'statement'
+            source: 'statement',
+            isMonthlyRecurrence: false
           });
         });
       } else {
-        const isKnownSub = tx.category === 'Abonelik' || tx.recurrence === 'monthly' || KNOWN_SUB_RE.test(tx.title);
+        const isKnownSub = tx.category === 'Abonelikler' || tx.category === 'Abonelik' || tx.recurrence === 'monthly' || KNOWN_SUB_RE.test(tx.title);
         if (!isKnownSub || (tx.installment_total || 1) > 1) return;
         const valBase = C.convert(tx.amount, tx.currency || baseCurrency, baseCurrency);
-        if (valBase < 5) return;
+        if (valBase < minSubThreshold) return;
         pushOcc(cleanSubKey(tx.title), {
           title: tx.title,
           category: tx.category || 'Abonelik',
           ym: getMonthKey(tx.due_date),
           date: tx.due_date,
           amount: Number(valBase.toFixed(2)),
-          source: 'direct'
+          source: 'direct',
+          isMonthlyRecurrence: tx.recurrence === 'monthly'
         });
       }
     });
@@ -1365,16 +1418,18 @@ window.AnalyticsService = (() => {
       const monthEntries = Object.values(byYm).sort((a, b) => a.ym.localeCompare(b.ym));
       const latest = monthEntries[monthEntries.length - 1];
       if (!latest) return;
+      // Son 4 aydan daha eski (iptal edilmiş) abonelikleri aktif listeden çıkar
+      if (latest.ym < recentCutoffYm) return;
 
-      const isKnownBrand = KNOWN_SUB_RE.test(latest.title) || latest.category === 'Abonelik';
-      if (monthEntries.length < 2 && !isKnownBrand) return;
+      const isKnownBrand = KNOWN_SUB_RE.test(latest.title) || latest.category === 'Abonelikler' || latest.category === 'Abonelik';
+      if (monthEntries.length < 2 && !latest.isMonthlyRecurrence) return;
 
       if (!isKnownBrand) {
         const amts = monthEntries.map((x) => x.amount);
         const minA = Math.min(...amts);
         const maxA = Math.max(...amts);
         if (minA <= 0 || (maxA / minA) > 1.65) return;
-        if (['Market & Gıda', 'Yeme & İçme', 'Ulaşım & Yakıt', 'Alışveriş', 'Giyim & Kişisel'].includes(latest.category)) {
+        if (['Market & Gıda', 'Yeme & İçme', 'Ulaşım & Araç', 'Ulaşım & Yakıt', 'Alışveriş', 'Giyim & Kişisel', 'Konut & Kira', 'Kredi & Borç'].includes(latest.category)) {
           return;
         }
       }
@@ -1384,8 +1439,8 @@ window.AnalyticsService = (() => {
       const prevAmt = prev ? prev.amount : null;
       const hikeAmount = prevAmt !== null ? Number((latestAmt - prevAmt).toFixed(2)) : 0;
       const hikePct = prevAmt && prevAmt > 0 ? Math.round(((latestAmt - prevAmt) / prevAmt) * 100) : 0;
-      const isHiked = prevAmt !== null && hikeAmount >= 5 && hikePct >= 3;
-      const isDropped = prevAmt !== null && hikeAmount <= -5 && hikePct <= -3;
+      const isHiked = prevAmt !== null && hikeAmount >= minSubThreshold && hikePct >= 3;
+      const isDropped = prevAmt !== null && hikeAmount <= -minSubThreshold && hikePct <= -3;
 
       detected.push({
         key,
@@ -1464,9 +1519,10 @@ window.AnalyticsService = (() => {
 
     cardList.forEach((c) => ensureBucket(c.id));
 
-    // 1) Ekstrelerdeki devam eden taksitleri (instIdx < instTot) tara ve en güncel taksit adımını koru
+    // 1) Ekstrelerdeki tüm taksit adımlarını (bitenler dahil!) dönemine göre tara ve sadece nextYm'e sarkanları al
     const bestStmtInstallments = new Map();
     const spotTotalsByCard = {};
+    const cardHasStmtInNextYm = new Set();
 
     const sortedStmts = (transactions || [])
       .filter((t) => t.type === 'expense' && M && M.parse(t).hasStatementDetails)
@@ -1475,29 +1531,34 @@ window.AnalyticsService = (() => {
     sortedStmts.forEach((stTx) => {
       const meta = M.parse(stTx);
       const cid = stTx.card_id || '__unassigned__';
+      const stmtYm = getEffectivePeriodYm(stTx);
+      if (stTx.card_id && stmtYm === nextYm) {
+        cardHasStmtInNextYm.add(stTx.card_id);
+      }
       let spotSum = 0;
 
       meta.statementItems.forEach((it) => {
-        if (it.type === 'income') return;
         const valBase = C.convert(it.amount, stTx.currency || baseCurrency, baseCurrency);
         if (valBase <= 0) return;
+        if (it.type === 'income') {
+          spotSum -= valBase;
+          return;
+        }
 
         if ((it.instTot || 1) > 1) {
-          if (it.instIdx < it.instTot) {
-            const k = `${cid}::${normInstKey(it.title)}::${it.instTot}`;
-            const prev = bestStmtInstallments.get(k);
-            if (!prev || it.instIdx >= prev.instIdx) {
-              bestStmtInstallments.set(k, {
-                cardId: stTx.card_id || null,
-                parentTitle: stTx.title,
-                title: it.title,
-                amountBase: valBase,
-                instIdx: it.instIdx,
-                instTot: it.instTot,
-                nextInstIdx: it.instIdx + 1,
-                category: it.category || 'Kredi Kartı'
-              });
-            }
+          const k = `${cid}::${normInstKey(it.title)}::${it.instTot}::${Math.round(valBase)}`;
+          const prev = bestStmtInstallments.get(k);
+          if (!prev || stmtYm > prev.stmtYm || (stmtYm === prev.stmtYm && it.instIdx >= prev.instIdx)) {
+            bestStmtInstallments.set(k, {
+              cardId: stTx.card_id || null,
+              stmtYm,
+              parentTitle: stTx.title,
+              title: it.title,
+              amountBase: valBase,
+              instIdx: it.instIdx,
+              instTot: it.instTot,
+              category: it.category || 'Kredi Kartı'
+            });
           }
         } else {
           spotSum += valBase;
@@ -1505,17 +1566,22 @@ window.AnalyticsService = (() => {
       });
 
       if (!spotTotalsByCard[cid]) spotTotalsByCard[cid] = [];
-      spotTotalsByCard[cid].push(spotSum);
+      spotTotalsByCard[cid].push(Math.max(0, spotSum));
     });
 
     bestStmtInstallments.forEach((inst) => {
+      if (inst.cardId && cardHasStmtInNextYm.has(inst.cardId)) return;
+      const delta = monthsBetweenYm(inst.stmtYm, nextYm);
+      if (delta < 1) return;
+      const projectedStep = inst.instIdx + delta;
+      if (projectedStep > inst.instTot) return;
       const bucket = ensureBucket(inst.cardId, inst.parentTitle || 'Kredi Kartı');
       bucket.continuingInstallments += inst.amountBase;
       bucket.items.push({
         source: 'stmt_inst',
         title: inst.title,
         amountBase: Number(inst.amountBase.toFixed(2)),
-        badge: `${inst.nextInstIdx}/${inst.instTot} Taksit`,
+        badge: `${projectedStep}/${inst.instTot} Taksit`,
         category: inst.category
       });
     });

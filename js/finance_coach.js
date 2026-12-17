@@ -266,13 +266,15 @@ window.FinanceCoach = (() => {
   }
 
   function evaluateAnswers(answersMap) {
+    const safeMap = (answersMap && typeof answersMap === 'object') ? answersMap : {};
     let totalScore = 0;
     const catTotals = {};
     const catMax = {};
     CATEGORIES.forEach((c) => { catTotals[c.id] = 0; catMax[c.id] = 0; });
 
     QUESTIONS.forEach((q) => {
-      const pts = Number(answersMap[q.id] ?? 0);
+      const raw = Number(safeMap[q.id] ?? 0);
+      const pts = Number.isFinite(raw) ? Math.min(100, Math.max(0, raw)) : 0;
       totalScore += pts;
       catTotals[q.cat] += pts;
       catMax[q.cat] += 100;
@@ -303,10 +305,12 @@ window.FinanceCoach = (() => {
     history.unshift(result);
     const trimmed = history.slice(0, 12);
     const nowIso = new Date().toISOString();
-    localStorage.setItem(TEST_KEY, JSON.stringify(trimmed));
-    localStorage.setItem(UPDATED_AT_KEY, nowIso);
-    const cs = window.StorageService ? window.StorageService.getCloudState() : null;
-    if (cs && cs.user) localStorage.setItem(OWNER_UID_KEY, cs.user.id);
+    try {
+      localStorage.setItem(TEST_KEY, JSON.stringify(trimmed));
+      localStorage.setItem(UPDATED_AT_KEY, nowIso);
+      const cs = window.StorageService ? window.StorageService.getCloudState() : null;
+      if (cs && cs.user) localStorage.setItem(OWNER_UID_KEY, cs.user.id);
+    } catch (e) {}
     if (window.StorageService && window.StorageService.pushCoachToCloud) {
       window.StorageService.pushCoachToCloud(getRawState());
     }
@@ -314,7 +318,10 @@ window.FinanceCoach = (() => {
   }
 
   function getTestHistory() {
-    try { return JSON.parse(localStorage.getItem(TEST_KEY) || '[]'); } catch (e) { return []; }
+    try {
+      const parsed = JSON.parse(localStorage.getItem(TEST_KEY) || '[]');
+      return Array.isArray(parsed) ? parsed.filter((x) => x && typeof x === 'object' && Number.isFinite(Number(x.totalScore))) : [];
+    } catch (e) { return []; }
   }
 
   function getLatestTest() {
@@ -323,17 +330,22 @@ window.FinanceCoach = (() => {
   }
 
   function getRoadmapState() {
-    try { return JSON.parse(localStorage.getItem(ROADMAP_KEY) || '{}'); } catch (e) { return {}; }
+    try {
+      const parsed = JSON.parse(localStorage.getItem(ROADMAP_KEY) || '{}');
+      return (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) ? parsed : {};
+    } catch (e) { return {}; }
   }
 
   function toggleRoadmapTask(taskId) {
     const st = getRoadmapState();
     st[taskId] = !st[taskId];
     const nowIso = new Date().toISOString();
-    localStorage.setItem(ROADMAP_KEY, JSON.stringify(st));
-    localStorage.setItem(UPDATED_AT_KEY, nowIso);
-    const cs = window.StorageService ? window.StorageService.getCloudState() : null;
-    if (cs && cs.user) localStorage.setItem(OWNER_UID_KEY, cs.user.id);
+    try {
+      localStorage.setItem(ROADMAP_KEY, JSON.stringify(st));
+      localStorage.setItem(UPDATED_AT_KEY, nowIso);
+      const cs = window.StorageService ? window.StorageService.getCloudState() : null;
+      if (cs && cs.user) localStorage.setItem(OWNER_UID_KEY, cs.user.id);
+    } catch (e) {}
     if (window.StorageService && window.StorageService.pushCoachToCloud) {
       window.StorageService.pushCoachToCloud(getRawState());
     }
@@ -350,11 +362,19 @@ window.FinanceCoach = (() => {
   }
 
   function setRawState(testHistory, roadmapState, updatedAt = null, ownerUid = null) {
-    localStorage.setItem(TEST_KEY, JSON.stringify(Array.isArray(testHistory) ? testHistory.slice(0, 12) : []));
-    localStorage.setItem(ROADMAP_KEY, JSON.stringify(roadmapState && typeof roadmapState === 'object' ? roadmapState : {}));
-    if (updatedAt) localStorage.setItem(UPDATED_AT_KEY, updatedAt);
-    else localStorage.removeItem(UPDATED_AT_KEY);
-    if (ownerUid) localStorage.setItem(OWNER_UID_KEY, ownerUid);
+    const safeHist = Array.isArray(testHistory)
+      ? testHistory.filter((x) => x && typeof x === 'object' && Number.isFinite(Number(x.totalScore))).slice(0, 12)
+      : [];
+    const safeRoad = (roadmapState && typeof roadmapState === 'object' && !Array.isArray(roadmapState))
+      ? roadmapState
+      : {};
+    try {
+      localStorage.setItem(TEST_KEY, JSON.stringify(safeHist));
+      localStorage.setItem(ROADMAP_KEY, JSON.stringify(safeRoad));
+      if (updatedAt) localStorage.setItem(UPDATED_AT_KEY, updatedAt);
+      else localStorage.removeItem(UPDATED_AT_KEY);
+      if (ownerUid) localStorage.setItem(OWNER_UID_KEY, ownerUid);
+    } catch (e) {}
   }
 
   function hasLocalData() {
@@ -365,13 +385,16 @@ window.FinanceCoach = (() => {
   }
 
   function resetForUserSwitch(newUid) {
-    const prevUid = localStorage.getItem(OWNER_UID_KEY);
-    if (prevUid && newUid && prevUid !== newUid) {
-      localStorage.removeItem(TEST_KEY);
-      localStorage.removeItem(ROADMAP_KEY);
-      localStorage.removeItem(UPDATED_AT_KEY);
-    }
-    if (newUid) localStorage.setItem(OWNER_UID_KEY, newUid);
+    try {
+      const prevUid = localStorage.getItem(OWNER_UID_KEY);
+      if (!newUid || (prevUid && prevUid !== newUid)) {
+        localStorage.removeItem(TEST_KEY);
+        localStorage.removeItem(ROADMAP_KEY);
+        localStorage.removeItem(UPDATED_AT_KEY);
+        localStorage.removeItem(OWNER_UID_KEY);
+      }
+      if (newUid) localStorage.setItem(OWNER_UID_KEY, newUid);
+    } catch (e) {}
   }
 
   function setSyncStatus(state, message = '') {
@@ -403,7 +426,7 @@ window.FinanceCoach = (() => {
         ...s,
         done,
         total,
-        pct: Math.round((done / total) * 100),
+        pct: total > 0 ? Math.round((done / total) * 100) : 0,
         completed,
         tasks: s.tasks.map((t) => ({ ...t, checked: Boolean(st[t.id]) }))
       };

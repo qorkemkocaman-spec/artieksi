@@ -47,39 +47,64 @@ window.ExportService = (() => {
   function exportCSV(transactions, ym = null) {
     const filtered = (ym && ym !== 'ALL')
       ? window.AnalyticsService.filterByPeriod(transactions, ym)
-      : transactions;
+      : (transactions || []).slice();
     const cards = cardNameMap();
+    const M = window.TxMeta;
     const headers = ['Tarih', 'Tür', 'Başlık', 'Kategori', 'Alt Kategori', 'Tutar', 'Para Birimi', 'Ödeme Yöntemi', 'Kart', 'Durum', 'Taksit', 'Not'];
-    const escape = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    // Excel / LibreOffice CSV Formül Enjeksiyonu (=, +, -, @, TAB, CR) koruması
+    const escape = (v, isNumeric = false) => {
+      let s = String(v ?? '');
+      if (!isNumeric && /^[=+\-@\t\r]/.test(s)) {
+        s = "'" + s;
+      }
+      return `"${s.replace(/"/g, '""')}"`;
+    };
 
     const rows = filtered
-      .sort((a, b) => a.due_date.localeCompare(b.due_date))
-      .map((t) => [
-        t.due_date,
-        t.type === 'income' ? 'Gelir' : 'Gider',
-        t.title,
-        t.category,
-        t.subcategory || '',
-        String(t.amount).replace('.', ','),
-        t.currency,
-        (window.PAYMENT_METHODS[t.payment_method] || {}).label || t.payment_method,
-        t.card_id ? (cards[t.card_id] || '') : '',
-        t.is_paid ? 'Ödendi' : 'Bekliyor',
-        t.installment_total > 1 ? `${t.installment_index}/${t.installment_total}` : '-',
-        t.notes || ''
-      ].map(escape).join(';'));
+      .sort((a, b) => (a.due_date || '').localeCompare(b.due_date || ''))
+      .map((t) => {
+        let cleanNoteText = t.notes || '';
+        if (M) {
+          const meta = M.parse(t);
+          const tagTxt = meta.tags && meta.tags.length ? meta.tags.map((tg) => `#${tg}`).join(' ') : '';
+          cleanNoteText = [meta.cleanNotes, tagTxt].filter(Boolean).join(' ').trim();
+        }
+        const numAmt = Number(t.amount);
+        const amtStr = Number.isFinite(numAmt) ? numAmt.toFixed(2).replace('.', ',') : '0,00';
+        const cols = [
+          [t.due_date || '', false],
+          [t.type === 'income' ? 'Gelir' : 'Gider', false],
+          [t.title || '', false],
+          [t.category || '', false],
+          [t.subcategory || '', false],
+          [amtStr, true],
+          [t.currency || 'TRY', false],
+          [(window.PAYMENT_METHODS[t.payment_method] || {}).label || t.payment_method || '', false],
+          [t.card_id ? (cards[t.card_id] || '') : '', false],
+          [t.is_paid ? 'Ödendi' : 'Bekliyor', false],
+          [t.installment_total > 1 ? `${t.installment_index}/${t.installment_total}` : '-', false],
+          [cleanNoteText, false]
+        ];
+        return cols.map(([val, isNum]) => escape(val, isNum)).join(';');
+      });
 
-    const csv = '\uFEFF' + [headers.map(escape).join(';'), ...rows].join('\r\n');
+    const csv = '\uFEFF' + [headers.map((h) => escape(h, false)).join(';'), ...rows].join('\r\n');
     const name = (ym && ym !== 'ALL') ? `artieksi-rapor-${ym}.csv` : `artieksi-tum-kayitlar.csv`;
-    downloadBlob(new Blob([csv], { type: 'text/csv;charset=utf-8;' }), name);
+    return downloadBlob(new Blob([csv], { type: 'text/csv;charset=utf-8;' }), name);
   }
 
   function exportPDF(transactions, ym, baseCurrency) {
     const isAll = ym === 'ALL';
+    const settings = window.StorageService.getSettings ? window.StorageService.getSettings() : {};
+    const excludeCard = Boolean(settings.excludeCardInAnalytics);
+    const dateMode = settings.analyticsDateMode || 'spend';
+    const sourceTxs = window.AnalyticsService.buildAnalyticsTransactions
+      ? window.AnalyticsService.buildAnalyticsTransactions(transactions || [], dateMode)
+      : (transactions || []);
     const sum = isAll
-      ? window.AnalyticsService.summarizeAllTime(transactions, baseCurrency)
-      : window.AnalyticsService.summarizeMonth(transactions, ym, baseCurrency);
-    const cats = window.AnalyticsService.getCategoryBreakdown(transactions, ym, 'expense', baseCurrency);
+      ? window.AnalyticsService.summarizeAllTime(window.AnalyticsService.filterForAnalytics(sourceTxs, excludeCard), baseCurrency)
+      : window.AnalyticsService.summarizeMonth(sourceTxs, ym, baseCurrency, excludeCard);
+    const cats = window.AnalyticsService.getCategoryBreakdown(sourceTxs, ym, 'expense', baseCurrency, excludeCard);
     const grp = window.StorageService.getActiveGroup();
     const titleMonth = isAll ? 'Tüm Zamanlar' : window.AnalyticsService.getPeriodRange(ym).fullLabel;
     const fmt = (n, c) => window.CurrencyService.format(n, c || baseCurrency);
@@ -99,12 +124,12 @@ window.ExportService = (() => {
         { text: 'Durum', style: 'th' },
         { text: 'Tutar', style: 'th', alignment: 'right' }
       ],
-      ...sum.items
-        .sort((a, b) => a.due_date.localeCompare(b.due_date))
+      ...sum.items.slice()
+        .sort((a, b) => (a.due_date || '').localeCompare(b.due_date || ''))
         .map((t) => [
-          { text: t.due_date, style: 'td' },
-          { text: t.title + (t.installment_total > 1 ? ` (${t.installment_index}/${t.installment_total})` : ''), style: 'td' },
-          { text: t.category + (t.subcategory ? ` / ${t.subcategory}` : '') + (t.card_id && cards[t.card_id] ? ` · ${cards[t.card_id]}` : ''), style: 'td' },
+          { text: t.due_date || '-', style: 'td' },
+          { text: String(t.title || '-') + (t.installment_total > 1 ? ` (${t.installment_index}/${t.installment_total})` : ''), style: 'td' },
+          { text: String(t.category || '-') + (t.subcategory ? ` / ${t.subcategory}` : '') + (t.card_id && cards[t.card_id] ? ` · ${cards[t.card_id]}` : ''), style: 'td' },
           { text: t.is_paid ? 'Ödendi' : 'Bekliyor', style: 'td', color: t.is_paid ? '#059669' : '#d97706' },
           { text: `${t.type === 'income' ? '+' : '-'}${fmt(t.amount, t.currency)}`, style: 'td', alignment: 'right', bold: true, color: t.type === 'income' ? '#059669' : '#dc2626' }
         ])
@@ -171,7 +196,13 @@ window.ExportService = (() => {
       }
     };
 
-    window.pdfMake.createPdf(docDefinition).download(`artieksi-rapor-${isAll ? 'tum-zamanlar' : ym}.pdf`);
+    const pdfFilename = `artieksi-rapor-${isAll ? 'tum-zamanlar' : ym}.pdf`;
+    const pdfDoc = window.pdfMake.createPdf(docDefinition);
+    if (typeof pdfDoc.getBlob === 'function') {
+      pdfDoc.getBlob((blob) => downloadBlob(blob, pdfFilename));
+    } else {
+      pdfDoc.download(pdfFilename);
+    }
   }
 
   function escapeIcsText(str) {
@@ -186,6 +217,37 @@ window.ExportService = (() => {
     const maxD = new Date(year, monthIndex + 1, 0).getDate();
     const safeD = Math.min(Math.max(1, day), maxD);
     return `${year}${String(monthIndex + 1).padStart(2, '0')}${String(safeD).padStart(2, '0')}`;
+  }
+
+  function nextIcsDay(ymd) {
+    const y = parseInt(ymd.slice(0, 4), 10);
+    const m = parseInt(ymd.slice(4, 6), 10) - 1;
+    const d = parseInt(ymd.slice(6, 8), 10);
+    const dt = new Date(y, m, d + 1);
+    return `${dt.getFullYear()}${String(dt.getMonth() + 1).padStart(2, '0')}${String(dt.getDate()).padStart(2, '0')}`;
+  }
+
+  function foldIcsLine(line) {
+    // RFC 5545 §3.1: 75 oktetlik satır katlama
+    const enc = new TextEncoder();
+    if (enc.encode(line).length <= 75) return line;
+    const chunks = [];
+    let cur = '';
+    let curBytes = 0;
+    const limit = () => (chunks.length === 0 ? 75 : 74);
+    for (const ch of line) {
+      const b = enc.encode(ch).length;
+      if (curBytes + b > limit() && cur.length > 0) {
+        chunks.push(cur);
+        cur = ch;
+        curBytes = b;
+      } else {
+        cur += ch;
+        curBytes += b;
+      }
+    }
+    if (cur) chunks.push(cur);
+    return chunks.join('\r\n ');
   }
 
   function exportICS(transactions) {
@@ -219,12 +281,13 @@ window.ExportService = (() => {
 
     let eventCount = 0;
     const pushAllDayEvent = (uid, ymd, summary, description, alarmDesc1Day, alarmDescSameDay) => {
+      const endYmd = nextIcsDay(ymd);
       lines.push(
         'BEGIN:VEVENT',
         `UID:${uid}`,
         `DTSTAMP:${nowStamp}`,
         `DTSTART;VALUE=DATE:${ymd}`,
-        `DTEND;VALUE=DATE:${ymd}`,
+        `DTEND;VALUE=DATE:${endYmd}`,
         `SUMMARY:${escapeIcsText(summary)}`,
         `DESCRIPTION:${escapeIcsText(description)}`,
         'BEGIN:VALARM',
@@ -329,7 +392,8 @@ window.ExportService = (() => {
     });
 
     lines.push('END:VCALENDAR');
-    downloadBlob(new Blob([lines.join('\r\n')], { type: 'text/calendar;charset=utf-8;' }), `artieksi-hatirlaticilar-${today}.ics`);
+    const icsPayload = lines.map(foldIcsLine).join('\r\n') + '\r\n';
+    downloadBlob(new Blob([icsPayload], { type: 'text/calendar;charset=utf-8;' }), `artieksi-hatirlaticilar-${today}.ics`);
     return eventCount;
   }
 
@@ -351,6 +415,7 @@ window.ExportService = (() => {
       transactions: window.StorageService.getLocalTransactions(),
       cards: window.StorageService.getLocalCards(),
       goals: window.StorageService.getLocalGoals(),
+      customCategories: typeof window.StorageService.getCustomCategories === 'function' ? window.StorageService.getCustomCategories() : [],
       financeTestHistory: fc && typeof fc.getTestHistory === 'function' ? fc.getTestHistory() : [],
       roadmapState: roadmapVal,
       assets: ext && typeof ext.getAssets === 'function' ? ext.getAssets() : [],
@@ -373,36 +438,48 @@ window.ExportService = (() => {
       reader.onload = async () => {
         try {
           const parsed = JSON.parse(reader.result);
-          if (!Array.isArray(parsed.transactions)) throw new Error('Geçersiz yedek dosyası (transactions listesi bulunamadı).');
+          if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.transactions)) {
+            throw new Error('Geçersiz yedek dosyası (transactions listesi bulunamadı).');
+          }
           const res = await window.StorageService.importActiveGroupData({
             transactions: parsed.transactions,
             cards: Array.isArray(parsed.cards) ? parsed.cards : [],
-            goals: Array.isArray(parsed.goals) ? parsed.goals : []
+            goals: Array.isArray(parsed.goals) ? parsed.goals : [],
+            customCategories: Array.isArray(parsed.customCategories) ? parsed.customCategories : []
           });
+          if (parsed.rates && typeof parsed.rates === 'object' && window.CurrencyService && typeof window.CurrencyService.setManualRate === 'function') {
+            Object.entries(parsed.rates).forEach(([code, val]) => {
+              if (code !== 'TRY' && Number.isFinite(Number(val)) && Number(val) > 0) {
+                window.CurrencyService.setManualRate(code, val);
+              }
+            });
+          }
           if (window.FinanceCoach && (Array.isArray(parsed.financeTestHistory) || parsed.roadmapState)) {
             const nowIso = new Date().toISOString();
             const cs = window.StorageService.getCloudState();
             window.FinanceCoach.setRawState(
               Array.isArray(parsed.financeTestHistory) ? parsed.financeTestHistory : window.FinanceCoach.getTestHistory(),
-              parsed.roadmapState || (typeof window.FinanceCoach.getRoadmapState === 'function' ? window.FinanceCoach.getRoadmapState() : (window.FinanceCoach.getRawState().roadmap_state || {})),
+              (parsed.roadmapState && typeof parsed.roadmapState === 'object' && !Array.isArray(parsed.roadmapState))
+                ? parsed.roadmapState
+                : (typeof window.FinanceCoach.getRoadmapState === 'function' ? window.FinanceCoach.getRoadmapState() : (window.FinanceCoach.getRawState().roadmap_state || {})),
               nowIso,
               cs && cs.user ? cs.user.id : null
             );
             await window.StorageService.pushCoachToCloud(window.FinanceCoach.getRawState());
           }
-          if (parsed.settings && typeof parsed.settings === 'object') {
-            window.StorageService.saveSettings(parsed.settings);
+          if (parsed.settings && typeof parsed.settings === 'object' && !Array.isArray(parsed.settings)) {
+            window.StorageService.saveSettings({ ...parsed.settings, updatedAt: new Date().toISOString() });
           }
           if (parsed.baseCurrency && typeof window.StorageService.updateGroupBaseCurrency === 'function') {
             await window.StorageService.updateGroupBaseCurrency(parsed.baseCurrency);
           }
-          if (parsed.categoryOverrides && typeof parsed.categoryOverrides === 'object' && typeof window.StorageService.applyCloudCategoryOverrides === 'function') {
+          if (parsed.categoryOverrides && typeof parsed.categoryOverrides === 'object' && !Array.isArray(parsed.categoryOverrides) && typeof window.StorageService.applyCloudCategoryOverrides === 'function') {
             window.StorageService.applyCloudCategoryOverrides(parsed.categoryOverrides);
           }
           if (Array.isArray(parsed.savingsHistory) && typeof window.StorageService.applyCloudSavingsHistory === 'function') {
             window.StorageService.applyCloudSavingsHistory(parsed.savingsHistory);
           }
-          if (window.ExtensionsService && parsed.merchantRules && typeof parsed.merchantRules === 'object') {
+          if (window.ExtensionsService && parsed.merchantRules && typeof parsed.merchantRules === 'object' && !Array.isArray(parsed.merchantRules)) {
             if (typeof window.ExtensionsService.setMerchantRules === 'function' && typeof window.ExtensionsService.getMerchantRules === 'function') {
               window.ExtensionsService.setMerchantRules({ ...window.ExtensionsService.getMerchantRules(), ...parsed.merchantRules });
             }
@@ -412,9 +489,15 @@ window.ExportService = (() => {
           }
           if (window.ExtensionsService && (Array.isArray(parsed.assets) || parsed.categoryLimits || Array.isArray(parsed.netWorthHistory))) {
             const gid = window.StorageService.getActiveGroupId();
+            const normAssets = Array.isArray(parsed.assets)
+              ? parsed.assets.filter((a) => a && typeof a === 'object').map((a) => ({ ...a, group_id: gid }))
+              : window.ExtensionsService.getAssets(gid);
+            const normLimits = (parsed.categoryLimits && typeof parsed.categoryLimits === 'object' && !Array.isArray(parsed.categoryLimits))
+              ? parsed.categoryLimits
+              : window.ExtensionsService.getCategoryLimits(gid);
             window.ExtensionsService.setGroupRawState(gid, {
-              assets: Array.isArray(parsed.assets) ? parsed.assets : window.ExtensionsService.getAssets(gid),
-              category_limits: parsed.categoryLimits || window.ExtensionsService.getCategoryLimits(gid),
+              assets: normAssets,
+              category_limits: normLimits,
               net_worth_history: Array.isArray(parsed.netWorthHistory) ? parsed.netWorthHistory : window.ExtensionsService.getNetWorthHistory(gid),
               updated_at: new Date().toISOString()
             });

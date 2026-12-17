@@ -1,4 +1,4 @@
-const CACHE_NAME = 'artieksi-pwa-v3.9.22';
+const CACHE_NAME = 'artieksi-pwa-v3.9.22-r2';
 const APP_SHELL = [
   './',
   './index.html',
@@ -17,7 +17,8 @@ const APP_SHELL = [
   './js/app.js',
   './icons/icon-180.png',
   './icons/icon-192.png',
-  './icons/icon-512.png'
+  './icons/icon-512.png',
+  './icons/icon.svg'
 ];
 
 self.addEventListener('install', (event) => {
@@ -48,7 +49,17 @@ self.addEventListener('fetch', (event) => {
     url.hostname.includes('er-api.com') ||
     url.hostname.includes('gold-api.com')
   ) {
-    event.respondWith(fetch(req).catch(() => caches.match(req)));
+    event.respondWith(
+      fetch(req)
+        .then((networkRes) => {
+          if (networkRes && networkRes.status === 200) {
+            const clone = networkRes.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(req, clone));
+          }
+          return networkRes;
+        })
+        .catch(() => caches.match(req).then((c) => c || new Response('{}', { status: 503, headers: { 'Content-Type': 'application/json' } })))
+    );
     return;
   }
 
@@ -63,7 +74,11 @@ self.addEventListener('fetch', (event) => {
           }
           return networkRes;
         })
-        .catch(() => caches.match(req))
+        .catch(() =>
+          caches.match(req, { ignoreSearch: true }).then((cached) =>
+            cached || (req.mode === 'navigate' ? caches.match('./index.html') : new Response('', { status: 503, statusText: 'Offline' }))
+          )
+        )
     );
     return;
   }
@@ -78,7 +93,7 @@ self.addEventListener('fetch', (event) => {
         }
         return networkRes;
       }).catch(() => cached);
-      return cached || fetchPromise;
+      return cached || fetchPromise.then((res) => res || new Response('', { status: 503, statusText: 'Offline' }));
     })
   );
 });
