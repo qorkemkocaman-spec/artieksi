@@ -12,6 +12,10 @@
   const M = window.TxMeta;
   const X = window.ExtensionsService;
   const E = window.ExportService;
+  const UI = window.UiHelpers;
+  const DS = window.DeepSearch;
+  const HG = window.HelpGuide;
+  const PIN = window.PinLockController;
 
   const now = new Date();
   let lastAppliedPeriodStartDay = S.getSettings().periodStartDay || 1;
@@ -64,12 +68,6 @@
   const APP_VERSION = 'v3.9.22';
   let helpActiveTab = 'guide';
   let helpSearchQuery = '';
-  let pinUnlocked = false;
-  let pinFlowMode = 'unlock'; // 'unlock' | 'setup1' | 'setup2' | 'disable'
-  let pinBuffer = '';
-  let pinFirstEntry = '';
-  let pinFailCount = 0;
-  let pinLockedUntil = 0;
   let lastHiddenAt = 0;
 
   let chart12Instance = null;
@@ -79,112 +77,11 @@
   let goalCharts = {};
 
   const $ = (id) => document.getElementById(id);
-
-  function escapeHtml(str) {
-    return String(str ?? '').replace(/[&<>"']/g, (m) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
-  }
-
-  function safeColor(color, fallback = '#64748b') {
-    const c = String(color || '').trim();
-    if (/^#([0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(c)) return c;
-    if (/^(?:rgb|hsl)a?\(\s*[0-9.,%\s/]+\)$/i.test(c)) return c;
-    if (/^var\(--[a-z0-9_-]+\)$/i.test(c)) return c;
-    return fallback;
-  }
-
-  let toastTimer = null;
-  function showToast(msg) {
-    const el = $('toast');
-    el.textContent = msg;
-    el.classList.add('show');
-    clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => el.classList.remove('show'), 2700);
-  }
-
-  let globalLoadingDepth = 0;
-  let globalProgressVal = 0;
-  let globalProgressTicker = null;
-  let globalProgressHideTimer = null;
-
-  function startGlobalLoading(message = 'Kaydediliyor...') {
-    const bar = $('globalProgressBar');
-    const fill = $('globalProgressFill');
-    const pill = $('globalLoadingPill');
-    const txt = $('globalLoadingText');
-    if (globalProgressHideTimer) {
-      clearTimeout(globalProgressHideTimer);
-      globalProgressHideTimer = null;
-    }
-    globalLoadingDepth++;
-    if (txt && message) txt.textContent = message;
-    if (pill && message) pill.classList.add('active');
-    if (bar && fill) {
-      bar.classList.add('active');
-      if (globalLoadingDepth === 1) {
-        globalProgressVal = 18;
-        fill.style.width = `${globalProgressVal}%`;
-      }
-      if (!globalProgressTicker) {
-        globalProgressTicker = setInterval(() => {
-          if (globalProgressVal < 88) {
-            globalProgressVal = Math.min(88, globalProgressVal + Math.max(2, (90 - globalProgressVal) * 0.14));
-            if ($('globalProgressFill')) $('globalProgressFill').style.width = `${globalProgressVal.toFixed(0)}%`;
-          }
-        }, 180);
-      }
-    }
-  }
-
-  function updateGlobalLoading(pct, message = null) {
-    if (typeof pct === 'number' && !isNaN(pct)) {
-      globalProgressVal = Math.max(globalProgressVal, Math.min(96, pct));
-      if ($('globalProgressFill')) $('globalProgressFill').style.width = `${globalProgressVal}%`;
-    }
-    if (message && $('globalLoadingText')) $('globalLoadingText').textContent = message;
-  }
-
-  function stopGlobalLoading() {
-    globalLoadingDepth = Math.max(0, globalLoadingDepth - 1);
-    if (globalLoadingDepth > 0) return;
-    if (globalProgressTicker) {
-      clearInterval(globalProgressTicker);
-      globalProgressTicker = null;
-    }
-    const bar = $('globalProgressBar');
-    const fill = $('globalProgressFill');
-    const pill = $('globalLoadingPill');
-    if (fill) fill.style.width = '100%';
-    globalProgressHideTimer = setTimeout(() => {
-      if (bar) bar.classList.remove('active');
-      if (pill) pill.classList.remove('active');
-      if (fill) fill.style.width = '0%';
-      globalProgressVal = 0;
-    }, 240);
-  }
-
-  async function runWithLoading(message, asyncFn, btnEl = null) {
-    if (btnEl && btnEl.dataset.busy === '1') return;
-    let prevHtml = '';
-    if (btnEl) {
-      btnEl.dataset.busy = '1';
-      prevHtml = btnEl.innerHTML;
-      btnEl.disabled = true;
-      btnEl.classList.add('is-loading');
-      btnEl.innerHTML = `<span class="mini-spinner"></span> <span>${escapeHtml(message)}</span>`;
-    }
-    startGlobalLoading(message);
-    try {
-      return await asyncFn();
-    } finally {
-      stopGlobalLoading();
-      if (btnEl) {
-        delete btnEl.dataset.busy;
-        btnEl.disabled = false;
-        btnEl.classList.remove('is-loading');
-        btnEl.innerHTML = prevHtml;
-      }
-    }
-  }
+  const {
+    escapeHtml, safeColor, normalizeTrSearchText, showToast,
+    startGlobalLoading, updateGlobalLoading, stopGlobalLoading, runWithLoading,
+    applyTheme, applyAccentColor, applyCompactLayout, applyPrivacyMode
+  } = UI;
 
 
   function showAuthMsg(text, kind = 'error') {
@@ -272,30 +169,6 @@
       $('btnAuthSubmit').textContent = 'Yeni Şifreyi Kaydet';
     }
     showAuthMsg('');
-  }
-
-  function applyTheme(mode) {
-    let target = mode;
-    if (mode === 'system') {
-      target = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
-    }
-    document.documentElement.setAttribute('data-theme', target);
-  }
-
-
-  function applyAccentColor(hex) {
-    if (!hex) return;
-    document.documentElement.style.setProperty('--primary', hex);
-  }
-
-  function applyCompactLayout(enabled) {
-    document.body.classList.toggle('compact-mode', Boolean(enabled));
-  }
-
-  function applyPrivacyMode(enabled) {
-    document.body.classList.toggle('privacy-masked', Boolean(enabled));
-    const btn = $('btnTogglePrivacy');
-    if (btn) btn.textContent = enabled ? '🙈' : '👁️';
   }
 
   function registerSW() {
@@ -388,222 +261,10 @@
     showToast(`${removed} örnek kayıt temizlendi!`);
   }
 
-  function highlightSearchMatch(text, rawQuery) {
-    const safe = escapeHtml(text || '');
-    const tokens = String(rawQuery || '').trim().split(/\s+/).filter((t) => t.length >= 2);
-    if (!tokens.length) return safe;
-    // Türkçe karakter duyarsız vurgulama
-    const normSrc = normalizeTrSearchText(text || '');
-    const ranges = [];
-    tokens.forEach((tk) => {
-      const ntk = normalizeTrSearchText(tk);
-      if (!ntk) return;
-      let start = 0;
-      while (start < normSrc.length) {
-        const idx = normSrc.indexOf(ntk, start);
-        if (idx < 0) break;
-        ranges.push([idx, idx + ntk.length]);
-        start = idx + ntk.length;
-      }
-    });
-    if (!ranges.length) return safe;
-    ranges.sort((a, b) => a[0] - b[0]);
-    const merged = [];
-    ranges.forEach(([s, e]) => {
-      if (!merged.length || s > merged[merged.length - 1][1]) merged.push([s, e]);
-      else merged[merged.length - 1][1] = Math.max(merged[merged.length - 1][1], e);
-    });
-    const rawStr = String(text || '');
-    // normalizeTrSearchText uzunluğu koruyorsa (tekil harf değişimi) indeks bazlı kes, yoksa doğrudan dön
-    if (normSrc.length !== rawStr.trim().replace(/\s+/g, ' ').length) return safe;
-    const cleanStr = rawStr.trim().replace(/\s+/g, ' ');
-    let out = '';
-    let cursor = 0;
-    merged.forEach(([s, e]) => {
-      if (s > cursor) out += escapeHtml(cleanStr.slice(cursor, s));
-      out += `<mark class="search-hl">${escapeHtml(cleanStr.slice(s, e))}</mark>`;
-      cursor = e;
-    });
-    if (cursor < cleanStr.length) out += escapeHtml(cleanStr.slice(cursor));
-    return out;
-  }
-
-  function collectDeepSearchResults(sourceTxs, cardsMap, rawQuery, base) {
-    const normQuery = normalizeTrSearchText(rawQuery);
-    const tokens = normQuery ? normQuery.split(' ').filter(Boolean) : [];
-    const results = [];
-    if (!tokens.length) {
-      return { results, totalExpense: 0, totalIncome: 0, bySource: [], byMonth: [], directTxIds: [] };
-    }
-
-    let totalExpense = 0;
-    let totalIncome = 0;
-    const sourceMap = {};
-    const monthMap = {};
-    const directTxIds = [];
-
-    const addSummary = (ym, srcLabel, srcColor, amountBase, isIncome) => {
-      if (isIncome) totalIncome += amountBase;
-      else totalExpense += amountBase;
-
-      if (!sourceMap[srcLabel]) {
-        sourceMap[srcLabel] = { label: srcLabel, color: srcColor || '#64748b', expense: 0, income: 0, count: 0 };
-      }
-      if (isIncome) sourceMap[srcLabel].income += amountBase;
-      else sourceMap[srcLabel].expense += amountBase;
-      sourceMap[srcLabel].count += 1;
-
-      if (ym) {
-        if (!monthMap[ym]) monthMap[ym] = { ym, expense: 0, income: 0, count: 0 };
-        if (isIncome) monthMap[ym].income += amountBase;
-        else monthMap[ym].expense += amountBase;
-        monthMap[ym].count += 1;
-      }
-    };
-
-    sourceTxs.forEach((tx) => {
-      // Filtre (ödenmemiş/ödenmiş/kart/etiket) kontrolü
-      if (activeFilter === 'unpaid' && tx.is_paid) return;
-      if (activeFilter === 'paid' && !tx.is_paid) return;
-      if (activeFilter === 'card' && !(tx.payment_method === 'card' || Boolean(tx.card_id))) return;
-      if (activeFilter === 'pending_amt' && !(!tx.is_paid && (M.parse(tx).isPendingAmount || Number(tx.amount) === 1))) return;
-      if (activeFilter === 'partial' && !M.parse(tx).isPartiallyPaid) return;
-      if (activeTagFilter !== 'all' && !M.hasTag(tx, activeTagFilter)) return;
-
-      const meta = M.parse(tx);
-      const cardObj = tx.card_id ? cardsMap[tx.card_id] : null;
-      const cardName = cardObj ? cardObj.name : '';
-      const pm = window.PAYMENT_METHODS[tx.payment_method] || { icon: '💳', label: 'Genel' };
-      const srcLabel = cardObj ? `💳 ${cardObj.name}` : `${pm.icon} ${pm.label}`;
-      const srcColor = cardObj ? cardObj.color : '#64748b';
-      const parentDtFmt = tx.due_date && tx.due_date.length >= 10
-        ? `${tx.due_date.slice(8, 10)}.${tx.due_date.slice(5, 7)}.${tx.due_date.slice(0, 4)}`
-        : '';
-
-      const parentHay = normalizeTrSearchText(
-        `${tx.title} ${tx.category} ${tx.subcategory || ''} ${cardName} ${meta.cleanNotes} ${meta.tags.map((t) => '#' + t).join(' ')} ${parentDtFmt}`
-      );
-      const parentMatchesQuery = tokens.every((tk) => parentHay.includes(tk));
-
-      // Ekstre detayı olan bir işlemde alt kalemleri de tara
-      if (meta.hasStatementDetails) {
-        const matchedSubs = [];
-        meta.statementItems.forEach((it, origIdx) => {
-          if (activeFilter === 'expense' && it.type !== 'expense') return;
-          if (activeFilter === 'income' && it.type !== 'income') return;
-          if (activeFilter === 'installment' && !(it.instTot > 1)) return;
-
-          const subDtFmt = it.date && it.date.length >= 10
-            ? `${it.date.slice(8, 10)}.${it.date.slice(5, 7)}.${it.date.slice(0, 4)}`
-            : '';
-          const instStr = it.instTot > 1 ? `taksit ${it.instIdx}/${it.instTot}` : '';
-          const subHay = normalizeTrSearchText(
-            `${it.title} ${it.category} ${cardName} ${tx.title} ${subDtFmt} ${instStr}`
-          );
-          if (tokens.every((tk) => subHay.includes(tk))) {
-            matchedSubs.push({ it, origIdx });
-          }
-        });
-
-        // Eğer kullanıcı ana ekstre kaydının adını/kartını arıyorsa (ör. "Ziraat") ve bu sorgu tüm satırlara uyuyorsa ana ekstre kartını göster (çift sayım olmasın)
-        if (parentMatchesQuery && (matchedSubs.length === 0 || matchedSubs.length === meta.statementItems.length)) {
-          const typeOk = (activeFilter !== 'expense' || tx.type === 'expense')
-            && (activeFilter !== 'income' || tx.type === 'income')
-            && (activeFilter !== 'installment' || tx.installment_total > 1);
-          if (typeOk) {
-            const valBase = C.convert(tx.amount, tx.currency, base);
-            const ym = A.getMonthKey(tx.due_date);
-            results.push({ kind: 'tx', date: tx.due_date, ym, tx });
-            directTxIds.push(tx.id);
-            addSummary(ym, srcLabel, srcColor, valBase, tx.type === 'income');
-          }
-          return;
-        }
-
-        // Aksi halde (ör. "Migros", "Trendyol", "Eczane", "Ziraat File") eşleşen ekstre alt kalemlerini doğrudan listele
-        if (matchedSubs.length > 0) {
-          matchedSubs.forEach(({ it, origIdx }) => {
-            const itemDate = it.date || tx.due_date;
-            const ym = A.getMonthKey(itemDate);
-            const valBase = C.convert(it.amount, tx.currency, base);
-            results.push({
-              kind: 'stmt_item',
-              date: itemDate,
-              ym,
-              item: it,
-              origIdx,
-              parentTx: tx,
-              cardName: cardObj ? cardObj.name : (tx.title || 'Kredi Kartı'),
-              cardColor: srcColor
-            });
-            addSummary(ym, srcLabel, srcColor, valBase, it.type === 'income');
-          });
-          return;
-        }
-        return;
-      }
-
-      // Normal tekil işlem
-      if (!parentMatchesQuery) return;
-      if (activeFilter === 'expense' && tx.type !== 'expense') return;
-      if (activeFilter === 'income' && tx.type !== 'income') return;
-      if (activeFilter === 'installment' && !(tx.installment_total > 1)) return;
-
-      const valBase = C.convert(tx.amount, tx.currency, base);
-      const ym = A.getMonthKey(tx.due_date);
-      results.push({ kind: 'tx', date: tx.due_date, ym, tx });
-      directTxIds.push(tx.id);
-      addSummary(ym, srcLabel, srcColor, valBase, tx.type === 'income');
-    });
-
-    results.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
-
-    const bySource = Object.values(sourceMap).sort((a, b) => (b.expense + b.income) - (a.expense + a.income));
-    const byMonth = Object.values(monthMap).sort((a, b) => b.ym.localeCompare(a.ym));
-
-    return {
-      results,
-      totalExpense: Number(totalExpense.toFixed(2)),
-      totalIncome: Number(totalIncome.toFixed(2)),
-      bySource,
-      byMonth,
-      directTxIds
-    };
-  }
-
-  function renderDeepHitCardHtml(hit, rawQuery, base) {
-    const it = hit.item;
-    const tx = hit.parentTx;
-    const expCats = S.getAllCategories('expense');
-    const incCats = S.getAllCategories('income');
-    const catList = it.type === 'income' ? incCats : expCats;
-    const catOpts = catList.map((c) => `<option value="${escapeHtml(c.name)}" ${c.name === it.category ? 'selected' : ''}>${escapeHtml(c.name)}</option>`).join('');
-    const dtFmt = hit.date && hit.date.length >= 10 ? `${hit.date.slice(8, 10)}.${hit.date.slice(5, 7)}.${hit.date.slice(0, 4)}` : '';
-    const instPill = it.instTot > 1 ? `<span class="pill pill-info">${it.instIdx}/${it.instTot} Taksit</span>` : '';
-    const refPill = it.type === 'income' ? `<span class="pill" style="color:var(--primary); border-color:var(--primary);">İade</span>` : '';
-    const parentMonth = A.formatMonthLabel(A.getMonthKey(tx.due_date), true);
-
-    return `
-      <div class="deep-hit-card" data-jump-stmt-tx="${tx.id}" data-jump-stmt-query="${escapeHtml(it.title)}">
-        <div class="deep-hit-badge">📑</div>
-        <div class="tx-info">
-          <div class="tx-title">${highlightSearchMatch(it.title, rawQuery)}</div>
-          <div class="tx-meta" style="margin-top:4px;">
-            <span class="pill">${dtFmt}</span>
-            <select class="stmt-item-cat-select" data-stmt-cat-tx="${tx.id}" data-stmt-cat-idx="${hit.origIdx}" title="Kategoriyi değiştir">
-              ${catOpts}
-            </select>
-            <span class="pill" style="border-color:${hit.cardColor}; color:var(--text);">💳 ${escapeHtml(hit.cardName)} · ${escapeHtml(parentMonth)}</span>
-            ${instPill}${refPill}
-          </div>
-        </div>
-        <div class="tx-right">
-          <div class="tx-amount num num-mask ${it.type}">${it.type === 'income' ? '+' : '-'}${C.format(it.amount, tx.currency || base)}</div>
-          <div class="tx-sub-amount" style="color:var(--primary); font-weight:700;">Ekstreye git ↗</div>
-        </div>
-      </div>
-    `;
-  }
+  const highlightSearchMatch = (text, rawQuery) => DS.highlightSearchMatch(text, rawQuery);
+  const collectDeepSearchResults = (sourceTxs, cardsMap, rawQuery, base) =>
+    DS.collectDeepSearchResults(sourceTxs, cardsMap, rawQuery, base, { activeFilter, activeTagFilter });
+  const renderDeepHitCardHtml = (hit, rawQuery, base) => DS.renderDeepHitCardHtml(hit, rawQuery, base);
 
   function renderHome() {
     const txs = S.getLocalTransactions();
@@ -1252,19 +913,6 @@
     if (bulkSelectMode) {
       $('lblBulkCount').textContent = `${bulkSelectedIds.size} kayıt seçildi`;
     }
-  }
-
-  function normalizeTrSearchText(str) {
-    return String(str || '')
-      .toLocaleLowerCase('tr')
-      .replace(/ç/g, 'c')
-      .replace(/ğ/g, 'g')
-      .replace(/ı/g, 'i')
-      .replace(/ö/g, 'o')
-      .replace(/ş/g, 's')
-      .replace(/ü/g, 'u')
-      .replace(/\s+/g, ' ')
-      .trim();
   }
 
   function getFilteredStatementItems(tx, meta) {
@@ -2411,212 +2059,9 @@
     setTimeout(() => $('assetName').focus(), 100);
   }
 
-  // ==================== KULLANIM KILAVUZU & SIKÇA SORULAN SORULAR (v3.9.19) ====================
-  const HELP_GUIDE_SECTIONS = [
-    {
-      id: 'setup',
-      title: '🚀 1. Başlangıç, Maaş Günü ve Ek Ders Eşleştirmesi',
-      body: `
-        <p style="margin:0 0 6px;">ArtıEksi, bütçenizi takvim ayına değil <strong>gerçek maaş döneminize</strong> göre takip etmeniz için tasarlanmıştır.</p>
-        <ul>
-          <li><strong>Dönem Başlangıç Günü:</strong> <strong>Ayarlar → Dönem Başlangıç Günü</strong> menüsünden maaş gününüzü (ör. <strong>Ayın 15. günü</strong>) seçin. Ana ekran ve tüm grafikler <em>15 Ara – 14 Oca</em> şeklinde maaş döneminize oturur.</li>
-          <li><strong>Ayın 5–10’u Yatan Ek Ders Geliri:</strong> Ek Ders kaydını eklerken veya düzenlerken <strong>Bütçe Dönemi</strong> alanından <strong>⏭️ Sonraki Maaş Dönemine Dahil Et</strong> seçin. Takvimde gerçek yattığı günde görünür, bütçe ve analizde ayın 15’indeki maaş dönemine sayılır.</li>
-          <li><strong>Çoklu Bütçe Grubu:</strong> Sol üstteki grup adına tıklayarak Kişisel, Aile veya İş için ayrı bütçeler oluşturabilir; 6 haneli davet koduyla eşinizle canlı (Realtime) ortak kullanabilirsiniz.</li>
-        </ul>
-        <div class="help-tip-box">💡 İpucu: Dönem başlangıç günü, tema, analiz modu ve işyeri kurallarınız otomatik olarak Supabase bulutuna yedeklenir; diğer cihazlarda tekrar ayarlamanız gerekmez.</div>
-      `
-    },
-    {
-      id: 'statements',
-      title: '📥 2. 7 Bankadan Ekstre İçe Aktarma & Çoklu Kuyruk',
-      body: `
-        <p style="margin:0 0 6px;"><strong>Ayarlar → Banka Ekstresi İçe Aktar</strong> (veya Ödemeler sekmesindeki içe aktar butonu) ile 7 bankanın ekstrelerini tek ekranda aktarabilirsiniz.</p>
-        <ul>
-          <li><strong>Desteklenen Bankalar:</strong> İş Bankası, Ziraat Bankası (PDF ve HTML), Yapı Kredi, Kuveyt Türk, Enpara, QNB ve Akbank Axess.</li>
-          <li><strong>Çoklu PDF Kuyruğu:</strong> <strong>📂 PDF / HTML / Excel Seç (Çoklu)</strong> ile aynı anda 5–6 bankanın ekstresini seçin; sistem her birini sırayla önizlemenize açar, onayladığınızda otomatik sıradakine geçer.</li>
-          <li><strong>Otomatik Kart Oluşturma:</strong> Ekstredeki kartın son 4 hanesi sistemde yoksa <strong>🆕 Yeni Kredi Kartı Olarak Ekle</strong> otomatik açılır; kart adı, limiti, kesim ve son ödeme günü ekstreden doldurulur.</li>
-          <li><strong>Mükerrer Koruma:</strong> Aynı kartın aynı dönem ekstresini yanlışlıkla tekrar seçerseniz sistem uyarı verir ve mevcut kaydın üzerine yazma seçeneği sunar.</li>
-        </ul>
-        <div class="help-tip-box">🔒 Gizlilik: Ekstre dosyalarınız hiçbir sunucuya gönderilmez; %100 telefonunuzda/bilgisayarınızda okunur.</div>
-      `
-    },
-    {
-      id: 'drawer',
-      title: '📑 3. Ekstre Çekmecesi, İkiye Bölme ve İşyeri Kuralları',
-      body: `
-        <p style="margin:0 0 6px;">İçe aktarılan ekstreler <strong>Tek Ekstre Gideri</strong> (Ödeme: Banka/EFT) olarak kaydedilir; satıra tıkladığınızda alt harcama çekmecesi açılır.</p>
-        <ul>
-          <li><strong>İşyeri Kuralı Öğretme:</strong> Çekmece içindeki bir harcamanın kategorisini değiştirdiğinizde, aynı işyerinden diğer harcamalar da anında güncellenir ve ArtıEksi bu işyerini sonraki aylar için öğrenir. Kuralları <strong>Ayarlar → Öğrenilen İşyeri Kuralları</strong> bölümünden yönetebilirsiniz.</li>
-          <li><strong>Harcama İkiye Bölme (✂️):</strong> Örneğin tek bir 5.000 ₺ alışverişin 3.000 ₺’si Market, 2.000 ₺’si Giyim ise satırın sağındaki <strong>✂️</strong> düğmesiyle iki kategoriye bölün; ana ekstre borcu değişmez.</li>
-          <li><strong>Düzenle / Sil / Kalem Ekle:</strong> <strong>✏️</strong> ile harcamayı düzenleyebilir, <strong>🗑️</strong> ile silebilir veya çekmece altındaki <strong>+ Kalem Ekle</strong> ile sonradan manuel satır ekleyebilirsiniz.</li>
-        </ul>
-      `
-    },
-    {
-      id: 'pending',
-      title: '⏳ 4. Gelir/Gider, Tutar Bekleniyor ve Hızlı Seri Yönetimi',
-      body: `
-        <ul>
-          <li><strong>Mavi & Bordo Ayrımı:</strong> Listede gelirler <strong>mavi</strong>, giderler <strong>bordo</strong> sol şerit ve tutar rengiyle ayrılır; sol yuvarlak düğmeye dokunarak tek tıkla <strong>Ödendi / Tahsil Edildi</strong> işaretleyebilirsiniz.</li>
-          <li><strong>Özel Ay Sayısıyla Tutar Bekleniyor:</strong> Yeni bir gelir veya gider (ör. 10 aylık kreş, değişken elektrik faturası) eklerken <strong>⏳ Değişken Tutar</strong> kutusunu işaretleyip <strong>Toplam kaç ay sürsün?</strong> alanına 1–60 arası ay sayısı yazın. İlk ay girdiğiniz tutarla kaydedilir, kalan aylar otomatik <em>Tutar Bekleniyor</em> olarak açılır.</li>
-          <li><strong>Hızlı Güncelle:</strong> Ana ekrandaki sarı <strong>Tutar Bekleniyor</strong> bandından tek pencerede hem bu dönemin hem tüm gelecek ayların tutarlarını hızlıca girebilirsiniz.</li>
-          <li><strong>Hızlı Seri Yönetimi:</strong> Tekrarlayan bir kaydı açıp en alttaki <strong>+ Uzat</strong> ile sonuna yeni aylar ekleyebilir veya <strong>🗑️ Kısalt</strong> ile sondaki ödenmemiş ayları güvenle silebilirsiniz.</li>
-        </ul>
-      `
-    },
-    {
-      id: 'overdraft',
-      title: '🔻 5. Ek Hesap / Avans (KMH — Eksi Bakiye) ve Net Servet',
-      body: `
-        <ul>
-          <li><strong>Ek Hesap Tanımlama:</strong> <strong>💰 Varlıklar → + Ek Hesap</strong> butonundan banka adı, güncel eksi bakiye, KMH limiti, aylık faiz oranı ve faiz kesim gününü girin.</li>
-          <li><strong>Canlı Faiz Maliyeti:</strong> Türkiye KMH vergi çarpanıyla (<strong>%15 KKDF + %15 BSMV</strong> dahil) günlük ve 30 günlük tahmini faiz maliyeti otomatik hesaplanır.</li>
-          <li><strong>Aylık Kalan Gelire Yansıma:</strong> Aktif eksi bakiyeniz hem <strong>Net Servet</strong> borç hanesine hem de ana ekrandaki <strong>Aylık Kalan Gelir</strong> kartına otomatik yansır; gerçekte ne kadar artıda veya ekside olduğunuzu net görürsünüz.</li>
-          <li><strong>Hızlı İşlem:</strong> Kart üzerindeki <strong>− Eksiye Kullan</strong> ve <strong>+ Geri Öde</strong> (<em>Tamamını Seç</em> dahil) düğmeleriyle bakiyeyi anında güncelleyin.</li>
-        </ul>
-      `
-    },
-    {
-      id: 'analytics',
-      title: '📊 6. Analiz Modları, Abonelik Dedektörü ve Yıllık Karne',
-      body: `
-        <ul>
-          <li><strong>Harcama Tarihi vs Ödeme Tarihi:</strong> Analiz sekmesinin en üstündeki geçişle ekstre harcamalarını ister <strong>gerçek alışveriş tarihinin</strong> düştüğü dönemde, ister <strong>ekstre son ödeme</strong> döneminde inceleyin. Taksitli harcamalar daima ekstrenin ait olduğu döneme yazılır.</li>
-          <li><strong>Abonelik & Zam Dedektörü:</strong> Ekstrelerdeki tekrarlayan dijital platform, GSM, internet ve üyelik ödemelerini otomatik tespit eder; önceki aya göre zamlananları <strong>🔺 Zam</strong> rozetiyle uyarır.</li>
-          <li><strong>Yıllık Finans Karnesi & Etiketler:</strong> Seçili yılın 12 aylık gelir/gider/tasarruf oranı tablosunu, kategori toplamlarını ve <code>#ev</code>, <code>#araç</code>, <code>#okul</code> etiketlerinin yıllık toplam maliyetini tek ekranda sunar.</li>
-          <li><strong>Sankey, Treemap ve What-If:</strong> Nakit akışınızı görselleştirin ve gelir/gider senaryolarını 5 yıla kadar simüle edin.</li>
-        </ul>
-      `
-    },
-    {
-      id: 'freedom',
-      title: '🕊️ 7. Özgürlüğe Kalan Süre, Artı Güç ve Kartopu / Çığ',
-      body: `
-        <ul>
-          <li><strong>Ekstre Taksitleri Dahil:</strong> Hem manuel taksitleriniz hem de kredi kartı ekstrelerinden okunan devam eden taksitler (<code>📑 Ekstre Taksidi</code>) projeksiyona ve özgürlük süresine otomatik dahil edilir.</li>
-          <li><strong>İnteraktif Artı Güç:</strong> <strong>Ödeme Gücü Değişimi → Artı Güç</strong> sekmesinde herhangi bir ay kartına dokunarak o ay sonunda tam olarak hangi taksit veya borçların bittiğini kuruşu kuruşuna görebilirsiniz.</li>
-          <li><strong>Kartopu / Çığ Stratejisi:</strong> Ekstra aylık ödeme veya toplu nakit girdiğinizde hangi borç kapatma yönteminin ne kadar faiz ve süre kazandırdığını karşılaştırın.</li>
-        </ul>
-      `
-    },
-    {
-      id: 'closing',
-      title: '📦 8. Dönem Kapatma, Takvim (.ics) ve Yedekleme',
-      body: `
-        <ul>
-          <li><strong>Dönemi Kapat (📦):</strong> Dönem sonunda ödenmemiş kayıtları tek tıkla 1 ay ileriye taşıyabilir; artan net bakiyeyi doğrudan bir <strong>Varlığa</strong> (Altın/Döviz kurla çevrilerek), <strong>Birikim Hedefine</strong>, <strong>Ek Hesap borcuna</strong> veya sonraki aya devir olarak aktarabilirsiniz.</li>
-          <li><strong>Telefon Takvimine Aktar (.ics):</strong> Takvim, Kartlar veya Ayarlar’dan indireceğiniz <code>.ics</code> dosyasıyla tüm yaklaşan faturalar, kart son ödeme/kesim günleri ve Ek Hesap faiz kesim günleri telefonunuzun kendi takvimine 1 gün öncesi + ödeme sabahı alarmlı olarak eklenir.</li>
-          <li><strong>JSON Yedek & PIN Kilidi:</strong> Ayarlar’dan tek tıkla tam JSON yedeği alabilir/geri yükleyebilir ve cihazınıza özel 4 haneli PIN kilidi kurabilirsiniz.</li>
-        </ul>
-      `
-    }
-  ];
-
-  const HELP_FAQ_ITEMS = [
-    {
-      q: 'Maaşım ayın 15’i ama Ek Ders ayın 5–10’u arası yatıyor, nasıl doğru döneme alırım?',
-      a: 'Önce <strong>Ayarlar → Dönem Başlangıç Günü</strong> seçeneğini <strong>Ayın 15. günü</strong> yapın. Ardından Ek Ders gelir kaydınızı açıp <strong>Bütçe Dönemi</strong> alanından <strong>⏭️ Sonraki Maaş Dönemine Dahil Et</strong> seçip kaydedin (serili kayıtta kapsamı <em>Bu ve sonrakiler</em> yapın). Böylece Ek Ders takvimde gerçek yattığı günde görünürken bütçe ve analizde ayın 15’indeki maaş dönemine dahil edilir.'
-    },
-    {
-      q: 'Kredi kartı harcamalarını ay içinde tek tek girmeli miyim?',
-      a: 'Hayır, çift sayımı önlemek ve zamandan kazanmak için en sağlıklı yöntem şudur: Ay içinde yalnızca <strong>nakit, EFT/havale ve otomatik talimat</strong> harcamalarınızı girin; kredi kartı harcamalarınızı ise ay sonunda banka PDF/HTML ekstrenizi <strong>Tek Ekstre Gideri</strong> olarak içeri aktararak tek seferde kaydedin. Alt harcama detayları ve kategoriler otomatik işlenir.'
-    },
-    {
-      q: 'Kredi kartı ekstresini Banka / EFT ile ödüyorum, yine de kartıma bağlanır mı?',
-      a: 'Evet. Kategori <strong>Kredi Kartı</strong> seçiliyken veya ekstre aktarırken ödeme yöntemi <strong>🏦 Banka / EFT</strong> ya da <strong>⚡ Otomatik Talimat</strong> olsa bile <strong>İlgili Kredi Kartı</strong> bağlantısı korunur; kart limitiniz ve dönem borcunuz doğru takip edilir.'
-    },
-    {
-      q: 'Analizde "Harcama Tarihine Göre" ile "Ödeme Tarihine Göre" farkı nedir?',
-      a: '<strong>📅 Harcama Tarihine Göre</strong> modu, 15 Aralık’ta ödediğiniz ekstrenin içindeki 20 Kasım harcamasını gerçek alışveriş dönemine (<em>15 Kas – 14 Ara</em>) yazar; böylece o ay gerçekten ne kadar market, yakıt vb. harcadığınızı görürsünüz. <strong>💳 Ödeme Tarihine Göre</strong> modu ise paranın hesabınızdan çıktığı maaş dönemine göre nakit çıkışı dağılımını gösterir.'
-    },
-    {
-      q: 'Ekstre aktarırken aynı kartın ekstresini yanlışlıkla ikinci kez seçersem ne olur?',
-      a: 'Sistem aynı kredi kartı ve son ödeme dönemi için mevcut kaydı otomatik algılar ve sarı <strong>Mükerrer Ekstre Uyarısı</strong> gösterir. <strong>Mevcut Kaydın Üzerine Yaz</strong> diyerek veriyi güncelleyebilir veya aktarımı iptal edebilirsiniz.'
-    },
-    {
-      q: 'Banka PDF ekstrelerim herhangi bir sunucuya yükleniyor mu?',
-      a: 'Hayır. PDF, HTML ve Excel ekstre ayrıştırma işlemi tamamen tarayıcınızın içinde (<strong>%100 cihazınızda</strong>) çalışır. Yalnızca onaylayıp aktardığınız kayıtlar kendi Supabase veritabanınıza şifreli bağlantı (HTTPS) üzerinden kaydedilir.'
-    },
-    {
-      q: 'Ayarlarım (dönem başlangıcı 15’i, tema, işyeri kuralları) başka cihazdan girince neden bazen eski gelirdi, şimdi eşitleniyor mu?',
-      a: 'Evet. Tüm ayarlarınız (dönem başlangıç günü, tema, vurgu rengi, analiz modu, ana para birimi), öğrettiğiniz işyeri kuralları, kategori düzenlemeleri ve varlıklarınız buluta otomatik yedeklenir. Başka bir cihazdan giriş yaptığınızda hepsi kendiliğinden gelir. Yalnızca 4 haneli PIN kilidi güvenlik gereği cihaza özeldir.'
-    },
-    {
-      q: 'Ek Hesap (KMH) eksi bakiyesi üstteki Aylık Kalan Gelir barını nasıl etkiler?',
-      a: 'Güncel dönem ve Tüm Zamanlar görünümünde aktif Ek Hesap eksi bakiyeniz <strong>Aylık Kalan Gelir</strong> tutarından otomatik düşülür ve altında <em>Ek Hesap düşüldü</em> bilgi etiketi çıkar. Ek Hesap borcunuzu <strong>Varlıklar → + Geri Öde</strong> ile kapattığınızda üst bar anında normale döner.'
-    },
-    {
-      q: 'Tutar Bekleniyor özelliğini 10 aylık kreş veya değişken fatura için nasıl kullanırım?',
-      a: 'Yeni gider eklerken bu ayın tutarını girin (veya belli değilse 0 bırakın), <strong>⏳ Değişken Tutar / Sonraki Aylar Tutar Bekleniyor</strong> kutusunu işaretleyin ve açılan <strong>Toplam kaç ay sürsün?</strong> kutusuna <strong>10</strong> yazın. İlk ay tutarıyla, kalan 9 ay ise <em>Tutar Bekleniyor</em> olarak oluşturulur. Sonradan ay eklemek veya silmek için kaydı açıp alttaki <strong>+ Uzat / 🗑️ Kısalt</strong> düğmelerini kullanabilirsiniz.'
-    },
-    {
-      q: 'Ödeme Gücü Değişimi (Artı Güç) ekranında o ay hangi borcun bittiğini nasıl görürüm?',
-      a: '<strong>🕊️ Özgürlüğe</strong> şeridine tıklayıp <strong>Artı Güç</strong> sekmesindeki herhangi bir dönemin üzerine dokunun. Kart genişleyerek o dönem sonunda tam olarak hangi taksit, seri veya ekstre taksitlerinin bittiğini tek tek listeler.'
-    },
-    {
-      q: 'Ödeme hatırlatıcılarını iPhone veya Android telefonumun takvimine nasıl alırım?',
-      a: '<strong>Takvim → 📲 Takvime Aktar (.ics)</strong>, <strong>Kartlar → 📲 .ics</strong> veya <strong>Ayarlar → Telefon Takvimine Hatırlatıcı Aktar</strong> butonuna basın. Oluşan <code>.ics</code> dosyasını açtığınızda tüm yaklaşan ödemeler, kart kesim/son ödeme günleri ve Ek Hesap faiz günleri 1 gün önce + ödeme sabahı bildirimli olarak takviminize eklenir.'
-    },
-    {
-      q: 'Güncelleme yaptığımda iPhone veya bilgisayarda yeni sürüm görünmüyorsa ne yapmalıyım?',
-      a: 'Masaüstünde <strong>Ctrl + Shift + R</strong> (Mac’te Cmd + Shift + R) ile zorla yenileyin. iPhone’da ana ekrandaki ArtıEksi uygulamasını yukarı kaydırıp tamamen kapatın ve tekrar açın; Service Worker yeni sürüm önbelleğini otomatik devreye alır. Güncel sürümü <strong>Ayarlar → Yardım & Uygulama Bilgisi</strong> kartındaki sürüm rozetinden doğrulayabilirsiniz.'
-    }
-  ];
-
+  // ==================== KULLANIM KILAVUZU & SSS (HelpGuide Modülü) ====================
   function renderHelpGuideContent() {
-    const box = $('helpContentContainer');
-    if (!box) return;
-    const q = normalizeTrSearchText(helpSearchQuery.trim());
-
-    document.querySelectorAll('#helpTabControl .seg-btn').forEach((b) => {
-      b.classList.toggle('active', b.dataset.htab === helpActiveTab);
-    });
-
-    if (helpActiveTab === 'guide') {
-      const list = HELP_GUIDE_SECTIONS.filter((sec) => {
-        if (!q) return true;
-        const hay = normalizeTrSearchText(`${sec.title} ${sec.body.replace(/<[^>]+>/g, ' ')}`);
-        return hay.includes(q);
-      });
-      if (!list.length) {
-        box.innerHTML = `<div class="empty-state" style="padding:18px;">"${escapeHtml(helpSearchQuery)}" ile eşleşen kılavuz bölümü bulunamadı.</div>`;
-        return;
-      }
-      box.innerHTML = list.map((sec, idx) => `
-        <div class="help-accordion ${idx === 0 || Boolean(q) ? 'open' : ''}">
-          <button type="button" class="help-accordion-btn">
-            <span>${escapeHtml(sec.title)}</span>
-            <span class="help-accordion-chevron">▾</span>
-          </button>
-          <div class="help-accordion-body">${sec.body}</div>
-        </div>
-      `).join('');
-    } else {
-      const list = HELP_FAQ_ITEMS.filter((item) => {
-        if (!q) return true;
-        const hay = normalizeTrSearchText(`${item.q} ${item.a.replace(/<[^>]+>/g, ' ')}`);
-        return hay.includes(q);
-      });
-      if (!list.length) {
-        box.innerHTML = `<div class="empty-state" style="padding:18px;">"${escapeHtml(helpSearchQuery)}" ile eşleşen soru bulunamadı.</div>`;
-        return;
-      }
-      box.innerHTML = list.map((item, idx) => `
-        <div class="help-accordion ${idx === 0 || Boolean(q) ? 'open' : ''}">
-          <button type="button" class="help-accordion-btn">
-            <span>❓ ${escapeHtml(item.q)}</span>
-            <span class="help-accordion-chevron">▾</span>
-          </button>
-          <div class="help-accordion-body">${item.a}</div>
-        </div>
-      `).join('');
-    }
-
-    box.querySelectorAll('.help-accordion-btn').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        btn.parentElement.classList.toggle('open');
-      });
-    });
+    HG.renderContent($('helpContentContainer'), helpActiveTab, helpSearchQuery);
   }
 
   function openHelpGuideModal(initialTab = 'guide') {
@@ -3771,124 +3216,11 @@
     });
   }
 
-  // ==================== 4 HANELİ PIN KİLİDİ DENETLEYİCİSİ ====================
-  function updatePinDots(isError = false) {
-    const dots = document.querySelectorAll('#pinDots .pin-dot');
-    dots.forEach((d, idx) => {
-      d.classList.toggle('filled', idx < pinBuffer.length);
-      d.classList.toggle('error', isError);
-    });
-  }
-
-  function showPinOverlay(mode = 'unlock') {
-    pinFlowMode = mode;
-    pinBuffer = '';
-    pinFirstEntry = '';
-    $('lblPinError').textContent = '';
-    updatePinDots(false);
-
-    if (mode === 'unlock') {
-      $('lblPinTitle').textContent = 'ArtıEksi Kilitli';
-      $('lblPinSub').textContent = 'Devam etmek için 4 haneli PIN kodunuzu girin';
-      $('btnPinForgot').style.display = 'inline-block';
-      $('btnPinCancelSetup').style.display = 'none';
-    } else if (mode === 'setup1') {
-      $('lblPinTitle').textContent = 'Yeni PIN Belirle';
-      $('lblPinSub').textContent = '4 haneli bir güvenlik PIN’i girin';
-      $('btnPinForgot').style.display = 'none';
-      $('btnPinCancelSetup').style.display = 'block';
-    } else if (mode === 'disable') {
-      $('lblPinTitle').textContent = 'PIN’i Kaldır';
-      $('lblPinSub').textContent = 'Onaylamak için mevcut 4 haneli PIN’inizi girin';
-      $('btnPinForgot').style.display = 'none';
-      $('btnPinCancelSetup').style.display = 'block';
-    }
-    $('pinLockOverlay').classList.remove('app-hidden');
-  }
-
-  function hidePinOverlay() {
-    pinBuffer = '';
-    pinFirstEntry = '';
-    $('pinLockOverlay').classList.add('app-hidden');
-  }
-
-  async function handlePinKeyPress(key) {
-    if (pinFlowMode === 'unlock' && Date.now() < pinLockedUntil) {
-      const leftSec = Math.ceil((pinLockedUntil - Date.now()) / 1000);
-      $('lblPinError').textContent = `Çok fazla hatalı deneme. ${leftSec} sn bekleyin.`;
-      return;
-    }
-    $('lblPinError').textContent = '';
-    if (key === 'clear') {
-      pinBuffer = '';
-      updatePinDots(false);
-      return;
-    }
-    if (key === 'back') {
-      pinBuffer = pinBuffer.slice(0, -1);
-      updatePinDots(false);
-      return;
-    }
-    if (!/^\d$/.test(key) || pinBuffer.length >= 4) return;
-
-    pinBuffer += key;
-    updatePinDots(false);
-    if (pinBuffer.length < 4) return;
-
-    const code = pinBuffer;
-    if (pinFlowMode === 'unlock') {
-      const ok = await X.verifyPin(code);
-      if (ok) {
-        pinFailCount = 0;
-        pinLockedUntil = 0;
-        pinUnlocked = true;
-        hidePinOverlay();
-      } else {
-        pinFailCount++;
-        updatePinDots(true);
-        if (pinFailCount >= 5) {
-          pinLockedUntil = Date.now() + 30000;
-          pinFailCount = 0;
-          $('lblPinError').textContent = '5 hatalı deneme — 30 saniye kilitlendi.';
-        } else {
-          $('lblPinError').textContent = `Hatalı PIN, tekrar deneyin (${5 - pinFailCount} hak kaldı).`;
-        }
-        setTimeout(() => { pinBuffer = ''; updatePinDots(false); }, 450);
-      }
-    } else if (pinFlowMode === 'setup1') {
-      pinFirstEntry = code;
-      pinFlowMode = 'setup2';
-      pinBuffer = '';
-      $('lblPinTitle').textContent = 'PIN’i Tekrar Girin';
-      $('lblPinSub').textContent = 'Doğrulamak için aynı 4 rakamı tekrar girin';
-      updatePinDots(false);
-    } else if (pinFlowMode === 'setup2') {
-      if (code === pinFirstEntry) {
-        await X.setPin(code);
-        pinUnlocked = true;
-        hidePinOverlay();
-        renderSettings();
-        showToast('4 haneli PIN kilidi etkinleştirildi');
-      } else {
-        updatePinDots(true);
-        $('lblPinError').textContent = 'PIN kodları eşleşmedi, baştan girin.';
-        setTimeout(() => showPinOverlay('setup1'), 600);
-      }
-    } else if (pinFlowMode === 'disable') {
-      const ok = await X.verifyPin(code);
-      if (ok) {
-        X.clearPin();
-        pinUnlocked = true;
-        hidePinOverlay();
-        renderSettings();
-        showToast('PIN kilidi kaldırıldı');
-      } else {
-        updatePinDots(true);
-        $('lblPinError').textContent = 'Mevcut PIN hatalı.';
-        setTimeout(() => { pinBuffer = ''; updatePinDots(false); }, 450);
-      }
-    }
-  }
+  // ==================== 4 HANELİ PIN KİLİDİ (PinLockController Modülü) ====================
+  PIN.setOnStateChanged(() => renderSettings());
+  const showPinOverlay = (mode = 'unlock') => PIN.show(mode);
+  const hidePinOverlay = () => PIN.hide();
+  const handlePinKeyPress = (key) => PIN.handleKeyPress(key);
 
   // ==================== 2. TAKVİM EKRANI ====================
   function renderCalendar() {
@@ -4623,7 +3955,7 @@
             ${s.tasks.map((t) => `
               <label class="roadmap-task-row ${t.checked ? 'done' : ''}">
                 <input type="checkbox" data-roadmap-task="${t.id}" ${t.checked ? 'checked' : ''} />
-                <span>${escapeHtml(t.label)}</span>
+                <span>${escapeHtml(t.label)}${t.autoCompleted ? ' <span class="pill pill-primary" style="font-size:9.5px; padding:1px 6px; margin-left:4px;">✨ Otomatik</span>' : ''}</span>
               </label>
             `).join('')}
           </div>
@@ -5430,13 +4762,7 @@
     });
 
     document.addEventListener('keydown', (ev) => {
-      const pinEl = $('pinLockOverlay');
-      if (pinEl && !pinEl.classList.contains('app-hidden')) {
-        if (/^\d$/.test(ev.key)) { ev.preventDefault(); handlePinKeyPress(ev.key); return; }
-        if (ev.key === 'Backspace') { ev.preventDefault(); handlePinKeyPress('back'); return; }
-        if (ev.key === 'Delete') { ev.preventDefault(); handlePinKeyPress('clear'); return; }
-        return;
-      }
+      if (PIN.handleKeydown(ev)) return;
       if (ev.key !== 'Escape') return;
       const openModals = Array.from(document.querySelectorAll('.modal-backdrop.open'));
       if (openModals.length) {
@@ -5940,7 +5266,7 @@
         } else {
           const remember = Boolean($('chkRememberMe').checked);
           await S.signIn(email, pass, remember);
-          pinUnlocked = true;
+          PIN.setUnlocked(true);
           showToast('Hoş geldiniz!');
         }
       } catch (err) {
@@ -6846,7 +6172,7 @@
     $('btnPinForgot').addEventListener('click', async () => {
       if (!confirm('PIN kilidini sıfırlamak için hesabınızdan çıkış yapılacak ve tekrar e-posta/şifre ile giriş yapmanız gerekecek. Devam edilsin mi?')) return;
       X.clearPin();
-      pinUnlocked = true;
+      PIN.setUnlocked(true);
       hidePinOverlay();
       await S.signOut();
       showToast('PIN sıfırlandı; tekrar giriş yapabilirsiniz');
@@ -6865,7 +6191,7 @@
       } else if (document.visibilityState === 'visible') {
         const limitMs = (X.getPinSettings().autoLockSec ?? 60) * 1000;
         if (lastHiddenAt > 0 && (Date.now() - lastHiddenAt) >= limitMs) {
-          pinUnlocked = false;
+          PIN.setUnlocked(false);
           showPinOverlay('unlock');
         }
       }
@@ -7108,14 +6434,14 @@
     // Kayıtlı oturum varsa 0 ms içinde doğrudan uygulamayı aç (giriş ekranı gösterme)
     const restoredInstantly = S.restoreCachedSessionSync();
     renderAll();
-    if (restoredInstantly && X.isPinEnabled() && !pinUnlocked) {
+    if (restoredInstantly && X.isPinEnabled() && !PIN.isUnlocked()) {
       showPinOverlay('unlock');
     }
 
     C.fetchLiveRates().then(() => renderAll());
     await S.initSupabase();
     syncVisualsAndPeriodFromSettings();
-    if (S.getCloudState().connected && X.isPinEnabled() && !pinUnlocked) {
+    if (S.getCloudState().connected && X.isPinEnabled() && !PIN.isUnlocked()) {
       showPinOverlay('unlock');
     }
     if (!restoredInstantly || !S.getCloudState().connected) {

@@ -338,7 +338,9 @@ window.FinanceCoach = (() => {
 
   function toggleRoadmapTask(taskId) {
     const st = getRoadmapState();
-    st[taskId] = !st[taskId];
+    const autoSet = getAutoCompletedTaskIds();
+    const currentEffective = st[taskId] === false ? false : Boolean(st[taskId] || autoSet.has(taskId));
+    st[taskId] = !currentEffective;
     const nowIso = new Date().toISOString();
     try {
       localStorage.setItem(ROADMAP_KEY, JSON.stringify(st));
@@ -405,15 +407,54 @@ window.FinanceCoach = (() => {
     return { ...syncStatus };
   }
 
+  // Gerçek uygulama verilerinden otomatik tamamlanan finansal yolculuk görevlerini tespit eder
+  function getAutoCompletedTaskIds() {
+    const auto = new Set();
+    const hist = getTestHistory();
+    if (hist.length > 0) auto.add('r1_4');
+    if (hist.some((h) => Number(h.totalScore) >= 1400)) auto.add('r5_4');
+
+    const S = window.StorageService;
+    if (S) {
+      const txs = typeof S.getLocalTransactions === 'function' ? S.getLocalTransactions() : [];
+      const goals = typeof S.getLocalGoals === 'function' ? S.getLocalGoals() : [];
+      const incomes = txs.filter((t) => t.type === 'income');
+      const expenses = txs.filter((t) => t.type === 'expense');
+
+      if (incomes.length >= 1) auto.add('r1_1');
+      if (expenses.length >= 3 || expenses.some((t) => window.TxMeta && window.TxMeta.parse(t).hasStatementDetails)) {
+        auto.add('r1_2');
+      }
+      if (goals.length >= 1) auto.add('r3_2');
+      if (goals.length >= 2) auto.add('r5_2');
+      if (incomes.some((t) => t.category === 'Kira & Yatırım')) auto.add('r5_1');
+    }
+
+    const X = window.ExtensionsService;
+    if (X && typeof X.getAssets === 'function') {
+      const assets = X.getAssets().filter((a) => a.asset_type !== 'overdraft' && Number(a.quantity) > 0);
+      if (assets.some((a) => a.asset_type === 'bes' || a.asset_type === 'fund')) auto.add('r4_2');
+      const distinctTypes = new Set(assets.map((a) => a.asset_type));
+      if (distinctTypes.size >= 2) auto.add('r4_3');
+    }
+    return auto;
+  }
+
   function getRoadmapProgress() {
     const st = getRoadmapState();
+    const autoSet = getAutoCompletedTaskIds();
     let totalTasks = 0;
     let doneTasks = 0;
     let activeStepNum = 1;
     let foundIncomplete = false;
 
     const steps = ROADMAP_STEPS.map((s) => {
-      const done = s.tasks.filter((t) => Boolean(st[t.id])).length;
+      const tasks = s.tasks.map((t) => {
+        const isAuto = autoSet.has(t.id);
+        const checked = st[t.id] === false ? false : Boolean(st[t.id] || isAuto);
+        return { ...t, checked, autoCompleted: Boolean(isAuto && checked && !st[t.id]) };
+      });
+      const done = tasks.filter((t) => t.checked).length;
       const total = s.tasks.length;
       totalTasks += total;
       doneTasks += done;
@@ -428,7 +469,7 @@ window.FinanceCoach = (() => {
         total,
         pct: total > 0 ? Math.round((done / total) * 100) : 0,
         completed,
-        tasks: s.tasks.map((t) => ({ ...t, checked: Boolean(st[t.id]) }))
+        tasks
       };
     });
 
@@ -453,6 +494,7 @@ window.FinanceCoach = (() => {
     getRoadmapState,
     toggleRoadmapTask,
     getRoadmapProgress,
+    getAutoCompletedTaskIds,
     getRawState,
     setRawState,
     hasLocalData,

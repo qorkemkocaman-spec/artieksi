@@ -131,7 +131,11 @@ function createEnv() {
     'js/sankey.js',
     'js/treemap.js',
     'js/finance_coach.js',
-    'js/exports.js'
+    'js/exports.js',
+    'js/ui_helpers.js',
+    'js/deep_search.js',
+    'js/help_guide.js',
+    'js/pin_lock.js'
   ];
   for (const rel of loadOrder) {
     const code = fs.readFileSync(path.join(ROOT, rel), 'utf8');
@@ -196,6 +200,25 @@ function assertClose(actual, expected, tol = 0.05, msg) {
     assert(sw.includes('./icons/icon.svg'), 'icon.svg should be in APP_SHELL');
     assert(sw.includes('ignoreSearch: true'), 'Same-origin offline cache match should ignore query string');
     assert((sw.match(/cache\.put\(/g) || []).length >= 3, 'er-api/gold-api responses must be cached via cache.put()');
+    ['./js/ui_helpers.js', './js/deep_search.js', './js/help_guide.js', './js/pin_lock.js'].forEach((mod) => {
+      assert(sw.includes(mod), `Missing ${mod} in sw.js APP_SHELL`);
+    });
+  });
+
+  await test('Static/Security', 'All external CDN scripts in index.html are pinned with SHA-384 SRI hashes', () => {
+    const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+    const cdnScripts = [...html.matchAll(/<script[^>]*src=["'](https:\/\/[^"']+)["'][^>]*>/g)];
+    assert(cdnScripts.length >= 4, 'Expected at least 4 CDN scripts');
+    cdnScripts.forEach((m) => {
+      assert(/integrity="sha384-[A-Za-z0-9+/=]+"/.test(m[0]), `Missing SHA-384 SRI on ${m[1]}`);
+      assert(/crossorigin="anonymous"/.test(m[0]), `Missing crossorigin="anonymous" on ${m[1]}`);
+      assert(!/@2["']/.test(m[1]), `Unpinned major version on ${m[1]}`);
+    });
+  });
+
+  await test('Static/CI', 'GitHub Actions CI workflow exists and runs tests/run_tests.js', () => {
+    const wf = fs.readFileSync(path.join(ROOT, '.github/workflows/test.yml'), 'utf8');
+    assert(wf.includes('node tests/run_tests.js'), 'Workflow must execute tests/run_tests.js');
   });
 
   // ==================== 2. CURRENCIES ====================
@@ -503,6 +526,42 @@ function assertClose(actual, expected, tol = 0.05, msg) {
     assertEq(FC.getTestHistory().length, 0);
   });
 
+  await test('FinanceCoach', 'Auto-completes roadmap tasks from live income, goals, assets, and test score >= 1400', async (w) => {
+    const FC = w.FinanceCoach;
+    const S = w.StorageService;
+    const X = w.ExtensionsService;
+    await S.addTransaction({ type: 'income', title: 'Maaş', amount: 70000, currency: 'TRY', category: 'Maaş', due_date: '2026-03-15' });
+    await S.addTransaction({ type: 'income', title: 'Kira Geliri', amount: 15000, currency: 'TRY', category: 'Kira & Yatırım', due_date: '2026-03-05' });
+    await S.saveGoal({ title: 'Acil Fon', target_amount: 100000, current_amount: 20000, monthly_contribution: 10000 });
+    await S.saveGoal({ title: 'Eğitim Fonu', target_amount: 200000, current_amount: 10000, monthly_contribution: 5000 });
+    X.saveAsset({ name: 'Altın', asset_type: 'gold', quantity: 5, currency: 'GA' });
+    X.saveAsset({ name: 'BES', asset_type: 'bes', quantity: 50000, currency: 'TRY' });
+    const answers = {};
+    FC.QUESTIONS.forEach((q) => { answers[q.id] = 100; });
+    FC.evaluateAnswers(answers);
+
+    const prog = FC.getRoadmapProgress();
+    const allTasks = prog.steps.flatMap((s) => s.tasks);
+    const byId = Object.fromEntries(allTasks.map((t) => [t.id, t]));
+    ['r1_1', 'r1_4', 'r3_2', 'r4_2', 'r4_3', 'r5_1', 'r5_2', 'r5_4'].forEach((id) => {
+      assert(byId[id].checked && byId[id].autoCompleted, `Expected ${id} to be auto-completed`);
+    });
+    // Manual override uncheck works cleanly
+    FC.toggleRoadmapTask('r1_4');
+    const prog2 = FC.getRoadmapProgress();
+    const t14 = prog2.steps.flatMap((s) => s.tasks).find((t) => t.id === 'r1_4');
+    assertEq(t14.checked, false, 'Manual uncheck must override auto-completion');
+  });
+
+  await test('Modules', 'UiHelpers, DeepSearch, HelpGuide, and PinLockController are loaded and functional', (w) => {
+    assert(typeof w.UiHelpers.safeColor === 'function');
+    assertEq(w.UiHelpers.safeColor('red" onclick="x', '#000'), '#000');
+    assertEq(w.UiHelpers.safeColor('#10b981'), '#10b981');
+    assert(w.HelpGuide.SECTIONS.length >= 8 && w.HelpGuide.FAQ_ITEMS.length >= 10);
+    const hl = w.DeepSearch.highlightSearchMatch('Migros Şişli', 'sisli');
+    assert(hl.includes('<mark class="search-hl">Şişli</mark>'), `Turkish highlight failed: ${hl}`);
+    assert(typeof w.PinLockController.handleKeydown === 'function');
+  });
   await test('Exports/CSV', 'exportCSV neutralizes formula injection and strips Base64 [EkstreDetay:...]', (w) => {
     w._resetLastDownload();
     const notes = w.TxMeta.compose({
