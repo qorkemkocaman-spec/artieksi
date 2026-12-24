@@ -797,6 +797,188 @@ function assertClose(actual, expected, tol = 0.05, msg) {
     assertEq(w.TxMeta.parse(created[2]).overdraftOffsets.length, 0, 'Row 3 must NOT inherit [OdMahsup]');
   });
 
+  await test('Overdraft/Invariance', 'Future-period income tick (next month / [Donem:+1]) reduces Ek Hesap without inflating hero', async (w) => {
+    const S = w.StorageService;
+    const X = w.ExtensionsService;
+    const A = w.AnalyticsService;
+    const today = S.todayISO();
+    const ym = A.getCurrentPeriodYm(today);
+    const nextYm = A.shiftMonthKey(ym, 1);
+    const nextRange = A.getPeriodRange(nextYm);
+
+    const od = X.saveAsset({ name: 'Ek Hesap', asset_type: 'overdraft', quantity: 20000, credit_limit: 50000, monthly_rate: 4.25, currency: 'TRY' });
+    const [ekDers] = await S.addTransaction({
+      type: 'income', title: 'Ek Ders', amount: 10000, currency: 'TRY',
+      category: 'Ek Gelir', due_date: nextRange.start, payment_method: 'bank', is_paid: false
+    });
+    const [maas] = await S.addTransaction({
+      type: 'income', title: 'Maaş', amount: 100000, currency: 'TRY',
+      category: 'Maaş', due_date: nextRange.start, payment_method: 'bank', is_paid: false
+    });
+    await S.addTransaction({
+      type: 'expense', title: 'Giderler', amount: 50000, currency: 'TRY',
+      category: 'Diğer Gider', due_date: nextRange.start, payment_method: 'bank', is_paid: false
+    });
+
+    // Sonraki dönem: -20k (aktif) + 10k + 100k - 50k = +40k
+    let nextBal = X.computePeriodBalanceWithOverdraft(S.getLocalTransactions(), nextYm, 'TRY');
+    assertClose(nextBal.effectiveRemaining, 40000, 0.01, 'Next period pre-tick balance should be +40000');
+
+    // Ek Ders (10k) tiklendi -> Ek Hesap -10k olur, ama gelecek dönem +40k ve aktif dönem -20k KALMALI
+    await S.togglePaid(ekDers.id);
+    assertClose(X.getOverdraftAccounts().find((a) => a.id === od.id).quantity, 10000, 0.01, 'Ek Hesap should drop to 10000');
+    nextBal = X.computePeriodBalanceWithOverdraft(S.getLocalTransactions(), nextYm, 'TRY');
+    assertClose(nextBal.effectiveRemaining, 40000, 0.01, 'Next period hero must STAY +40000 after ticking Ek Ders (no jump to +50000)');
+    let curBal = X.computePeriodBalanceWithOverdraft(S.getLocalTransactions(), ym, 'TRY');
+    assertClose(curBal.effectiveRemaining, -20000, 0.01, 'Current period hero must stay -20000');
+
+    // Maaş (100k) tiklendi -> Ek Hesap 0 olur, ama gelecek dönem +40k KALMALI
+    await S.togglePaid(maas.id);
+    assertClose(X.getOverdraftAccounts().find((a) => a.id === od.id).quantity, 0, 0.01, 'Ek Hesap should drop to 0');
+    nextBal = X.computePeriodBalanceWithOverdraft(S.getLocalTransactions(), nextYm, 'TRY');
+    assertClose(nextBal.effectiveRemaining, 40000, 0.01, 'Next period hero must STAY +40000 after ticking Maaş');
+  });
+
+  await test('Overdraft/Invariance', 'Past-dated unticked income + paid expense cliff invariance', async (w) => {
+    const S = w.StorageService;
+    const X = w.ExtensionsService;
+    const A = w.AnalyticsService;
+    const today = S.todayISO();
+    const ym = A.getCurrentPeriodYm(today);
+    const range = A.getPeriodRange(ym);
+    const pastDate = range.start; // dönem içi geçmiş tarihli gelir
+
+    const od = X.saveAsset({ name: 'Ek Hesap', asset_type: 'overdraft', quantity: 20000, credit_limit: 50000, monthly_rate: 4.25, currency: 'TRY' });
+    await S.addTransaction({
+      type: 'expense', title: 'Ödenen Market', amount: 5000, currency: 'TRY',
+      category: 'Market & Gıda', due_date: pastDate, payment_method: 'bank', is_paid: true
+    });
+    const [ekDers] = await S.addTransaction({
+      type: 'income', title: 'Ek Ders', amount: 10000, currency: 'TRY',
+      category: 'Ek Gelir', due_date: pastDate, payment_method: 'bank', is_paid: false
+    });
+    const [maas] = await S.addTransaction({
+      type: 'income', title: 'Maaş', amount: 100000, currency: 'TRY',
+      category: 'Maaş', due_date: pastDate, payment_method: 'bank', is_paid: false
+    });
+
+    // -20k - 5k + 10k + 100k = +85k
+    let bal = X.computePeriodBalanceWithOverdraft(S.getLocalTransactions(), ym, 'TRY');
+    assertClose(bal.effectiveRemaining, 85000, 0.01, 'Pre-tick balance should be +85000');
+
+    await S.togglePaid(ekDers.id);
+    assertClose(X.getOverdraftAccounts().find((a) => a.id === od.id).quantity, 10000, 0.01, 'Ek Hesap should drop to 10000');
+    bal = X.computePeriodBalanceWithOverdraft(S.getLocalTransactions(), ym, 'TRY');
+    assertClose(bal.effectiveRemaining, 85000, 0.01, 'After ticking Ek Ders hero must STAY +85000');
+
+    await S.togglePaid(maas.id);
+    assertClose(X.getOverdraftAccounts().find((a) => a.id === od.id).quantity, 0, 0.01, 'Ek Hesap should drop to 0');
+    bal = X.computePeriodBalanceWithOverdraft(S.getLocalTransactions(), ym, 'TRY');
+    assertClose(bal.effectiveRemaining, 85000, 0.01, 'After ticking Maaş hero must STAY +85000');
+  });
+
+  await test('Overdraft/Invariance', 'odDebt > 0 to 0 transition continuity & mid-month normal-expense deficit', async (w) => {
+    const S = w.StorageService;
+    const X = w.ExtensionsService;
+    const A = w.AnalyticsService;
+    const today = S.todayISO();
+    const ym = A.getCurrentPeriodYm(today);
+
+    // Senaryo A: 100k maaş alındı, 80k gider ödendi, 10k fatura bekliyor, -20k Ek Hesap -> -10k
+    const od = X.saveAsset({ name: 'Ek Hesap', asset_type: 'overdraft', quantity: 20000, credit_limit: 50000, monthly_rate: 4.25, currency: 'TRY' });
+    await S.addTransaction({
+      type: 'income', title: 'Maaş', amount: 100000, currency: 'TRY',
+      category: 'Maaş', due_date: today, payment_method: 'bank', is_paid: true
+    });
+    await S.addTransaction({
+      type: 'expense', title: 'Ödenen Giderler', amount: 80000, currency: 'TRY',
+      category: 'Diğer Gider', due_date: today, payment_method: 'bank', is_paid: true
+    });
+    await S.addTransaction({
+      type: 'expense', title: 'Bekleyen Fatura', amount: 10000, currency: 'TRY',
+      category: 'Faturalar', due_date: today, payment_method: 'bank', is_paid: false
+    });
+
+    let bal = X.computePeriodBalanceWithOverdraft(S.getLocalTransactions(), ym, 'TRY');
+    assertClose(bal.effectiveRemaining, -10000, 0.01, 'Initial net with -20k OD should be -10000');
+
+    // Yeni 20k Ek Gelir ekle ve tahsil et -> OD: 20k -> 0, Hero tam +20k artıp +10k olmalı (teleport yok!)
+    const [ekGelir] = await S.addTransaction({
+      type: 'income', title: 'Ek Gelir', amount: 20000, currency: 'TRY',
+      category: 'Ek Gelir', due_date: today, payment_method: 'bank', is_paid: false
+    });
+    await S.togglePaid(ekGelir.id);
+    assertClose(X.getOverdraftAccounts().find((a) => a.id === od.id).quantity, 0, 0.01, 'Ek Hesap should reach 0');
+    bal = X.computePeriodBalanceWithOverdraft(S.getLocalTransactions(), ym, 'TRY');
+    assertClose(bal.effectiveRemaining, 10000, 0.01, 'Hero must move smoothly from -10000 to +10000 (not teleport)');
+
+    // Senaryo B: Yeni ortamda dönem içi açık (100k gelir - 120k ödenen banka gideri = -20k, OD = -20k)
+    const w2 = createEnv();
+    const S2 = w2.StorageService;
+    const X2 = w2.ExtensionsService;
+    const A2 = w2.AnalyticsService;
+    const t2 = S2.todayISO();
+    const ym2 = A2.getCurrentPeriodYm(t2);
+    const od2 = X2.saveAsset({ name: 'Ek Hesap 2', asset_type: 'overdraft', quantity: 20000, credit_limit: 50000, monthly_rate: 4.25, currency: 'TRY' });
+    await S2.addTransaction({
+      type: 'income', title: 'Maaş', amount: 100000, currency: 'TRY',
+      category: 'Maaş', due_date: t2, payment_method: 'bank', is_paid: true
+    });
+    await S2.addTransaction({
+      type: 'expense', title: 'Giderler', amount: 120000, currency: 'TRY',
+      category: 'Diğer Gider', due_date: t2, payment_method: 'bank', is_paid: true
+    });
+    let bal2 = X2.computePeriodBalanceWithOverdraft(S2.getLocalTransactions(), ym2, 'TRY');
+    assertClose(bal2.effectiveRemaining, -20000, 0.01, 'Mid-month deficit should be -20000');
+
+    const [eg1] = await S2.addTransaction({
+      type: 'income', title: 'Ek 1', amount: 10000, currency: 'TRY',
+      category: 'Ek Gelir', due_date: t2, payment_method: 'bank', is_paid: false
+    });
+    await S2.togglePaid(eg1.id);
+    assertClose(X2.getOverdraftAccounts().find((a) => a.id === od2.id).quantity, 10000, 0.01, 'OD2 should drop to 10000');
+    bal2 = X2.computePeriodBalanceWithOverdraft(S2.getLocalTransactions(), ym2, 'TRY');
+    assertClose(bal2.effectiveRemaining, -10000, 0.01, 'Hero should move from -20000 to -10000');
+
+    const [eg2] = await S2.addTransaction({
+      type: 'income', title: 'Ek 2', amount: 10000, currency: 'TRY',
+      category: 'Ek Gelir', due_date: t2, payment_method: 'bank', is_paid: false
+    });
+    await S2.togglePaid(eg2.id);
+    assertClose(X2.getOverdraftAccounts().find((a) => a.id === od2.id).quantity, 0, 0.01, 'OD2 should drop to 0');
+    bal2 = X2.computePeriodBalanceWithOverdraft(S2.getLocalTransactions(), ym2, 'TRY');
+    assertClose(bal2.effectiveRemaining, 0, 0.01, 'Hero should move cleanly to 0');
+  });
+
+  await test('Overdraft/Invariance', '[Devir:] negative rollover + Ek Hesap invariance (no double-count)', async (w) => {
+    const S = w.StorageService;
+    const X = w.ExtensionsService;
+    const A = w.AnalyticsService;
+    const today = S.todayISO();
+    const ym = A.getCurrentPeriodYm(today);
+    const prevYm = A.shiftMonthKey(ym, -1);
+
+    const od = X.saveAsset({ name: 'Ek Hesap', asset_type: 'overdraft', quantity: 20000, credit_limit: 50000, monthly_rate: 4.25, currency: 'TRY' });
+    await S.addTransaction({
+      type: 'expense', title: 'Önceki Dönem Devreden Eksi Bakiye', amount: 20000, currency: 'TRY',
+      category: 'Diğer Gider', due_date: today, payment_method: 'bank',
+      notes: `[Devir:${prevYm}] Dönem kapatma devri`, is_paid: false
+    });
+    const [maas] = await S.addTransaction({
+      type: 'income', title: 'Maaş', amount: 100000, currency: 'TRY',
+      category: 'Maaş', due_date: today, payment_method: 'bank', is_paid: false
+    });
+
+    // -20k [Devir] ve -20k Ek Hesap aynı borç: Hero +80k olmalı (+60k değil!)
+    let bal = X.computePeriodBalanceWithOverdraft(S.getLocalTransactions(), ym, 'TRY');
+    assertClose(bal.effectiveRemaining, 80000, 0.01, 'Pre-tick [Devir:] + OD balance must be +80000 (not +60000)');
+
+    await S.togglePaid(maas.id);
+    assertClose(X.getOverdraftAccounts().find((a) => a.id === od.id).quantity, 0, 0.01, 'Ek Hesap should drop to 0');
+    bal = X.computePeriodBalanceWithOverdraft(S.getLocalTransactions(), ym, 'TRY');
+    assertClose(bal.effectiveRemaining, 80000, 0.01, 'Post-tick [Devir:] + OD balance must STAY +80000');
+  });
+
   const passed = results.filter((r) => r.status === 'PASS').length;
   const failed = results.filter((r) => r.status === 'FAIL').length;
   console.log(`\n========== ARTIEKSI TEST SUITE: ${passed} PASS / ${failed} FAIL (Total: ${results.length}) ==========\n`);

@@ -2157,10 +2157,8 @@
     const nextYm = A.shiftMonthKey(currentYm, 1);
     const nextRange = A.getPeriodRange(nextYm);
     const nw = bal.nw;
-    const priorOdSettled = bal.offsetStats.priorOdSettled;
-    const netAfterOd = bal.odDebt > 0.01
-      ? bal.effectiveRemaining
-      : Number((sum.remainingIncome - priorOdSettled).toFixed(2));
+    const priorOdBurden = bal.priorOdBurden || 0;
+    const netAfterOd = bal.effectiveRemaining;
 
     $('periodCloseTitle').textContent = `📦 ${range.shortLabel} Dönemini Kapat`;
 
@@ -2175,7 +2173,7 @@
         <span>Ödenen: <strong class="num">${C.format(sum.paidExpense, base)}</strong></span>
         <span>Dönem Neti: <strong class="num" style="color:${netAfterOd >= 0 ? 'var(--primary)' : 'var(--danger)'};">${netAfterOd >= 0 ? '+' : ''}${C.format(netAfterOd, base)}</strong></span>
       </div>
-      ${priorOdSettled > 0.01 ? `<div class="hint-text" style="margin:5px 0 0; color:var(--primary); font-weight:700;">✅ Önceki dönemden devreden ${C.format(priorOdSettled, base)} Ek Hesap borcu gelirden düşüldü (ham dönem neti: ${sum.remainingIncome >= 0 ? '+' : ''}${C.format(sum.remainingIncome, base)}).</div>` : ''}
+      ${(bal.odDebt <= 0.01 && priorOdBurden > 0.01) ? `<div class="hint-text" style="margin:5px 0 0; color:var(--primary); font-weight:700;">✅ Önceki dönemden devreden ${C.format(priorOdBurden, base)} Ek Hesap borcu gelirden düşüldü (ham dönem neti: ${sum.remainingIncome >= 0 ? '+' : ''}${C.format(sum.remainingIncome, base)}).</div>` : ''}
       ${nw.totalOverdraftDebt > 0.01 ? `<div class="hint-text" style="margin:5px 0 0; color:var(--expense-color); font-weight:700;">🔻 Aktif Ek Hesap eksi bakiyeniz: -${C.format(nw.totalOverdraftDebt, base)}</div>` : ''}
     `;
 
@@ -2199,7 +2197,7 @@
       $('periodCloseUnpaidList').innerHTML = '';
     }
 
-    const cashSurplus = Number((sum.totalIncome - sum.paidExpense - priorOdSettled).toFixed(2));
+    const cashSurplus = Number((sum.totalIncome - sum.paidExpense - priorOdBurden).toFixed(2));
     const suggestedAmt = netAfterOd > 0 ? netAfterOd : (cashSurplus > 0 ? cashSurplus : 0);
     const hasOds = nw.totalOverdraftDebt > 0.01;
     const hasAssets = X.getAssets().some((a) => a.asset_type !== 'overdraft');
@@ -5330,9 +5328,7 @@
       const base = C.getBaseCurrency();
       const targetCur = $('goalCurrency').value || base;
       const bal = X.computePeriodBalanceWithOverdraft(S.getLocalTransactions(), currentYm, base);
-      const availNet = bal.odDebt > 0.01
-        ? bal.effectiveRemaining
-        : Number((bal.sum.remainingIncome - bal.offsetStats.priorOdSettled).toFixed(2));
+      const availNet = bal.effectiveRemaining;
       if (availNet <= 0) {
         showToast('Bu dönem için artı kalan gelir bulunmuyor.');
         return;
@@ -6447,9 +6443,7 @@
       const wasAlreadyClosed = S.isPeriodClosed(currentYm);
       // Bekleyen giderler taşınmadan ÖNCE gerçek dönem netini hesapla (eksi bakiyenin artıya dönmesini önler)
       const preCarryBal = X.computePeriodBalanceWithOverdraft(allTxs, currentYm, base);
-      const isNegBeforeCarry = (preCarryBal.odDebt > 0.01
-        ? preCarryBal.effectiveRemaining
-        : Number((preCarryBal.sum.remainingIncome - preCarryBal.offsetStats.priorOdSettled).toFixed(2))) < 0;
+      const isNegBeforeCarry = preCarryBal.effectiveRemaining < 0;
 
       if (wasAlreadyClosed && ['asset', 'goal', 'overdraft'].includes(action) && transferAmt > 0.01) {
         if (!confirm('Bu dönem zaten kapalı görünüyor. Seçtiğiniz bakiye aktarımı tekrar işlensin mi?')) return;

@@ -342,6 +342,7 @@ window.ExtensionsService = (() => {
       offsetIncomeGross: Number(offsetIncomeGross.toFixed(2)),
       paidOdExpenses: Number(paidOdExpenses.toFixed(2)),
       alreadyAccountedOdOutflow: Number(alreadyAccountedOdOutflow.toFixed(2)),
+      explicitOdExpenses: Number(alreadyAccountedOdOutflow.toFixed(2)),
       paidNonOdExpense,
       priorOdSettled
     };
@@ -350,9 +351,7 @@ window.ExtensionsService = (() => {
   function computePeriodBalanceWithOverdraft(transactions, ym, baseCurrency, opts = {}) {
     const A = window.AnalyticsService;
     const C = window.CurrencyService;
-    const S = window.StorageService;
     const M = window.TxMeta;
-    const today = opts.today || (S ? S.todayISO() : new Date().toISOString().slice(0, 10));
     const activePeriodYm = opts.activePeriodYm || (A ? A.getCurrentPeriodYm() : ym);
     const isAllScope = ym === 'ALL';
 
@@ -367,53 +366,73 @@ window.ExtensionsService = (() => {
     const isPastPeriod = !isAllScope && ym < activePeriodYm;
 
     const offsetStats = isAllScope
-      ? { totalOdOffset: 0, offsetIncomeGross: 0, paidOdExpenses: 0, alreadyAccountedOdOutflow: 0, paidNonOdExpense: 0, priorOdSettled: 0 }
+      ? { totalOdOffset: 0, offsetIncomeGross: 0, paidOdExpenses: 0, alreadyAccountedOdOutflow: 0, explicitOdExpenses: 0, paidNonOdExpense: 0, priorOdSettled: 0 }
       : computePeriodOffsetStats(sum.items, baseCurrency);
 
-    const calcPendingIncome = (periodSum) => {
-      if (periodSum.receivedIncome > 0.01 || periodSum.paidExpense <= 0.01) {
-        return Math.max(0, periodSum.totalIncome - periodSum.receivedIncome);
-      }
-      // Giderler ödendi işaretlenip bugünkü/gelecek gelirler henüz tiklenmediyse bunları bekleyen gelir say
-      return periodSum.items
-        .filter((t) => t.type === 'income' && !t.is_paid && t.due_date >= today)
-        .reduce((acc, t) => {
-          const meta = M ? M.parse(t) : { remainingAmount: Number(t.amount || 0) };
-          return acc + C.convert(meta.remainingAmount, t.currency, baseCurrency);
-        }, 0);
+    const calcImplicitDeficit = (periodSum, periodOffsetTotal) => {
+      const netIncExclOffset = periodSum.totalIncome - periodOffsetTotal;
+      return Math.max(0, Number((periodSum.totalExpense - netIncExclOffset).toFixed(2)));
     };
+
+    // Aktif dönemin TEKİL ve SÜREKLİ Ek Hesap denklemi (odDebt > 0 ↔ odDebt === 0 geçişinde formül değişmez!)
+    const activeSum = isCurrentPeriod ? sum : A.summarizeMonth(transactions, activePeriodYm, baseCurrency);
+    const activeOffsetStats = isCurrentPeriod ? offsetStats : computePeriodOffsetStats(activeSum.items, baseCurrency);
+    let futureOffsetsAfterActive = 0;
+    if (!isAllScope) {
+      (transactions || []).forEach((tx) => {
+        if (!tx || tx.type !== 'income') return;
+        const meta = M ? M.parse(tx) : { paidAmount: tx.is_paid ? tx.amount : 0, overdraftOffsets: [] };
+        if ((!tx.is_paid && meta.paidAmount <= 0.005) || !Array.isArray(meta.overdraftOffsets) || !meta.overdraftOffsets.length) return;
+        const effYm = A.getEffectivePeriodYm(tx);
+        if (effYm > activePeriodYm) {
+          meta.overdraftOffsets.forEach((off) => {
+            futureOffsetsAfterActive += C ? C.convert(off.amount, off.currency, baseCurrency) : Number(off.amount || 0);
+          });
+        }
+      });
+      futureOffsetsAfterActive = Number(futureOffsetsAfterActive.toFixed(2));
+    }
+
+    const odGrossActive = Number((odDebt + activeOffsetStats.totalOdOffset + futureOffsetsAfterActive).toFixed(2));
+    const activeImplicitDeficit = calcImplicitDeficit(activeSum, activeOffsetStats.totalOdOffset);
+    const activeAlreadyAccounted = Math.max(activeOffsetStats.alreadyAccountedOdOutflow, activeImplicitDeficit);
+    const priorOdBurdenActive = Math.max(0, Number((odGrossActive - activeAlreadyAccounted).toFixed(2)));
+    const activeEndNet = Number((activeSum.remainingIncome - priorOdBurdenActive).toFixed(2));
 
     let heroLabel = isAllScope ? 'Tüm Zamanlar Kalan Net' : 'Aylık Kalan Gelir';
     let effectiveRemaining = Number(sum.remainingIncome.toFixed(2));
     let heroOdNoteHtml = '';
+    let priorOdBurden = 0;
     const rawSign = sum.remainingIncome >= 0 ? '+' : '';
 
-    if (odDebt > 0) {
-      const activeSum = isCurrentPeriod ? sum : A.summarizeMonth(transactions, activePeriodYm, baseCurrency);
-      const activeOffsetStats = isCurrentPeriod ? offsetStats : computePeriodOffsetStats(activeSum.items, baseCurrency);
-      const activePendingInc = calcPendingIncome(activeSum);
-      const offsetSurplus = activeOffsetStats.totalOdOffset > 0.01
-        ? Math.max(0, Number((activeOffsetStats.offsetIncomeGross - activeOffsetStats.totalOdOffset - activeOffsetStats.paidNonOdExpense).toFixed(2)))
-        : 0;
-      const activeEndCash = Number((-odDebt + offsetSurplus + activePendingInc - activeSum.unpaidExpense).toFixed(2));
-
-      if (isCurrentPeriod) {
+    if (isCurrentPeriod) {
+      priorOdBurden = priorOdBurdenActive;
+      effectiveRemaining = activeEndNet;
+      if (odDebt > 0.01) {
         heroLabel = 'Güncel Kalan (Ek Hesap Dahil)';
-        effectiveRemaining = activeEndCash;
-        if (activeOffsetStats.totalOdOffset > 0.01) {
-          heroOdNoteHtml = `🔻 Ek Hesap: -${C.format(odDebt, baseCurrency)} (${C.format(activeOffsetStats.totalOdOffset, baseCurrency)} gelirden düşüldü) · Dönem neti: ${rawSign}${C.format(sum.remainingIncome, baseCurrency)}`;
+        if (activeOffsetStats.totalOdOffset > 0.01 && futureOffsetsAfterActive > 0.01) {
+          heroOdNoteHtml = `🔻 Ek Hesap: -${C.format(odDebt, baseCurrency)} (${C.format(activeOffsetStats.totalOdOffset, baseCurrency)} bu dönem + ${C.format(futureOffsetsAfterActive, baseCurrency)} sonraki dönem mahsup)`;
+        } else if (activeOffsetStats.totalOdOffset > 0.01) {
+          heroOdNoteHtml = `🔻 Kalan Ek Hesap: -${C.format(odDebt, baseCurrency)} · ${C.format(activeOffsetStats.totalOdOffset, baseCurrency)} gelirden düşüldü`;
+        } else if (futureOffsetsAfterActive > 0.01) {
+          heroOdNoteHtml = `🔻 Güncel Ek Hesap: -${C.format(odDebt, baseCurrency)} (sonraki dönemden ${C.format(futureOffsetsAfterActive, baseCurrency)} erken mahsup)`;
+        } else if (priorOdBurdenActive > 0.01) {
+          heroOdNoteHtml = `🔻 Ek Hesap (-${C.format(priorOdBurdenActive, baseCurrency)}) dahil · Dönem içi net: ${rawSign}${C.format(sum.remainingIncome, baseCurrency)}`;
         } else {
-          const pendingDelta = Number((activePendingInc - activeSum.unpaidExpense).toFixed(2));
-          if (Math.abs(pendingDelta) >= 0.01) {
-            const pSign = pendingDelta >= 0 ? '+' : '';
-            heroOdNoteHtml = `🔻 Ek Hesap (-${C.format(odDebt, baseCurrency)}) ${pSign}${C.format(pendingDelta, baseCurrency)} bekleyen · Dönem neti: ${rawSign}${C.format(sum.remainingIncome, baseCurrency)}`;
-          } else {
-            heroOdNoteHtml = `🔻 Güncel Ek Hesap: -${C.format(odDebt, baseCurrency)} · Bu dönem neti: ${rawSign}${C.format(sum.remainingIncome, baseCurrency)}`;
-          }
+          heroOdNoteHtml = `🔻 Güncel Ek Hesap: -${C.format(odDebt, baseCurrency)} (bu dönem giderlerine dahil)`;
         }
-      } else if (isFuturePeriod) {
-        // Güncel dönem sonu tahmini bakiyesinden seçili gelecek döneme kadar kümülatif ilerle ([Devir:] çift sayılmaz)
-        let carryIn = activeEndCash;
+      } else {
+        if (priorOdBurdenActive > 0.01) {
+          heroLabel = 'Aylık Kalan (Ek Hesap Düşüldü)';
+          heroOdNoteHtml = `✅ ${C.format(priorOdBurdenActive, baseCurrency)} Ek Hesap borcu gelirden düşüldü (Dönem içi net: ${rawSign}${C.format(sum.remainingIncome, baseCurrency)})`;
+        } else if (activeOffsetStats.totalOdOffset > 0.01) {
+          heroOdNoteHtml = `✅ ${C.format(activeOffsetStats.totalOdOffset, baseCurrency)} Ek Hesap borcu gelirden kapandı (mükerrer düşülmedi)`;
+        }
+      }
+    } else if (isFuturePeriod) {
+      if (odGrossActive > 0.01) {
+        // Güncel dönem sonu netinden (odDebt=0 olmuş olsa bile!) seçili gelecek döneme kümülatif ilerle ([Devir:] çift sayılmaz)
+        let carryIn = activeEndNet;
         let stepYm = A.shiftMonthKey(activePeriodYm, 1);
         let guard = 0;
         while (stepYm < ym && guard < 60) {
@@ -430,28 +449,35 @@ window.ExtensionsService = (() => {
           .reduce((acc, t) => acc + (t.type === 'income' ? 1 : -1) * C.convert(t.amount, t.currency, baseCurrency), 0);
 
         if (carryIn < -0.01) {
-          heroLabel = 'Aylık Kalan Gelir (Ek Hesap Dahil)';
+          priorOdBurden = Number(Math.abs(carryIn).toFixed(2));
           effectiveRemaining = Number((carryIn + curFlowNoDevir).toFixed(2));
-          heroOdNoteHtml = `🔻 Devreden Ek Hesap (${C.format(carryIn, baseCurrency)}) dahil · Dönem neti: ${rawSign}${C.format(sum.remainingIncome, baseCurrency)}`;
+          heroLabel = odDebt > 0.01 ? 'Aylık Kalan Gelir (Ek Hesap Dahil)' : 'Aylık Kalan (Ek Hesap Düşüldü)';
+          const offNote = offsetStats.totalOdOffset > 0.01 ? ` · ${C.format(offsetStats.totalOdOffset, baseCurrency)} mahsup edildi` : '';
+          heroOdNoteHtml = `${odDebt > 0.01 ? '🔻' : '✅'} Devreden Ek Hesap (${C.format(carryIn, baseCurrency)}) dahil${offNote} · Dönem neti: ${rawSign}${C.format(sum.remainingIncome, baseCurrency)}`;
         } else {
-          heroOdNoteHtml = `✅ Ek Hesap önceki dönemde kapanıyor · Dönem neti: ${rawSign}${C.format(sum.remainingIncome, baseCurrency)}`;
+          priorOdBurden = 0;
+          effectiveRemaining = Number(sum.remainingIncome.toFixed(2));
+          if (odDebt > 0.01) {
+            heroOdNoteHtml = `✅ Ek Hesap önceki dönemde kapanıyor · Dönem neti: ${rawSign}${C.format(sum.remainingIncome, baseCurrency)}`;
+          } else if (offsetStats.totalOdOffset > 0.01) {
+            heroOdNoteHtml = `✅ ${C.format(offsetStats.totalOdOffset, baseCurrency)} Ek Hesap borcu kapandı (mükerrer düşülmedi)`;
+          }
         }
-      } else if (isPastPeriod) {
-        if (offsetStats.priorOdSettled > 0.01) {
-          heroLabel = 'Aylık Kalan (Ek Hesap Düşüldü)';
-          effectiveRemaining = Number((sum.remainingIncome - offsetStats.priorOdSettled).toFixed(2));
-          heroOdNoteHtml = `✅ ${C.format(offsetStats.priorOdSettled, baseCurrency)} Ek Hesap borcu gelirden düşüldü · Dönem neti: ${rawSign}${C.format(sum.remainingIncome, baseCurrency)}`;
-        }
-      } else if (isAllScope) {
-        heroOdNoteHtml = `🔻 Güncel Ek Hesap: -${C.format(odDebt, baseCurrency)}`;
       }
-    } else {
-      if (!isAllScope && offsetStats.priorOdSettled > 0.01) {
+    } else if (isPastPeriod) {
+      const pastImplicitDeficit = calcImplicitDeficit(sum, offsetStats.totalOdOffset);
+      const pastAlreadyAccounted = Math.max(offsetStats.alreadyAccountedOdOutflow, pastImplicitDeficit);
+      priorOdBurden = Math.max(0, Number((offsetStats.totalOdOffset - pastAlreadyAccounted).toFixed(2)));
+      if (priorOdBurden > 0.01) {
         heroLabel = 'Aylık Kalan (Ek Hesap Düşüldü)';
-        effectiveRemaining = Number((sum.remainingIncome - offsetStats.priorOdSettled).toFixed(2));
-        heroOdNoteHtml = `✅ ${C.format(offsetStats.priorOdSettled, baseCurrency)} Ek Hesap borcu gelirden düşüldü · Dönem neti: ${rawSign}${C.format(sum.remainingIncome, baseCurrency)}`;
-      } else if (!isAllScope && offsetStats.totalOdOffset > 0.01) {
-        heroOdNoteHtml = `✅ ${C.format(offsetStats.totalOdOffset, baseCurrency)} Ek Hesap borcu gelirden kapandı (mükerrer düşülmedi)`;
+        effectiveRemaining = Number((sum.remainingIncome - priorOdBurden).toFixed(2));
+        heroOdNoteHtml = `✅ ${C.format(priorOdBurden, baseCurrency)} Ek Hesap borcu gelirden düşüldü · Dönem neti: ${rawSign}${C.format(sum.remainingIncome, baseCurrency)}`;
+      }
+    } else if (isAllScope) {
+      priorOdBurden = 0;
+      effectiveRemaining = Number(sum.remainingIncome.toFixed(2));
+      if (odDebt > 0.01) {
+        heroOdNoteHtml = `🔻 Güncel Ek Hesap: -${C.format(odDebt, baseCurrency)}`;
       }
     }
 
@@ -460,6 +486,8 @@ window.ExtensionsService = (() => {
       nw,
       odDebt,
       offsetStats,
+      priorOdBurden,
+      futureOffsetsAfterActive,
       effectiveRemaining,
       heroLabel,
       heroOdNoteHtml,
