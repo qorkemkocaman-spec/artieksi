@@ -51,10 +51,10 @@ window.ExportService = (() => {
     const cards = cardNameMap();
     const M = window.TxMeta;
     const headers = ['Tarih', 'Tür', 'Başlık', 'Kategori', 'Alt Kategori', 'Tutar', 'Para Birimi', 'Ödeme Yöntemi', 'Kart', 'Durum', 'Taksit', 'Not'];
-    // Excel / LibreOffice CSV Formül Enjeksiyonu (=, +, -, @, TAB, CR) koruması
+    // Excel / LibreOffice CSV Formül Enjeksiyonu (=, +, -, @, TAB, CR, LF ve baştaki boşluk sonrası) koruması
     const escape = (v, isNumeric = false) => {
       let s = String(v ?? '');
-      if (!isNumeric && /^[=+\-@\t\r]/.test(s)) {
+      if (!isNumeric && (/^\s*[=+\-@]/.test(s) || /^[\t\r\n]/.test(s))) {
         s = "'" + s;
       }
       return `"${s.replace(/"/g, '""')}"`;
@@ -281,10 +281,18 @@ window.ExportService = (() => {
 
     let eventCount = 0;
     const pushAllDayEvent = (uid, ymd, summary, description, alarmDesc1Day, alarmDescSameDay) => {
-      const endYmd = nextIcsDay(ymd);
+      const ymdStr = String(ymd || '');
+      if (!/^\d{8}$/.test(ymdStr)) return;
+      const iy = Number(ymdStr.slice(0, 4));
+      const im = Number(ymdStr.slice(4, 6));
+      const iday = Number(ymdStr.slice(6, 8));
+      const chk = new Date(iy, im - 1, iday);
+      if (chk.getFullYear() !== iy || chk.getMonth() + 1 !== im || chk.getDate() !== iday) return;
+      const safeUid = String(uid || '').replace(/[\r\n]/g, '').slice(0, 180);
+      const endYmd = nextIcsDay(ymdStr);
       lines.push(
         'BEGIN:VEVENT',
-        `UID:${uid}`,
+        `UID:${safeUid}`,
         `DTSTAMP:${nowStamp}`,
         `DTSTART;VALUE=DATE:${ymd}`,
         `DTEND;VALUE=DATE:${endYmd}`,
@@ -307,6 +315,7 @@ window.ExportService = (() => {
 
     // 1) Yaklaşan Ödenmemiş Giderler ve Ekstre Borçları
     upcoming.forEach((t) => {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(String(t.due_date || ''))) return;
       const ymd = t.due_date.replace(/-/g, '');
       const meta = M ? M.parse(t) : { isPendingAmount: false, remainingAmount: t.amount, isPartiallyPaid: false };
       const remAmt = meta.isPartiallyPaid ? meta.remainingAmount : t.amount;
@@ -391,9 +400,10 @@ window.ExportService = (() => {
       }
     });
 
+    if (!eventCount) return 0;
     lines.push('END:VCALENDAR');
     const icsPayload = lines.map(foldIcsLine).join('\r\n') + '\r\n';
-    downloadBlob(new Blob([icsPayload], { type: 'text/calendar;charset=utf-8;' }), `artieksi-hatirlaticilar-${today}.ics`);
+    downloadBlob(new Blob([icsPayload], { type: 'text/calendar;charset=utf-8;' }), `artieksi-hatirlaticilar-${today}.ics`).catch(() => {});
     return eventCount;
   }
 
@@ -457,8 +467,20 @@ window.ExportService = (() => {
           if (window.FinanceCoach && (Array.isArray(parsed.financeTestHistory) || parsed.roadmapState)) {
             const nowIso = new Date().toISOString();
             const cs = window.StorageService.getCloudState();
+            const safeTestHist = Array.isArray(parsed.financeTestHistory)
+              ? parsed.financeTestHistory
+                  .filter((x) => x && typeof x === 'object' && Number.isFinite(Number(x.totalScore)))
+                  .map((x) => {
+                    const ms = Number(x.maxScore);
+                    return {
+                      ...x,
+                      totalScore: Math.max(0, Number(x.totalScore)),
+                      maxScore: (Number.isFinite(ms) && ms > 0) ? ms : 1600
+                    };
+                  })
+              : window.FinanceCoach.getTestHistory();
             window.FinanceCoach.setRawState(
-              Array.isArray(parsed.financeTestHistory) ? parsed.financeTestHistory : window.FinanceCoach.getTestHistory(),
+              safeTestHist,
               (parsed.roadmapState && typeof parsed.roadmapState === 'object' && !Array.isArray(parsed.roadmapState))
                 ? parsed.roadmapState
                 : (typeof window.FinanceCoach.getRoadmapState === 'function' ? window.FinanceCoach.getRoadmapState() : (window.FinanceCoach.getRawState().roadmap_state || {})),
@@ -477,7 +499,22 @@ window.ExportService = (() => {
             window.StorageService.applyCloudCategoryOverrides(parsed.categoryOverrides);
           }
           if (Array.isArray(parsed.savingsHistory) && typeof window.StorageService.applyCloudSavingsHistory === 'function') {
-            window.StorageService.applyCloudSavingsHistory(parsed.savingsHistory);
+            const safeSavingsHist = parsed.savingsHistory
+              .filter((x) => x && typeof x === 'object')
+              .map((x) => ({
+                id: String(x.id || window.StorageService.uuid()).replace(/[^a-zA-Z0-9_-]/g, ''),
+                savedAt: String(x.savedAt || new Date().toISOString()).slice(0, 40),
+                title: String(x.title || 'Birikim Hesabı').slice(0, 120),
+                target_amount: Math.max(0, Number(x.target_amount) || 0),
+                current_amount: Math.max(0, Number(x.current_amount) || 0),
+                monthly_contribution: Math.max(0, Number(x.monthly_contribution) || 0),
+                annual_inflation: Number.isFinite(Number(x.annual_inflation)) ? Number(x.annual_inflation) : 0,
+                annual_return: Number.isFinite(Number(x.annual_return)) ? Number(x.annual_return) : 0,
+                currency: String(x.currency || 'TRY').toUpperCase().replace(/[^A-Z]/g, '').slice(0, 6) || 'TRY',
+                targetDateText: String(x.targetDateText || '').slice(0, 60)
+              }))
+              .slice(0, 15);
+            window.StorageService.applyCloudSavingsHistory(safeSavingsHist);
           }
           if (window.ExtensionsService && parsed.merchantRules && typeof parsed.merchantRules === 'object' && !Array.isArray(parsed.merchantRules)) {
             if (typeof window.ExtensionsService.setMerchantRules === 'function' && typeof window.ExtensionsService.getMerchantRules === 'function') {

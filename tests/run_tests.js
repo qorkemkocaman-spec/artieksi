@@ -979,6 +979,418 @@ function assertClose(actual, expected, tol = 0.05, msg) {
     assertClose(bal.effectiveRemaining, 80000, 0.01, 'Post-tick [Devir:] + OD balance must STAY +80000');
   });
 
+  // ==================== 8. AUDIT 22-FIX REGRESSION TESTS ====================
+  await test('Overdraft/Edge', 'Prior KMH -25k + 50k salary + 40k paid bills yields -15k (not 0)', async (w) => {
+    const S = w.StorageService;
+    const X = w.ExtensionsService;
+    const A = w.AnalyticsService;
+    const today = S.todayISO();
+    const ym = A.getCurrentPeriodYm(today);
+
+    const od = X.saveAsset({ name: 'Ek Hesap', asset_type: 'overdraft', quantity: 25000, credit_limit: 60000, monthly_rate: 4.25, currency: 'TRY' });
+    const [salary] = await S.addTransaction({
+      type: 'income', title: 'Maaş', amount: 50000, currency: 'TRY',
+      category: 'Maaş', due_date: today, payment_method: 'bank', is_paid: false
+    });
+    await S.addTransaction({
+      type: 'expense', title: 'Ödenen Faturalar', amount: 40000, currency: 'TRY',
+      category: 'Faturalar', due_date: today, payment_method: 'bank', is_paid: true
+    });
+
+    let bal = X.computePeriodBalanceWithOverdraft(S.getLocalTransactions(), ym, 'TRY');
+    assertClose(bal.effectiveRemaining, -15000, 0.01, 'Pre-tick effectiveRemaining must be -15000');
+
+    await S.togglePaid(salary.id);
+    assertClose(X.getOverdraftAccounts().find((a) => a.id === od.id).quantity, 0, 0.01, 'KMH must be paid down to 0');
+    bal = X.computePeriodBalanceWithOverdraft(S.getLocalTransactions(), ym, 'TRY');
+    assertClose(bal.effectiveRemaining, -15000, 0.01, 'Post-tick effectiveRemaining must stay -15000');
+  });
+
+  await test('Overdraft/Edge', 'Unpaid planned deficit: -10k KMH + 30k unpaid income + 40k unpaid expense = -20k', async (w) => {
+    const S = w.StorageService;
+    const X = w.ExtensionsService;
+    const A = w.AnalyticsService;
+    const today = S.todayISO();
+    const ym = A.getCurrentPeriodYm(today);
+
+    X.saveAsset({ name: 'Ek Hesap', asset_type: 'overdraft', quantity: 10000, credit_limit: 50000, monthly_rate: 4.25, currency: 'TRY' });
+    await S.addTransaction({
+      type: 'income', title: 'Planlı Gelir', amount: 30000, currency: 'TRY',
+      category: 'Maaş', due_date: today, payment_method: 'bank', is_paid: false
+    });
+    await S.addTransaction({
+      type: 'expense', title: 'Planlı Gider', amount: 40000, currency: 'TRY',
+      category: 'Kira', due_date: today, payment_method: 'bank', is_paid: false
+    });
+
+    const bal = X.computePeriodBalanceWithOverdraft(S.getLocalTransactions(), ym, 'TRY');
+    assertClose(bal.effectiveRemaining, -20000, 0.01, 'Planned deficit with -10k KMH must be -20000');
+  });
+
+  await test('Currencies', 'Locale rate parsing, case normalization, tryThreshold, and XSS symbol sanitization', (w) => {
+    const C = w.CurrencyService;
+    C.setManualRate('GA', '3.450,50');
+    assertClose(C.getRates().GA, 3450.5, 0.001, 'Turkish formatted manual rate should parse to 3450.5');
+
+    C.setManualRate('usd', '36,50');
+    assertClose(C.convert(100, 'usd', 'TRY'), 3650, 0.01, 'Lowercase usd code should normalize and convert to 3650');
+
+    const thr = C.tryThreshold(1, 'USD');
+    assertClose(thr, 1 / 36.5, 0.0001, 'tryThreshold(1, USD) should scale by TRY/USD rate');
+
+    const badFmt = C.format(12.34, '<script>X</script>');
+    assert(!badFmt.includes('<') && !badFmt.includes('>'), 'format() must strip HTML chars from unknown currency code');
+  });
+
+  await test('Storage', 'updateTransaction updates type (single) and preserves amount on pending/paid future rows', async (w) => {
+    const S = w.StorageService;
+    const [first, second, third] = await S.addTransaction({
+      type: 'expense', title: 'Elektrik', amount: 500, currency: 'TRY',
+      category: 'Faturalar', due_date: '2026-04-10', payment_method: 'bank',
+      recurrence: 'monthly', recurrence_count: 3
+    });
+
+    // Tekil tür değişimi
+    await S.updateTransaction(first.id, { type: 'income', title: 'Elektrik İade', amount: 500 }, 'single');
+    assertEq(S.getLocalTransactions().find((t) => t.id === first.id).type, 'income', 'Single update must apply updates.type');
+
+    // Gelecek satırlardan biri [TutarBekleniyor], biri ödenmiş olsun
+    await S.updateTransaction(second.id, { amount: 650, notes: '[TutarBekleniyor]' }, 'single');
+    await S.togglePaid(third.id);
+    await S.updateTransaction(first.id, { type: 'expense', amount: 900, title: 'Elektrik Yeni' }, 'future');
+
+    const txs = S.getLocalTransactions();
+    const s2 = txs.find((t) => t.id === second.id);
+    const s3 = txs.find((t) => t.id === third.id);
+    assertEq(s2.title, 'Elektrik Yeni', 'Title should propagate on future scope');
+    assertClose(s2.amount, 650, 0.01, '[TutarBekleniyor] row amount must NOT be overwritten by future scope');
+    assertClose(s3.amount, 500, 0.01, 'Paid future row amount must NOT be overwritten by future scope');
+  });
+
+  await test('Storage', 'recordPartialPayment rejects already-paid and zero-amount transactions', async (w) => {
+    const S = w.StorageService;
+    const [paidTx] = await S.addTransaction({
+      type: 'expense', title: 'Ödenmiş', amount: 1000, currency: 'TRY',
+      category: 'Faturalar', due_date: '2026-04-10', payment_method: 'bank', is_paid: true
+    });
+    let threwPaid = false;
+    try { await S.recordPartialPayment(paidTx.id, 100); } catch (e) { threwPaid = true; }
+    assert(threwPaid, 'recordPartialPayment must throw for already-paid transaction');
+
+    const [zeroTx] = await S.addTransaction({
+      type: 'expense', title: 'Sıfır', amount: 0, currency: 'TRY',
+      category: 'Faturalar', due_date: '2026-04-10', payment_method: 'bank', is_paid: false
+    });
+    let threwZero = false;
+    try { await S.recordPartialPayment(zeroTx.id, 50); } catch (e) { threwZero = true; }
+    assert(threwZero, 'recordPartialPayment must throw for zero-amount transaction');
+  });
+
+  await test('Storage', 'trimSeriesFromEnd stops at first paid tail item and reverses partial income offsets', async (w) => {
+    const S = w.StorageService;
+    const X = w.ExtensionsService;
+    const od = X.saveAsset({ name: 'Ek Hesap', asset_type: 'overdraft', quantity: 5000, credit_limit: 20000, monthly_rate: 4, currency: 'TRY' });
+
+    const created = await S.addTransaction({
+      type: 'income', title: 'Danışmanlık', amount: 4000, currency: 'TRY',
+      category: 'Ek Gelir', due_date: '2026-05-01', payment_method: 'bank',
+      recurrence: 'monthly', repeat_count: 4
+    });
+    const seriesId = created[0].series_id;
+
+    // 2. satır tamamen ödenmiş, 4. satır kısmi ödenmiş (OD'den düşmüş)
+    await S.togglePaid(created[1].id);
+    const odAfter2 = X.getOverdraftAccounts().find((a) => a.id === od.id).quantity;
+    assertClose(odAfter2, 1000, 0.01, 'Paid 2nd row should reduce OD from 5000 to 1000');
+
+    await S.recordPartialPayment(created[3].id, 1000, '2026-08-01');
+    assertClose(X.getOverdraftAccounts().find((a) => a.id === od.id).quantity, 0, 0.01, 'Partial payment on 4th row should reduce OD to 0');
+
+    // 3 satır silmek iste -> 2. satır ödenmiş olduğundan sadece kesintisiz ödenmemiş kuyruk (3 ve 4) silinmeli
+    await S.trimSeriesFromEnd(seriesId, 3);
+    const remaining = S.getLocalTransactions().filter((t) => t.series_id === seriesId);
+    assertEq(remaining.length, 2, 'trimSeriesFromEnd must stop at first paid row from tail');
+    assertClose(X.getOverdraftAccounts().find((a) => a.id === od.id).quantity, 1000, 0.01, 'Trimming partially paid income must reverse its OD offset');
+  });
+
+  await test('Storage', 'deleteTransaction reverses [OdCekim:...] overdraft draw on Ek Hesap', async (w) => {
+    const S = w.StorageService;
+    const X = w.ExtensionsService;
+    const od = X.saveAsset({ name: 'Ek Hesap', asset_type: 'overdraft', quantity: 3000, credit_limit: 20000, monthly_rate: 4, currency: 'TRY' });
+
+    const [tx] = await S.addTransaction({
+      type: 'expense', title: 'Nakit Çekim', amount: 3000, currency: 'TRY',
+      category: 'Diğer Gider', due_date: '2026-05-02', payment_method: 'bank',
+      notes: w.TxMeta.compose({ overdraftDraw: { assetId: od.id, amount: 3000, currency: 'TRY' } }), is_paid: true
+    });
+    await S.deleteTransaction(tx.id);
+    assertClose(X.getOverdraftAccounts().find((a) => a.id === od.id).quantity, 0, 0.01, 'Deleting [OdCekim:] tx must reverse OD draw');
+  });
+
+  await test('Storage', 'importActiveGroupData remaps cross-group UUID collisions without overwriting other group', async (w) => {
+    const S = w.StorageService;
+    const g1 = S.getActiveGroupId();
+    const sharedId = '11111111-1111-4111-8111-111111111111';
+    const [origTx] = await S.addTransaction({
+      id: sharedId, type: 'expense', title: 'Grup1 İşlem', amount: 100, currency: 'TRY',
+      category: 'Diğer Gider', due_date: '2026-05-01', payment_method: 'bank'
+    });
+    const allBefore = S.getLocalTransactions();
+    const origId = origTx.id;
+
+    const g2 = await S.createGroup('İkinci Grup', 'TRY');
+    await S.setActiveGroup(g2.id);
+    await S.importActiveGroupData({
+      transactions: [{
+        id: origId,
+        type: 'expense',
+        title: 'Grup2 Çakışan İşlem',
+        amount: 999,
+        currency: 'TRY',
+        category: 'Diğer Gider',
+        due_date: '2026-05-05',
+        payment_method: 'bank'
+      }]
+    });
+
+    const g2Txs = S.getLocalTransactions();
+    assertEq(g2Txs.length, 1, 'Group 2 should import 1 transaction');
+    assert(g2Txs[0].id !== origId, 'Colliding UUID must be remapped in Group 2');
+
+    await S.setActiveGroup(g1);
+    const g1Tx = S.getLocalTransactions().find((t) => t.id === origId);
+    assert(g1Tx && g1Tx.title === 'Grup1 İşlem' && g1Tx.amount === 100, 'Group 1 transaction must remain untouched');
+    assert(allBefore.length === 1, 'Baseline Group 1 count check');
+  });
+
+  await test('Storage', 'signOut wipes SETTINGS and PIN lockout/hash keys', async (w) => {
+    const S = w.StorageService;
+    const X = w.ExtensionsService;
+    w.localStorage.setItem('artieksi_settings_v1', JSON.stringify({ theme: 'dark', periodStartDay: 15 }));
+    w.localStorage.setItem('artieksi_pin_lockout_v1', JSON.stringify({ failCount: 3, lockedUntil: Date.now() + 60000 }));
+    await X.setPin('1234');
+    assert(X.isPinEnabled(), 'PIN should be enabled before signOut');
+
+    await S.signOut();
+    assertEq(w.localStorage.getItem('artieksi_settings_v1'), null, 'SETTINGS must be cleared on signOut');
+    assertEq(w.localStorage.getItem('artieksi_pin_lockout_v1'), null, 'PIN lockout must be cleared on signOut');
+    assertEq(X.isPinEnabled(), false, 'PIN must be disabled after signOut');
+  });
+
+  await test('Parsers', 'Turkish I->ı folding in classifier, dates, repayment filter, and reversed installments', (w) => {
+    const X = w.ExtensionsService;
+    const cls = X.classifyTransactionTitle('MIGROS TICARET A.S.', 'expense');
+    assertEq(cls.category, 'Market & Gıda', 'Uppercase ASCII MIGROS should classify as Market & Gıda');
+    assertEq(cls.uncertain, false, 'MIGROS should not be marked uncertain');
+
+    assertEq(X.parseTurkishDate('15 NISAN 2026'), '2026-04-15', '15 NISAN 2026 must parse');
+    assertEq(X.parseTurkishDate('15 EKIM 2026'), '2026-10-15', '15 EKIM 2026 must parse');
+
+    // ISTANBULKART ODEME borç ödemesi olarak düşülmemeli
+    const mkLine = (page, y, text, cells) => ({ page, y, text, cells });
+    const stmt = X.parsePdfVisualLines([
+      mkLine(1, 800, 'Hesap Kesim Tarihi: 10.05.2026 Son Ödeme Tarihi: 20.05.2026', [{ text: 'Hesap Kesim Tarihi: 10.05.2026 Son Ödeme Tarihi: 20.05.2026', x0: 20, x1: 350, cx: 185 }]),
+      mkLine(1, 760, 'Tarih Açıklama Tutar', [{ text: 'Tarih', x0: 20, x1: 60, cx: 40 }, { text: 'Açıklama', x0: 70, x1: 240, cx: 155 }, { text: 'Tutar', x0: 350, x1: 420, cx: 385 }]),
+      mkLine(1, 730, '10.04.2026 ISTANBULKART ODEME 250,00 TL', [{ text: '10.04.2026', x0: 20, x1: 65, cx: 42 }, { text: 'ISTANBULKART ODEME', x0: 70, x1: 230, cx: 150 }, { text: '250,00 TL', x0: 350, x1: 420, cx: 385 }]),
+      mkLine(1, 710, '11.04.2026 ABC MAGAZA 6/4.TAKSIT 1.200,00 TL', [{ text: '11.04.2026', x0: 20, x1: 65, cx: 42 }, { text: 'ABC MAGAZA 6/4.TAKSIT', x0: 70, x1: 230, cx: 150 }, { text: '1.200,00 TL', x0: 350, x1: 420, cx: 385 }])
+    ], 'card');
+    const ikIdx = stmt.dataRows.findIndex((r) => /ISTANBULKART/i.test(r[1]));
+    assert(ikIdx >= 0 && !stmt.rowFlags[ikIdx].preUnchecked, 'ISTANBULKART ODEME must NOT be dropped/unchecked as repayment');
+    const instIdxRow = stmt.dataRows.findIndex((r) => /ABC/i.test(r[1]));
+    assert(instIdxRow >= 0 && stmt.rowFlags[instIdxRow].instIdx === 4 && stmt.rowFlags[instIdxRow].instTot === 6, `6/4.TAKSIT should parse as 4/6, got ${JSON.stringify(stmt.rowFlags[instIdxRow])}`);
+  });
+
+  await test('Parsers', 'parseTurkishNumber handles trailing minus, currency prefix, parens, and 3-decimal values', (w) => {
+    const X = w.ExtensionsService;
+    assertClose(X.parseTurkishNumber('1.250,50- TL'), -1250.5, 0.001, 'Trailing minus');
+    assertClose(X.parseTurkishNumber('TL -1.250,50'), -1250.5, 0.001, 'Prefix currency with minus');
+    assertClose(X.parseTurkishNumber('(1.250,50) TL'), -1250.5, 0.001, 'Parenthesized negative');
+    assertClose(X.parseTurkishNumber('0,500'), 0.5, 0.001, '3-decimal fraction');
+  });
+
+  await test('Parsers', 'HTML parser skips Bakiye column; PDF parser ignores FX rate line for statementTotal', (w) => {
+    const X = w.ExtensionsService;
+    const html = `
+      <table>
+        <tr><th>Tarih</th><th>Açıklama</th><th>Tutar</th><th>Bakiye</th></tr>
+        <tr><td>12.04.2026</td><td>Market Alışverişi</td><td>450,00 TL</td><td>12.345,67 TL</td></tr>
+      </table>`;
+    const parsedHtml = X.parseHtmlStatementText(html);
+    assertEq(parsedHtml.dataRows.length, 1, 'HTML table should yield 1 row');
+    assertClose(Math.abs(X.parseTurkishNumber(parsedHtml.dataRows[0][2])), 450, 0.01, 'HTML parser must skip Bakiye column and pick 450.00');
+
+    const mkLine = (page, y, text, cells) => ({ page, y, text, cells });
+    const parsedPdf = X.parsePdfVisualLines([
+      mkLine(1, 800, 'Dönem İçi Kur: 1 USD = 36,50 TL', [{ text: 'Dönem İçi Kur: 1 USD = 36,50 TL', x0: 20, x1: 280, cx: 150 }]),
+      mkLine(1, 740, 'Tarih Açıklama Tutar', [{ text: 'Tarih', x0: 20, x1: 60, cx: 40 }, { text: 'Açıklama', x0: 70, x1: 200, cx: 135 }, { text: 'Tutar', x0: 350, x1: 420, cx: 385 }]),
+      mkLine(1, 710, '12.04.2026 MARKET 500,00 TL', [{ text: '12.04.2026', x0: 20, x1: 65, cx: 42 }, { text: 'MARKET', x0: 70, x1: 200, cx: 135 }, { text: '500,00 TL', x0: 350, x1: 420, cx: 385 }])
+    ], 'card');
+    assert(parsedPdf.statementTotal === null || Math.abs(parsedPdf.statementTotal - 36.5) > 0.01, 'FX rate line 1 USD = 36,50 TL must NOT hijack statementTotal');
+  });
+
+  await test('Parsers', 'RFC-4180 CSV parser handles quoted multi-line descriptions and dual Borç/Alacak columns', (w) => {
+    const X = w.ExtensionsService;
+    const csv = [
+      'Tarih;Açıklama;Borç;Alacak',
+      '12.04.2026;"Market\nŞube 2";"350,00";""',
+      '13.04.2026;"Maaş İade";"";"1.200,00"'
+    ].join('\n');
+    const res = X.parseDelimitedText(csv);
+    assertEq(res.dataRows.length, 2, 'Quoted multi-line CSV row must stay as 2 data rows');
+    assert(res.suggested.debitCol >= 0 && res.suggested.creditCol >= 0, 'Dual Borç/Alacak columns must be detected');
+    assert(res.dataRows[0][1].includes('Şube 2'), 'Multi-line description must be preserved');
+  });
+
+  await test('Analytics', 'getCardCycleSummary advances to open cycle after closed cycle statement bill is paid', async (w) => {
+    const S = w.StorageService;
+    const A = w.AnalyticsService;
+    const card = await S.saveCard({ name: 'Bonus', bank: 'Garanti', credit_limit: 50000, cutoff_day: 10, due_day: 20, currency: 'TRY', color: '#10b981' });
+
+    // Önceki dönem ekstresi (kesim 2026-03-10, son ödeme 2026-03-20) ödendi
+    await S.addTransaction({
+      type: 'expense', title: 'Bonus Ekstre', amount: 5000, currency: 'TRY',
+      category: 'Kredi Kartı', due_date: '2026-03-20', payment_method: 'card',
+      card_id: card.id,
+      notes: w.TxMeta.compose({ statementItems: [{ title: 'Market', category: 'Market & Gıda', amount: 5000, date: '2026-03-01', type: 'expense' }] }),
+      is_paid: true
+    });
+    // Yeni açık dönem harcaması (2026-03-15, son ödeme aralığı içinde ama tekil harcama!)
+    await S.addTransaction({
+      type: 'expense', title: 'Kafe', amount: 400, currency: 'TRY',
+      category: 'Yeme & İçme', due_date: '2026-03-15', payment_method: 'card',
+      card_id: card.id, is_paid: false
+    });
+
+    const sum = A.getCardCycleSummary(card, S.getLocalTransactions(), '2026-03-16');
+    assertEq(sum.cycleEnd, '2026-04-10', 'Paid closed statement must advance active cycle to next cutoff (2026-04-10)');
+    assertClose(sum.cycleUnpaid, 400, 0.01, 'Open cycle purchase should appear in active open cycle');
+  });
+
+  await test('Analytics', 'calculateSavingsPlan anchors past start_date to at least today', (w) => {
+    const A = w.AnalyticsService;
+    const plan = A.calculateSavingsPlan({
+      target_amount: 100000,
+      current_amount: 0,
+      monthly_contribution: 10000,
+      annual_inflation: 0,
+      annual_return: 0,
+      start_date: '2020-01-01'
+    });
+    const curYear = new Date().getFullYear();
+    const matchYear = String(plan.targetDateText || '').match(/\b(20\d{2})\b/);
+    assert(matchYear && Number(matchYear[1]) >= curYear, `Target date must not be in the past, got ${plan.targetDateText}`);
+  });
+
+  await test('Analytics', 'detectSubscriptionsAndHikes excludes future scheduled rows so current hike is detected', (w) => {
+    const A = w.AnalyticsService;
+    const curYm = A.getCurrentPeriodYm();
+    const prev1 = A.shiftMonthKey(curYm, -2);
+    const prev2 = A.shiftMonthKey(curYm, -1);
+    const nextYm = A.shiftMonthKey(curYm, 1);
+
+    const txs = [
+      { id: '1', type: 'expense', title: 'Netflix', amount: 100, currency: 'TRY', category: 'Abonelik', due_date: `${prev1}-10`, payment_method: 'card', is_paid: true },
+      { id: '2', type: 'expense', title: 'Netflix', amount: 100, currency: 'TRY', category: 'Abonelik', due_date: `${prev2}-10`, payment_method: 'card', is_paid: true },
+      { id: '3', type: 'expense', title: 'Netflix', amount: 200, currency: 'TRY', category: 'Abonelik', due_date: `${curYm}-10`, payment_method: 'card', is_paid: false },
+      { id: '4', type: 'expense', title: 'Netflix', amount: 200, currency: 'TRY', category: 'Abonelik', due_date: `${nextYm}-10`, payment_method: 'card', is_paid: false }
+    ];
+    const res = A.detectSubscriptionsAndHikes(txs, 'TRY');
+    const nf = res.items.find((i) => /netflix/i.test(i.title));
+    assert(nf && nf.isHiked === true, 'Current-month price hike must be detected even with future scheduled row present');
+    assertClose(nf.latestAmount, 200, 0.01, 'Latest amount should be 200');
+  });
+
+  await test('Analytics', 'getNextMonthCardLoadEstimate skips avgSpotSpend when card has imported statement in nextYm', (w) => {
+    const A = w.AnalyticsService;
+    const curYm = '2026-04';
+    const nextYm = '2026-05';
+    const card = { id: 'c1', name: 'Axess', credit_limit: 50000, cutoff_day: 1, due_day: 15, currency: 'TRY' };
+    const txs = [
+      { id: 's1', type: 'expense', title: 'Market', amount: 2000, currency: 'TRY', category: 'Market & Gıda', due_date: '2026-02-10', payment_method: 'card', card_id: 'c1', is_paid: true },
+      { id: 's2', type: 'expense', title: 'Market', amount: 2000, currency: 'TRY', category: 'Market & Gıda', due_date: '2026-03-10', payment_method: 'card', card_id: 'c1', is_paid: true },
+      { id: 's3', type: 'expense', title: 'Market', amount: 2000, currency: 'TRY', category: 'Market & Gıda', due_date: '2026-04-10', payment_method: 'card', card_id: 'c1', is_paid: true },
+      {
+        id: 'st1', type: 'expense', title: 'Axess Ekstre', amount: 4500, currency: 'TRY',
+        category: 'Kredi Kartı', due_date: `${nextYm}-15`, payment_method: 'card', card_id: 'c1',
+        notes: w.TxMeta.compose({ statementItems: [{ title: 'Peşin Harcama', category: 'Market & Gıda', amount: 4500, date: `${curYm}-20`, type: 'expense' }] }),
+        is_paid: false
+      }
+    ];
+    const est = A.getNextMonthCardLoadEstimate(txs, [card], curYm, 'TRY');
+    assertClose(est.totalAvgSpotSpend, 0, 0.01, 'avgSpotSpend must be 0 when card already has an imported statement in nextYm');
+    assert(est.totalScheduledNextMonth >= 4500, 'Imported statement in nextYm should still be counted in scheduled load');
+  });
+
+  await test('Security/Config', 'exportCSV neutralizes leading-space and newline formula injection', (w) => {
+    w._resetLastDownload();
+    w.ExportService.exportCSV([
+      { id: '1', type: 'expense', title: ' =1+1', amount: 10, currency: 'TRY', category: 'Diğer Gider', due_date: '2026-04-10', payment_method: 'bank', notes: '\n=1+1', is_paid: false }
+    ], null);
+    const csv = w._getLastDownload().blob.textContent;
+    assert(csv.includes("'=1+1") || csv.includes("' =1+1"), 'Leading-space formula must be neutralized in CSV');
+    assert(!csv.includes('"\n=1+1"'), 'Leading-newline formula must be neutralized in CSV');
+  });
+
+  await test('Security/Config', 'exportICS strips CRLF from UID and skips invalid dates', (w) => {
+    w._resetLastDownload();
+    const count = w.ExportService.exportICS([
+      { id: 'bad\r\nUID:injected', type: 'expense', title: 'Test', amount: 100, currency: 'TRY', category: 'Faturalar', due_date: '2099-05-01', payment_method: 'bank', is_paid: false },
+      { id: 'invalid-date', type: 'expense', title: 'Bozuk Tarih', amount: 50, currency: 'TRY', category: 'Faturalar', due_date: '2099-99-99', payment_method: 'bank', is_paid: false }
+    ]);
+    assertEq(count, 1, 'Invalid date entry must be skipped by exportICS');
+    const ics = w._getLastDownload().blob.textContent;
+    assert(!/UID:[^\n]*\r\nUID:injected/.test(ics), 'CRLF in UID must be stripped');
+    assert(ics.includes('badUID:injected') || !ics.includes('injected\r\n'), 'Sanitized UID must stay on one line');
+  });
+
+  await test('Security/Config', 'setGroupRawState sanitizes malicious asset fields', (w) => {
+    const X = w.ExtensionsService;
+    const gid = w.StorageService.getActiveGroupId();
+    X.setGroupRawState(gid, {
+      assets: [{
+        id: 'a1', name: '<img src=x onerror=alert(1)>', asset_type: 'overdraft',
+        quantity: -500, credit_limit: NaN, monthly_rate: -10, currency: 'bad<cur>'
+      }]
+    });
+    const assets = X.getAssets(gid);
+    assertEq(assets.length, 1, 'Asset should be stored after sanitization');
+    assertClose(assets[0].quantity, 0, 0.001, 'Negative quantity must be clamped to >= 0');
+    assertEq(assets[0].credit_limit, 0, 'NaN credit_limit must sanitize to 0');
+    assertEq(assets[0].currency, 'TRY', 'Invalid currency must fall back to TRY');
+  });
+
+  await test('Security/Config', 'setPin/verifyPin uses salted PBKDF2 format (pbkdf2_100k$...)', async (w) => {
+    const X = w.ExtensionsService;
+    await X.setPin('4829');
+    const stored = w.localStorage.getItem('artieksi_pin_hash_v36') || '';
+    assert(stored.startsWith('pbkdf2_100k$'), `PIN hash must use salted PBKDF2 format, got ${stored.slice(0, 20)}`);
+    assertEq(stored.split('$').length, 3, 'PBKDF2 hash must contain algorithm, salt, and digest');
+    assertEq(await X.verifyPin('4829'), true, 'Correct PIN must verify');
+    assertEq(await X.verifyPin('0000'), false, 'Wrong PIN must fail');
+  });
+
+  await test('Security/Config', 'Static checks: CSS, SW caches, SQL RBAC, manifest, a11y dialogs, safeColor', () => {
+    const css = fs.readFileSync(path.join(ROOT, 'css/styles.css'), 'utf8');
+    assert(/\.seg-control\s*\{[^}]*grid-auto-flow\s*:\s*column/.test(css), 'CSS .seg-control must use grid-auto-flow: column');
+
+    const sw = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8');
+    assert(sw.includes('APP_CACHE') && sw.includes('CDN_CACHE') && sw.includes('API_CACHE'), 'sw.js must separate APP_CACHE, CDN_CACHE, API_CACHE');
+
+    const sql = fs.readFileSync(path.join(ROOT, 'supabase_schema.sql'), 'utf8');
+    assert(/REVOKE ALL ON FUNCTION/i.test(sql), 'supabase_schema.sql must revoke public function execution');
+    assert(/create policy\s+"?group_update"?/i.test(sql), 'supabase_schema.sql must define owner-only group_update policy');
+
+    const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
+    assert(Boolean(manifest.id), 'manifest.json must define id');
+    assert(manifest.icons.some((i) => i.purpose === 'any') && manifest.icons.some((i) => i.purpose === 'maskable'), 'manifest.json must separate any and maskable icons');
+
+    const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+    assert((html.match(/role="dialog"\s+aria-modal="true"/g) || []).length >= 15, 'index.html modals must carry role="dialog" aria-modal="true"');
+
+    const appJs = fs.readFileSync(path.join(ROOT, 'js/app.js'), 'utf8');
+    assert(appJs.includes('safeColor(card.color'), 'js/app.js must sanitize card.color with safeColor(...)');
+  });
+
   const passed = results.filter((r) => r.status === 'PASS').length;
   const failed = results.filter((r) => r.status === 'FAIL').length;
   console.log(`\n========== ARTIEKSI TEST SUITE: ${passed} PASS / ${failed} FAIL (Total: ${results.length}) ==========\n`);

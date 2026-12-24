@@ -139,10 +139,19 @@ window.AnalyticsService = (() => {
       const partialRatio = (!tx.is_paid && meta.paidAmount > 0 && txAmount > 0)
         ? Math.min(1, meta.paidAmount / txAmount)
         : 0;
-      const makeRowNotes = (amt) => {
-        if (partialRatio <= 0 || amt <= 0) return tagOnlyNotes;
+      const makeRowNotes = (amt, preserveShift = false) => {
+        if (partialRatio <= 0 || amt <= 0) {
+          return preserveShift && meta.periodShift
+            ? M.compose({ cleanNotes: '', tags: meta.tags || [], periodShift: meta.periodShift })
+            : tagOnlyNotes;
+        }
         const pAmt = Number((amt * partialRatio).toFixed(2));
-        return M.compose({ cleanNotes: '', tags: meta.tags || [], paidAmount: pAmt });
+        return M.compose({
+          cleanNotes: '',
+          tags: meta.tags || [],
+          paidAmount: pAmt,
+          periodShift: preserveShift ? meta.periodShift : 0
+        });
       };
 
       const expBuckets = [];
@@ -192,7 +201,7 @@ window.AnalyticsService = (() => {
 
       if (!expBuckets.length) {
         // Ekstre kalemi sadece iade olsa bile ana ekstre borcu (>0) varsa kaybolmasın
-        out.push({ ...tx, notes: makeRowNotes(txAmount), _fromStatement: true, _parentStatementId: tx.id });
+        out.push({ ...tx, notes: makeRowNotes(txAmount, true), _fromStatement: true, _parentStatementId: tx.id });
         return;
       }
 
@@ -249,7 +258,7 @@ window.AnalyticsService = (() => {
       const activeSum = activeItems.reduce((acc, b) => acc + b.remaining, 0);
 
       if (activeSum <= 0.005) {
-        out.push({ ...tx, notes: makeRowNotes(txAmount), _fromStatement: true, _parentStatementId: tx.id });
+        out.push({ ...tx, notes: makeRowNotes(txAmount, true), _fromStatement: true, _parentStatementId: tx.id });
         return;
       }
 
@@ -409,10 +418,21 @@ window.AnalyticsService = (() => {
     const openCycle = buildCycle(openY, openM);
 
     const cardCur = card.currency || window.CurrencyService.getBaseCurrency();
-    const cardTxs = transactions.filter((t) => t.card_id === card.id && t.type === 'expense');
+    const M = window.TxMeta;
+    const isBillFn = (t) => {
+      const m = M ? M.parse(t) : null;
+      return t.category === 'Kredi Kartı' || Boolean(m && m.hasStatementDetails);
+    };
+    const cardAllTxs = transactions.filter((t) => t.card_id === card.id);
+    const cardTxs = cardAllTxs.filter((t) => t.type === 'expense');
+    const cardRefunds = cardAllTxs.filter((t) => t.type === 'income');
 
-    const hasUnpaidInClosed = cardTxs.some((t) => !t.is_paid && t.due_date >= closedCycle.cycleStart && t.due_date <= closedCycle.statementDueDate);
-    const hasPaidInClosed = cardTxs.some((t) => t.is_paid && t.due_date >= closedCycle.cycleStart && t.due_date <= closedCycle.statementDueDate);
+    const inClosedWindow = (t) => (
+      (t.due_date >= closedCycle.cycleStart && t.due_date <= closedCycle.cycleEnd)
+      || (isBillFn(t) && t.due_date > closedCycle.cycleEnd && t.due_date <= closedCycle.statementDueDate)
+    );
+    const hasUnpaidInClosed = cardTxs.some((t) => !t.is_paid && inClosedWindow(t));
+    const hasPaidInClosed = cardTxs.some((t) => t.is_paid && inClosedWindow(t));
 
     // Kesilmiş ekstrenin ödenmemiş borcu varsa VEYA kesim-son ödeme penceresindeysek (ve ödenmemişse) kesilmiş dönemi baz al!
     const useClosedCycle = hasUnpaidInClosed || (todayStr <= closedCycle.statementDueDate && !hasPaidInClosed);
@@ -424,25 +444,31 @@ window.AnalyticsService = (() => {
     let cycleTotal = 0, cycleUnpaid = 0, pastUnpaid = 0, totalUnpaidDebt = 0, cycleCount = 0;
     let earliestUnpaidBillDue = null;
 
-    const M = window.TxMeta;
-    const hasStmtInActiveCycle = cardTxs.some((t) => {
-      const m = M ? M.parse(t) : null;
-      const isBill = t.category === 'Kredi Kartı' || Boolean(m && m.hasStatementDetails);
-      if (!isBill) return false;
-      return (t.due_date >= cycleStart && t.due_date <= cycleEnd) || (t.due_date > cycleEnd && t.due_date <= statementDueDate);
+    // Ekstre faturası olan dönemleri topla (çift sayımı aktif döngü dışında da önle)
+    const stmtBillPeriods = new Set();
+    cardTxs.forEach((t) => {
+      if (isBillFn(t)) stmtBillPeriods.add(getEffectivePeriodYm(t));
     });
+
+    const isBillInActiveCycle = (t) => {
+      if (!useClosedCycle && t.due_date <= closedCycle.statementDueDate) return false;
+      return (t.due_date >= cycleStart && t.due_date <= cycleEnd) || (t.due_date > cycleEnd && t.due_date <= statementDueDate);
+    };
+
+    const hasStmtInActiveCycle = cardTxs.some((t) => isBillFn(t) && isBillInActiveCycle(t));
 
     cardTxs.forEach((t) => {
       const val = window.CurrencyService.convert(t.amount, t.currency, cardCur);
       const meta = M ? M.parse(t) : null;
       const unpaidVal = t.is_paid ? 0 : (meta ? window.CurrencyService.convert(meta.remainingAmount, t.currency, cardCur) : val);
-      const isStatementBill = t.category === 'Kredi Kartı' || Boolean(meta && meta.hasStatementDetails);
+      const isStatementBill = isBillFn(t);
 
-      const inActiveCycle = (t.due_date >= cycleStart && t.due_date <= cycleEnd)
-        || (isStatementBill && t.due_date > cycleEnd && t.due_date <= statementDueDate);
+      const inActiveCycle = isStatementBill
+        ? isBillInActiveCycle(t)
+        : (t.due_date >= cycleStart && t.due_date <= cycleEnd);
 
       // Aynı dönemde hem ekstre faturası hem tekil kart harcaması varsa çift sayımı önle
-      if (hasStmtInActiveCycle && !isStatementBill && inActiveCycle) {
+      if (!isStatementBill && ((hasStmtInActiveCycle && inActiveCycle) || (!inActiveCycle && stmtBillPeriods.has(getEffectivePeriodYm(t))))) {
         return;
       }
 
@@ -459,6 +485,22 @@ window.AnalyticsService = (() => {
         if (!t.is_paid) cycleUnpaid += unpaidVal;
       } else if (t.due_date < cycleStart && !t.is_paid) {
         pastUnpaid += unpaidVal;
+      }
+    });
+
+    // Kart iadelerini (type === 'income') dönem toplamı ve borçtan düş
+    cardRefunds.forEach((t) => {
+      const val = window.CurrencyService.convert(t.amount, t.currency, cardCur);
+      if (val <= 0) return;
+      const inActiveCycle = t.due_date >= cycleStart && t.due_date <= cycleEnd;
+      if (inActiveCycle) {
+        cycleTotal = Math.max(0, cycleTotal - val);
+        if (!t.is_paid) cycleUnpaid = Math.max(0, cycleUnpaid - val);
+      } else if (t.due_date < cycleStart && !t.is_paid) {
+        pastUnpaid = Math.max(0, pastUnpaid - val);
+      }
+      if (!t.is_paid) {
+        totalUnpaidDebt = Math.max(0, totalUnpaidDebt - val);
       }
     });
 
@@ -518,16 +560,29 @@ window.AnalyticsService = (() => {
       return { byYm: {}, seriesList: [], totalVirtualRemaining: 0 };
     }
 
-    const normInstKey = (title) => String(title || '')
-      .toLocaleLowerCase('tr')
+    const foldTr = (str) => String(str || '')
+      .replace(/İ/g, 'i').replace(/I/g, 'i').replace(/ı/g, 'i')
+      .replace(/[Şş]/g, 's').replace(/[Ğğ]/g, 'g')
+      .replace(/[Üü]/g, 'u').replace(/[Öö]/g, 'o').replace(/[Çç]/g, 'c')
+      .toLowerCase();
+
+    const normInstKey = (title) => foldTr(title)
       .replace(/\(\s*[\d.,]+\s*tl[^)]*\)/gi, ' ')
       .replace(/\b\d{1,2}\s*\/\s*\d{1,2}\s*\.?\s*taksit[^\s]*/gi, ' ')
-      .replace(/[^a-zçğıöşü0-9\s]/g, ' ')
+      .replace(/[^a-z0-9\s]/g, ' ')
       .replace(/\s+/g, ' ')
       .trim()
       .slice(0, 36);
 
-    const sourceForStmts = (Array.isArray(transactions._rawStatements) && transactions._rawStatements.length)
+    const amtBucket = (amt) => {
+      const a = Math.max(0, Number(amt) || 0);
+      if (a <= 0) return '0';
+      const step = Math.max(1, Math.round(a * 0.02));
+      return String(Math.round(a / step) * step);
+    };
+
+    const isSpendMode = Array.isArray(transactions._rawStatements) && transactions._rawStatements.length > 0;
+    const sourceForStmts = isSpendMode
       ? transactions._rawStatements
       : transactions;
 
@@ -548,6 +603,7 @@ window.AnalyticsService = (() => {
       const meta = M.parse(st);
       const parentYm = getEffectivePeriodYm(st);
       const cid = st.card_id || '__unassigned__';
+      const seenOccInStmt = {};
       meta.statementItems.forEach((it) => {
         if (it.type === 'income') return;
         const tot = parseInt(it.instTot, 10) || 1;
@@ -556,7 +612,10 @@ window.AnalyticsService = (() => {
         const amtBase = C.convert(it.amount, st.currency || baseCurrency, baseCurrency);
         if (amtBase <= 0.01) return;
 
-        const key = `${cid}::${normInstKey(it.title)}::${tot}::${Math.round(amtBase)}`;
+        const baseKey = `${cid}::${normInstKey(it.title)}::${tot}::${amtBucket(amtBase)}`;
+        const occIdx = seenOccInStmt[baseKey] || 0;
+        seenOccInStmt[baseKey] = occIdx + 1;
+        const key = `${baseKey}::#${occIdx}`;
         const prev = latestChains.get(key);
         if (!prev || parentYm > prev.parentYm || (parentYm === prev.parentYm && idx >= prev.instIdx)) {
           latestChains.set(key, {
@@ -583,22 +642,36 @@ window.AnalyticsService = (() => {
 
     latestChains.forEach((ch) => {
       const remSteps = ch.instTot - ch.instIdx;
-      if (remSteps <= 0) return;
+      if (remSteps <= 0) {
+        if (!ch.parentPaid) {
+          seriesList.push({
+            ...ch,
+            futureYms: [],
+            lastYm: ch.parentYm,
+            remainingVirtualAmount: 0
+          });
+        }
+        return;
+      }
 
       const futureYms = [];
       for (let step = 1; step <= remSteps; step++) {
-        const targetYm = shiftMonthKey(ch.parentYm, step);
-        if (ch.cardId && cardStmtPeriods.has(`${ch.cardId}::${targetYm}`)) continue;
+        // spend modunda bu ekstrenin kendi taksiti prevYm'e kaydırıldığından, sonraki taksitler parentYm'den başlayarak 1 aylık boşluk bırakmadan sıralanır
+        const targetYm = isSpendMode
+          ? shiftMonthKey(ch.parentYm, step - 1)
+          : shiftMonthKey(ch.parentYm, step);
+        const ownerStmtYm = isSpendMode ? shiftMonthKey(targetYm, 1) : targetYm;
+        if (ch.cardId && cardStmtPeriods.has(`${ch.cardId}::${ownerStmtYm}`)) continue;
         byYm[targetYm] = (byYm[targetYm] || 0) + ch.amountBase;
         totalVirtualRemaining += ch.amountBase;
         futureYms.push(targetYm);
       }
 
-      if (futureYms.length) {
+      if (futureYms.length || !ch.parentPaid) {
         seriesList.push({
           ...ch,
           futureYms,
-          lastYm: futureYms[futureYms.length - 1],
+          lastYm: futureYms.length ? futureYms[futureYms.length - 1] : ch.parentYm,
           remainingVirtualAmount: Number((futureYms.length * ch.amountBase).toFixed(2))
         });
       }
@@ -649,7 +722,12 @@ window.AnalyticsService = (() => {
 
   // Özgürlüğe Kalan Süre, Kalan Borç Yüzdesi & Ödeme Gücü Değişimi (5 Yıla Kadar — Ekstre Taksitleri & Artı Güç Detayı Dahil)
   function getDebtFreedomSummary(transactions, currentYm, baseCurrency) {
-    const conv = (tx) => window.CurrencyService.convert(tx.amount, tx.currency, baseCurrency);
+    const C = window.CurrencyService;
+    const conv = (tx) => C.convert(tx.amount, tx.currency, baseCurrency);
+    const thr = (amt) => (C && typeof C.tryThreshold === 'function') ? C.tryThreshold(amt, baseCurrency) : amt;
+    const eps1 = thr(1);
+    const eps005 = thr(0.005);
+    const eps001 = thr(0.01);
     const catDefs = window.StorageService.getAllCategories('expense');
     const colorMap = {};
     catDefs.forEach((c) => { colorMap[c.name] = c.color; });
@@ -660,7 +738,7 @@ window.AnalyticsService = (() => {
     allExpenses.forEach((t) => {
       const val = conv(t);
       const meta = M ? M.parse(t) : { paidAmount: t.is_paid ? t.amount : 0 };
-      const pVal = t.is_paid ? val : window.CurrencyService.convert(meta.paidAmount, t.currency, baseCurrency);
+      const pVal = t.is_paid ? val : C.convert(meta.paidAmount, t.currency, baseCurrency);
       totalDebt += val;
       paidDebt += pVal;
       remainingDebt += Math.max(0, val - pVal);
@@ -681,13 +759,15 @@ window.AnalyticsService = (() => {
 
     Object.entries(seriesMap).forEach(([key, list]) => {
       list.sort((a, b) => (a.due_date || '').localeCompare(b.due_date || ''));
-      const futureOrCurrent = list.filter((t) => getEffectivePeriodYm(t) >= currentYm && !t.is_paid);
-      if (!futureOrCurrent.length) return;
+      const unpaidAll = list.filter((t) => !t.is_paid);
+      if (!unpaidAll.length) return;
 
-      const firstUnpaidTx = futureOrCurrent[0];
-      const lastTx = futureOrCurrent[futureOrCurrent.length - 1];
+      const futureOrCurrent = unpaidAll.filter((t) => getEffectivePeriodYm(t) >= currentYm);
+      const firstUnpaidTx = unpaidAll[0];
+      const lastTx = unpaidAll[unpaidAll.length - 1];
       const firstUnpaidYm = getEffectivePeriodYm(firstUnpaidTx);
       const lastYm = getEffectivePeriodYm(lastTx);
+      const hasOverdueOnly = futureOrCurrent.length === 0;
 
       const totalCount = list.length;
       const paidCount = list.filter((t) => t.is_paid).length;
@@ -696,7 +776,9 @@ window.AnalyticsService = (() => {
 
       // Bu dönem zaten ödendiyse (firstUnpaidYm > currentYm), kalan ay sayısı currentYm..lastYm farkına eşittir (off-by-one düzeltmesi)
       const hasUnpaidInCurrent = firstUnpaidYm <= currentYm;
-      const calendarMonths = Math.max(1, monthsBetweenYm(currentYm, lastYm) + (hasUnpaidInCurrent ? 1 : 0));
+      const calendarMonths = hasOverdueOnly
+        ? 1
+        : Math.max(1, monthsBetweenYm(currentYm, lastYm) + (hasUnpaidInCurrent ? 1 : 0));
       const isNonMonthly = list.some((t) => t.recurrence === 'weekly' || t.recurrence === 'yearly');
       const monthsLeft = isNonMonthly ? calendarMonths : Math.min(remainingCount, calendarMonths);
       if (calendarMonths > maxMonthsLeft) maxMonthsLeft = calendarMonths;
@@ -718,7 +800,7 @@ window.AnalyticsService = (() => {
         monthsLeft,
         calendarMonths,
         remainingCount,
-        remainingLabel: `${formatDurationTR(monthsLeft)} kaldı`,
+        remainingLabel: hasOverdueOnly ? 'Gecikmiş / Bu Ay' : `${formatDurationTR(monthsLeft)} kaldı`,
         monthlyAmount,
         isPendingAmount,
         lastKnownAmount,
@@ -734,19 +816,20 @@ window.AnalyticsService = (() => {
     // Ekstre taksit zincirlerini de aktif borçlara & toplam kalan borca işle
     stmtProj.seriesList.forEach((ch) => {
       const futureActive = ch.futureYms.filter((ym) => ym >= currentYm);
-      if (!futureActive.length) return;
+      const hasCurrentUnpaidParent = !ch.parentPaid && ch.parentYm === currentYm;
+      if (!futureActive.length && !hasCurrentUnpaidParent) return;
 
       const addRem = futureActive.length * ch.amountBase;
       remainingDebt += addRem;
       totalDebt += addRem;
 
-      const lastYm = futureActive[futureActive.length - 1];
-      const remainingCount = futureActive.length;
+      const lastYm = futureActive.length ? futureActive[futureActive.length - 1] : ch.parentYm;
+      const remainingCount = Math.max(1, futureActive.length + (hasCurrentUnpaidParent && !futureActive.includes(currentYm) ? 1 : 0));
       const paidCount = Math.max(0, ch.instTot - remainingCount);
       const progressPct = ch.instTot > 0 ? Math.round((paidCount / ch.instTot) * 100) : 0;
 
       // Eğer ekstre bu ayda ve zaten ödendiyse kalan taksitler gelecek aydan başlar (+0), ödenmediyse bu ay da dahildir (+1)
-      const hasUnpaidInCurrent = (!ch.parentPaid && ch.parentYm === currentYm) || futureActive[0] <= currentYm;
+      const hasUnpaidInCurrent = hasCurrentUnpaidParent || (futureActive.length > 0 && futureActive[0] <= currentYm);
       const calendarMonths = Math.max(1, monthsBetweenYm(currentYm, lastYm) + (hasUnpaidInCurrent ? 1 : 0));
       if (calendarMonths > maxMonthsLeft) maxMonthsLeft = calendarMonths;
 
@@ -796,7 +879,7 @@ window.AnalyticsService = (() => {
       const ym = getEffectivePeriodYm(t);
       if (!horizonYmSet.has(ym)) return;
       const val = conv(t);
-      if (val <= 0.005) return;
+      if (val <= eps005) return;
       const meta = M ? M.parse(t) : { hasStatementDetails: false };
       const itemKey = t.series_id
         ? `ser::${t.series_id}`
@@ -849,7 +932,7 @@ window.AnalyticsService = (() => {
         return;
       }
       const prev = rawPeriods[rawPeriods.length - 1];
-      if (prev && Math.abs(prev.expense - m.expense) < 1) {
+      if (prev && Math.abs(prev.expense - m.expense) < eps1) {
         prev.endYm = m.ym;
         prev.endOffset = m.offset;
         prev.monthCount += 1;
@@ -885,11 +968,11 @@ window.AnalyticsService = (() => {
         Object.entries(endItems).forEach(([k, it]) => {
           const nxtAmt = nextItems[k] ? nextItems[k].amount : 0;
           const diff = Number((it.amount - nxtAmt).toFixed(2));
-          if (diff >= 0.01) {
+          if (diff >= eps001) {
             endingItems.push({
               ...it,
               endedAmount: diff,
-              isFullEnd: nxtAmt < 0.01
+              isFullEnd: nxtAmt < eps001
             });
           }
         });
@@ -897,11 +980,11 @@ window.AnalyticsService = (() => {
         Object.entries(nextItems).forEach(([k, it]) => {
           const curAmt = endItems[k] ? endItems[k].amount : 0;
           const diff = Number((it.amount - curAmt).toFixed(2));
-          if (diff >= 0.01) {
+          if (diff >= eps001) {
             startingItems.push({
               ...it,
               addedAmount: diff,
-              isBrandNew: curAmt < 0.01
+              isBrandNew: curAmt < eps001
             });
           }
         });
@@ -967,11 +1050,15 @@ window.AnalyticsService = (() => {
     const colorMap = {};
     catDefs.forEach((c) => { colorMap[c.name] = c.color; });
 
+    const C = window.CurrencyService;
+    const thr = (amt) => (C && typeof C.tryThreshold === 'function') ? C.tryThreshold(amt, baseCurrency) : amt;
+    const eps005 = thr(0.005);
+    const eps05 = thr(0.5);
     const map = {};
     let total = 0;
     const M = window.TxMeta;
     const addEntry = (catName, amountVal, subName, countInc = 1) => {
-      if (amountVal <= 0.005) return;
+      if (amountVal <= eps005) return;
       const key = catName || (type === 'income' ? 'Diğer Gelir' : 'Diğer Gider');
       if (!map[key]) {
         map[key] = {
@@ -1015,24 +1102,24 @@ window.AnalyticsService = (() => {
           if (avail > 0) {
             const used = Math.min(avail, itemVal);
             stmtCatNet[it.category] = avail - used;
-            if (itemVal - used > 0.005) totalRefundUnmatched += (itemVal - used);
+            if (itemVal - used > eps005) totalRefundUnmatched += (itemVal - used);
           } else {
             totalRefundUnmatched += itemVal;
           }
         });
 
-        let posEntries = Object.entries(stmtCatNet).filter(([, v]) => v > 0.005);
+        let posEntries = Object.entries(stmtCatNet).filter(([, v]) => v > eps005);
         let posSum = posEntries.reduce((acc, [, v]) => acc + v, 0);
 
         // İade tutarları varsa orantılı düş
         if (totalRefundUnmatched > 0 && posSum > 0) {
           const netFactor = Math.max(0, (posSum - totalRefundUnmatched) / posSum);
-          posEntries = posEntries.map(([k, v]) => [k, v * netFactor]).filter(([, v]) => v > 0.005);
+          posEntries = posEntries.map(([k, v]) => [k, v * netFactor]).filter(([, v]) => v > eps005);
           posSum = posEntries.reduce((acc, [, v]) => acc + v, 0);
         }
 
         if (posSum > 0) {
-          const scale = posSum > val + 0.5 ? (val / posSum) : 1;
+          const scale = posSum > val + eps05 ? (val / posSum) : 1;
           let allocated = 0;
           posEntries.forEach(([catName, catAmt]) => {
             const finalAmt = catAmt * scale;
@@ -1040,7 +1127,7 @@ window.AnalyticsService = (() => {
             addEntry(catName, finalAmt, tx.title, stmtCatCnt[catName] || 1);
           });
           const remainder = val - allocated;
-          if (remainder > 0.5) {
+          if (remainder > eps05) {
             addEntry(tx.category || 'Kredi Kartı', remainder, `${tx.title} (Diğer / Fark)`, 1);
           }
           return;
@@ -1106,8 +1193,8 @@ window.AnalyticsService = (() => {
     };
   }
 
-  function getPurchasingPowerAnalysis(transactions, annualInflationPct, baseCurrency, excludeCard = false) {
-    const curPeriodYm = getCurrentPeriodYm();
+  function getPurchasingPowerAnalysis(transactions, annualInflationPct, baseCurrency, excludeCard = false, refYm = null) {
+    const curPeriodYm = refYm || getCurrentPeriodYm();
     const safeInf = Number.isFinite(Number(annualInflationPct)) ? Math.max(0, Number(annualInflationPct)) : 0;
     const monthlyRate = Math.pow(1 + safeInf / 100, 1 / 12) - 1;
 
@@ -1141,8 +1228,12 @@ window.AnalyticsService = (() => {
 
     const mInf = Math.pow(1 + annualInf, 1 / 12) - 1;
     const mRet = Math.pow(1 + annualRet, 1 / 12) - 1;
-    const parsedStart = goal.start_date ? new Date(goal.start_date + 'T00:00:00') : new Date();
-    const startDate = isNaN(parsedStart.getTime()) ? new Date() : parsedStart;
+    const now = new Date();
+    const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const parsedStart = goal.start_date ? new Date(goal.start_date + 'T00:00:00') : todayStart;
+    const rawStart = isNaN(parsedStart.getTime()) ? todayStart : parsedStart;
+    // Simülasyon bugünden önceye düşerek geçmiş hedef tarih üretmesin
+    const startDate = rawStart < todayStart ? todayStart : rawStart;
     const maxMonths = 240;
 
     let balance = startBal;
@@ -1348,19 +1439,28 @@ window.AnalyticsService = (() => {
 
     const KNOWN_SUB_RE = /(netflix|spotify|youtube|google\s*one|google\s*\*|apple\.com|icloud|amazon\s*prime|prime\s*video|disney|exxen|blutv|gain|tod\b|bein|mubi|turkcell|vodafone|turk\s*telekom|ttnet|superonline|turknet|kablonet|openai|chatgpt|claude|anthropic|cursor|github|vercel|supabase|suno|microsoft\s*365|xbox|playstation|ps\s*plus|nintendo|hepsiburada\s*premium|trendyol\s*pass|fatsecret|canva|adobe|dropbox|notion|linkedin|duolingo|audible|storytel|fizy|muud|tivibu|digiturk|d-smart)/i;
 
+    const foldTr = (str) => String(str || '')
+      .replace(/İ/g, 'i').replace(/I/g, 'i').replace(/ı/g, 'i')
+      .replace(/[Şş]/g, 's').replace(/[Ğğ]/g, 'g')
+      .replace(/[Üü]/g, 'u').replace(/[Öö]/g, 'o').replace(/[Çç]/g, 'c')
+      .toLowerCase();
+
     const cleanSubKey = (title) => {
-      let s = String(title || '').toLocaleLowerCase('tr');
-      s = s.replace(/\b(iyzico|iyzi|paytr|param|sipay|craftgate|moka|esnekpos|pos|odeme|ödeme)\s*[/\-*]+/gi, ' ');
-      s = s.replace(/\b(istanbul|ankara|izmir|kirikkale|kırıkkale|tr|irl|usa|lux|nld|gb|de)\b/gi, ' ');
+      let s = foldTr(title);
+      s = s.replace(/\b(iyzico|iyzi|paytr|param|sipay|craftgate|moka|esnekpos|pos|odeme)\s*[/\-*]+/gi, ' ');
+      s = s.replace(/\b(istanbul|ankara|izmir|kirikkale|tr|irl|usa|lux|nld|gb|de)\b/gi, ' ');
       s = s.replace(/\d{2}[./-]\d{2}(?:[./-]\d{2,4})?/g, ' ');
-      s = s.replace(/[^a-zçğıöşü\s]/g, ' ');
+      s = s.replace(/[^a-z\s]/g, ' ');
       s = s.replace(/\s+/g, ' ').trim();
       return s.split(' ').filter((w) => w.length >= 2).slice(0, 3).join(' ');
     };
 
     const groups = new Map();
-    const minSubThreshold = Math.max(0.01, C.convert(5, 'TRY', baseCurrency));
-    const recentCutoffYm = shiftMonthKey(getCurrentPeriodYm(), -4);
+    const minSubThreshold = (C && typeof C.tryThreshold === 'function')
+      ? C.tryThreshold(5, baseCurrency)
+      : Math.max(0.01, C.convert(5, 'TRY', baseCurrency));
+    const currentYm = getCurrentPeriodYm();
+    const recentCutoffYm = shiftMonthKey(currentYm, -4);
     const pushOcc = (key, occ) => {
       if (!key || key.length < 3) return;
       if (!groups.has(key)) groups.set(key, []);
@@ -1377,8 +1477,10 @@ window.AnalyticsService = (() => {
           if ((it.instTot || 1) > 1) return;
           const valBase = C.convert(it.amount, tx.currency || baseCurrency, baseCurrency);
           if (valBase < minSubThreshold) return;
-          const dt = (it.date && /^\d{4}-\d{2}-\d{2}$/.test(it.date)) ? it.date : tx.due_date;
-          const ym = getMonthKey(dt);
+          const hasItDate = Boolean(it.date && /^\d{4}-\d{2}-\d{2}$/.test(it.date));
+          const dt = hasItDate ? it.date : tx.due_date;
+          const ym = hasItDate ? getCurrentPeriodYm(dt) : getEffectivePeriodYm(tx);
+          if (ym > currentYm) return;
           pushOcc(cleanSubKey(it.title), {
             title: it.title,
             category: it.category || 'Abonelik',
@@ -1394,10 +1496,12 @@ window.AnalyticsService = (() => {
         if (!isKnownSub || (tx.installment_total || 1) > 1) return;
         const valBase = C.convert(tx.amount, tx.currency || baseCurrency, baseCurrency);
         if (valBase < minSubThreshold) return;
+        const ym = getEffectivePeriodYm(tx);
+        if (ym > currentYm) return;
         pushOcc(cleanSubKey(tx.title), {
           title: tx.title,
           category: tx.category || 'Abonelik',
-          ym: getMonthKey(tx.due_date),
+          ym,
           date: tx.due_date,
           amount: Number(valBase.toFixed(2)),
           source: 'direct',
@@ -1412,8 +1516,16 @@ window.AnalyticsService = (() => {
       const byYm = {};
       occs.sort((a, b) => (a.date || '').localeCompare(b.date || ''));
       occs.forEach((o) => {
-        if (!byYm[o.ym]) byYm[o.ym] = o;
-        else byYm[o.ym] = { ...o, amount: Math.max(byYm[o.ym].amount, o.amount) };
+        if (!byYm[o.ym]) {
+          byYm[o.ym] = { ...o, amount: Number(o.amount.toFixed(2)) };
+        } else {
+          // Aynı aydaki aynı tutarlı mükerrer kaydı tek say, farklı ücretleri topla
+          const isDup = Math.abs(byYm[o.ym].amount - o.amount) < Math.max(0.01, minSubThreshold * 0.2);
+          byYm[o.ym] = {
+            ...o,
+            amount: isDup ? byYm[o.ym].amount : Number((byYm[o.ym].amount + o.amount).toFixed(2))
+          };
+        }
       });
       const monthEntries = Object.values(byYm).sort((a, b) => a.ym.localeCompare(b.ym));
       const latest = monthEntries[monthEntries.length - 1];
@@ -1485,14 +1597,26 @@ window.AnalyticsService = (() => {
     const cardMap = {};
     cardList.forEach((c) => { cardMap[c.id] = c; });
 
-    const normInstKey = (title) => String(title || '')
-      .toLocaleLowerCase('tr')
+    const foldTr = (str) => String(str || '')
+      .replace(/İ/g, 'i').replace(/I/g, 'i').replace(/ı/g, 'i')
+      .replace(/[Şş]/g, 's').replace(/[Ğğ]/g, 'g')
+      .replace(/[Üü]/g, 'u').replace(/[Öö]/g, 'o').replace(/[Çç]/g, 'c')
+      .toLowerCase();
+
+    const normInstKey = (title) => foldTr(title)
       .replace(/\(\s*[\d.,]+\s*tl[^)]*\)/gi, ' ')
       .replace(/\b\d{1,2}\s*\/\s*\d{1,2}\s*\.?\s*taksit[^\s]*/gi, ' ')
-      .replace(/[^a-zçğıöşü0-9\s]/g, ' ')
+      .replace(/[^a-z0-9\s]/g, ' ')
       .replace(/\s+/g, ' ')
       .trim()
       .slice(0, 36);
+
+    const amtBucket = (amt) => {
+      const a = Math.max(0, Number(amt) || 0);
+      if (a <= 0) return '0';
+      const step = Math.max(1, Math.round(a * 0.02));
+      return String(Math.round(a / step) * step);
+    };
 
     const perCard = {};
     const ensureBucket = (cid, fallbackName = 'Genel Kart', fallbackColor = '#334155', limitBase = 0) => {
@@ -1536,6 +1660,7 @@ window.AnalyticsService = (() => {
         cardHasStmtInNextYm.add(stTx.card_id);
       }
       let spotSum = 0;
+      const seenOccInStmt = {};
 
       meta.statementItems.forEach((it) => {
         const valBase = C.convert(it.amount, stTx.currency || baseCurrency, baseCurrency);
@@ -1546,7 +1671,10 @@ window.AnalyticsService = (() => {
         }
 
         if ((it.instTot || 1) > 1) {
-          const k = `${cid}::${normInstKey(it.title)}::${it.instTot}::${Math.round(valBase)}`;
+          const baseKey = `${cid}::${normInstKey(it.title)}::${it.instTot}::${amtBucket(valBase)}`;
+          const occIdx = seenOccInStmt[baseKey] || 0;
+          seenOccInStmt[baseKey] = occIdx + 1;
+          const k = `${baseKey}::#${occIdx}`;
           const prev = bestStmtInstallments.get(k);
           if (!prev || stmtYm > prev.stmtYm || (stmtYm === prev.stmtYm && it.instIdx >= prev.instIdx)) {
             bestStmtInstallments.set(k, {
@@ -1610,8 +1738,9 @@ window.AnalyticsService = (() => {
       });
     });
 
-    // 3) Kart başına son 3 ekstreden peşin harcama ortalaması
+    // 3) Kart başına son 3 ekstreden peşin harcama ortalaması (nextYm ekstresi zaten girildiyse çift sayma)
     Object.entries(spotTotalsByCard).forEach(([cid, arr]) => {
+      if (cid !== '__unassigned__' && cardHasStmtInNextYm.has(cid)) return;
       const recent = arr.slice(-3);
       if (!recent.length) return;
       const avg = recent.reduce((a, b) => a + b, 0) / recent.length;

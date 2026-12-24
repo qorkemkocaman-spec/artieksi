@@ -317,10 +317,20 @@ window.FinanceCoach = (() => {
     return result;
   }
 
+  function normalizeTestEntry(x) {
+    if (!x || typeof x !== 'object' || !Number.isFinite(Number(x.totalScore))) return null;
+    const ms = Number(x.maxScore);
+    return {
+      ...x,
+      totalScore: Math.max(0, Number(x.totalScore)),
+      maxScore: (Number.isFinite(ms) && ms > 0) ? ms : QUESTIONS.length * 100
+    };
+  }
+
   function getTestHistory() {
     try {
       const parsed = JSON.parse(localStorage.getItem(TEST_KEY) || '[]');
-      return Array.isArray(parsed) ? parsed.filter((x) => x && typeof x === 'object' && Number.isFinite(Number(x.totalScore))) : [];
+      return Array.isArray(parsed) ? parsed.map(normalizeTestEntry).filter(Boolean) : [];
     } catch (e) { return []; }
   }
 
@@ -365,7 +375,7 @@ window.FinanceCoach = (() => {
 
   function setRawState(testHistory, roadmapState, updatedAt = null, ownerUid = null) {
     const safeHist = Array.isArray(testHistory)
-      ? testHistory.filter((x) => x && typeof x === 'object' && Number.isFinite(Number(x.totalScore))).slice(0, 12)
+      ? testHistory.map(normalizeTestEntry).filter(Boolean).slice(0, 12)
       : [];
     const safeRoad = (roadmapState && typeof roadmapState === 'object' && !Array.isArray(roadmapState))
       ? roadmapState
@@ -389,7 +399,8 @@ window.FinanceCoach = (() => {
   function resetForUserSwitch(newUid) {
     try {
       const prevUid = localStorage.getItem(OWNER_UID_KEY);
-      if (!newUid || (prevUid && prevUid !== newUid)) {
+      // Başka hesaba veya sahipsiz çevrimdışı oturumdan yeni hesaba geçerken eski veriyi sızdırma
+      if (!newUid || prevUid !== newUid) {
         localStorage.removeItem(TEST_KEY);
         localStorage.removeItem(ROADMAP_KEY);
         localStorage.removeItem(UPDATED_AT_KEY);

@@ -392,7 +392,8 @@ html, body {
 /* Segmented Controls */
 .seg-control {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
   background: var(--surface-2);
   border: 1px solid var(--border);
   border-radius: 12px;
@@ -805,6 +806,7 @@ html, body {
 .cal-day.empty { background: transparent; border-color: transparent; cursor: default; }
 .cal-day.today { border-color: var(--primary); box-shadow: inset 0 0 0 1px var(--primary); }
 .cal-day.selected { background: var(--primary); color: #fff; border-color: var(--primary); }
+.cal-day.selected .cal-dot { box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.92); }
 
 .cal-dots {
   display: flex;
@@ -2609,11 +2611,11 @@ body.compact-mode .tx-group-body {
 /* Modal Alt Sabit Eylem Çubuğu (Masaüstünde alan değişince Kaydet butonu kaymaz) */
 .modal-sticky-actions {
   position: sticky;
-  bottom: calc(-22px - var(--safe-bottom));
+  bottom: 0;
   display: flex;
   gap: 8px;
-  margin: 14px -18px calc(-22px - var(--safe-bottom));
-  padding: 12px 18px calc(14px + var(--safe-bottom));
+  margin: 14px -18px 0;
+  padding: 12px 18px calc(12px + var(--safe-bottom));
   background: var(--surface);
   border-top: 1px solid var(--border);
   z-index: 10;
@@ -3233,4 +3235,132 @@ body.compact-mode .tx-group-body {
   color: var(--text);
   font-size: 12px;
   font-weight: 600;
+}
+
+/* Gizlilik Modu: SVG içindeki tutar metinleri */
+body.privacy-masked svg .num-mask {
+  filter: blur(6px);
+}
+
+/* Erişilebilir ekran okuyucu yardımcı sınıfı */
+.sr-only {
+  position: absolute !important;
+  width: 1px !important;
+  height: 1px !important;
+  padding: 0 !important;
+  margin: -1px !important;
+  overflow: hidden !important;
+  clip: rect(0, 0, 0, 0) !important;
+  white-space: nowrap !important;
+  border: 0 !important;
+}
+
+/* Yatay kaydırılabilir filtre çipleri */
+.filter-chips {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 6px;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  padding-bottom: 4px;
+}
+.filter-chips::-webkit-scrollbar { display: none; }
+
+/* Klavye odak görünürlüğü */
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+/* Hareket azaltma tercihi */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Küçük ekran mobil iyileştirmeleri */
+@media (max-width: 480px) {
+  .top-bar-inner {
+    gap: 5px;
+    padding: 8px 10px;
+  }
+  .group-pill {
+    max-width: 112px;
+    padding: 5px 8px;
+    font-size: 12px;
+  }
+  .month-nav .month-label {
+    font-size: 12px;
+    min-width: 72px;
+  }
+  .sync-badge {
+    padding: 4px 7px;
+    font-size: 11px;
+  }
+  .icon-pill-btn {
+    min-width: 34px;
+    min-height: 34px;
+  }
+  .tx-check {
+    min-width: 30px;
+    min-height: 30px;
+  }
+  .stmt-item-del-btn {
+    min-width: 32px;
+    min-height: 32px;
+  }
+}
+
+@media (max-width: 420px) {
+  .form-row {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Yazdırma stili */
+@media print {
+  .top-bar,
+  .bottom-nav,
+  .fab-btn,
+  .modal-backdrop,
+  .toast,
+  .global-progress-bar,
+  .bulk-action-bar,
+  #pinLockOverlay,
+  #authGateScreen,
+  #sampleBannerSlot,
+  #homeAlertSlot,
+  #rolloverBannerSlot,
+  #pendingAmountBannerSlot,
+  #budgetAlertSlot {
+    display: none !important;
+  }
+  body {
+    background: #fff !important;
+    color: #000 !important;
+  }
+  .app-shell {
+    display: block !important;
+    max-width: 100% !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+  .card {
+    box-shadow: none !important;
+    border: 1px solid #cbd5e1 !important;
+    break-inside: avoid;
+  }
+  body.privacy-masked .num-mask {
+    filter: none !important;
+  }
 }

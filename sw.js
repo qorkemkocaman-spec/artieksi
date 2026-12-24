@@ -1,4 +1,8 @@
-const CACHE_NAME = 'artieksi-pwa-v3.9.23-r2';
+const APP_CACHE = 'artieksi-pwa-v3.9.24-r1';
+const CDN_CACHE = 'artieksi-cdn-v1';
+const API_CACHE = 'artieksi-api-v1';
+const KEEP_CACHES = new Set([APP_CACHE, CDN_CACHE, API_CACHE]);
+
 const APP_SHELL = [
   './',
   './index.html',
@@ -25,16 +29,56 @@ const APP_SHELL = [
   './icons/icon.svg'
 ];
 
+const CDN_ASSETS = [
+  'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.1/dist/umd/supabase.js',
+  'https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js',
+  'https://cdn.jsdelivr.net/npm/pdfmake@0.2.10/build/pdfmake.min.js',
+  'https://cdn.jsdelivr.net/npm/pdfmake@0.2.10/build/vfs_fonts.js'
+];
+
+function isHostMatch(hostname, suffix) {
+  const h = String(hostname || '').toLowerCase();
+  const s = String(suffix || '').toLowerCase();
+  return h === s || h.endsWith('.' + s);
+}
+
+function hasValidContentType(req, res) {
+  if (!res) return false;
+  const ct = String(res.headers.get('content-type') || '').toLowerCase();
+  if (!ct) return true;
+  const url = new URL(req.url);
+  if (url.pathname.endsWith('.js')) return ct.includes('javascript') || ct.includes('ecmascript');
+  if (url.pathname.endsWith('.css')) return ct.includes('text/css');
+  if (url.pathname.endsWith('.json') || isHostMatch(url.hostname, 'er-api.com') || isHostMatch(url.hostname, 'gold-api.com')) {
+    return ct.includes('json');
+  }
+  return true;
+}
+
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(APP_SHELL)).then(() => self.skipWaiting())
+    Promise.all([
+      caches.open(APP_CACHE).then((cache) =>
+        Promise.all(APP_SHELL.map((u) => fetch(new Request(u, { cache: 'reload' })).then((res) => {
+          if (!res.ok) throw new Error('Precache failed: ' + u);
+          return cache.put(u, res);
+        })))
+      ),
+      caches.open(CDN_CACHE).then((cache) =>
+        Promise.allSettled(CDN_ASSETS.map((u) =>
+          cache.match(u).then((existing) => existing || fetch(u, { mode: 'cors' }).then((res) => {
+            if (res && res.status === 200) return cache.put(u, res);
+          }))
+        ))
+      )
+    ]).then(() => self.skipWaiting())
   );
 });
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys().then((keys) =>
-      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
+      Promise.all(keys.filter((k) => !KEEP_CACHES.has(k)).map((k) => caches.delete(k)))
     ).then(() => self.clients.claim())
   );
 });
@@ -42,27 +86,39 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET') return;
-  const url = new URL(req.url);
+  let url;
+  try {
+    url = new URL(req.url);
+  } catch (e) {
+    return;
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
 
   // Supabase oturum ve API isteklerini doğrudan tarayıcıya bırak (önbellek müdahalesini önler)
-  if (url.hostname.includes('supabase.co')) {
+  if (isHostMatch(url.hostname, 'supabase.co')) return;
+
+  // OAuth / şifre sıfırlama callback URL'lerini asla önbelleğe alma
+  if (
+    url.search.includes('code=') ||
+    url.search.includes('type=recovery') ||
+    url.hash.includes('access_token') ||
+    url.hash.includes('type=recovery')
+  ) {
     return;
   }
 
-  if (
-    url.hostname.includes('er-api.com') ||
-    url.hostname.includes('gold-api.com')
-  ) {
+  // Kur ve emtia API istekleri -> ayrı API_CACHE
+  if (isHostMatch(url.hostname, 'er-api.com') || isHostMatch(url.hostname, 'gold-api.com')) {
     event.respondWith(
       fetch(req)
         .then((networkRes) => {
-          if (networkRes && networkRes.status === 200) {
+          if (networkRes && networkRes.status === 200 && hasValidContentType(req, networkRes)) {
             const clone = networkRes.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(req, clone));
+            event.waitUntil(caches.open(API_CACHE).then((cache) => cache.put(req, clone)).catch(() => {}));
           }
           return networkRes;
         })
-        .catch(() => caches.match(req).then((c) => c || new Response('{}', { status: 503, headers: { 'Content-Type': 'application/json' } })))
+        .catch(() => caches.open(API_CACHE).then((cache) => cache.match(req)).then((c) => c || new Response('{}', { status: 503, headers: { 'Content-Type': 'application/json' } })))
     );
     return;
   }
@@ -72,32 +128,38 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(
       fetch(req)
         .then((networkRes) => {
-          if (networkRes && networkRes.status === 200) {
+          if (networkRes && networkRes.status === 200 && hasValidContentType(req, networkRes)) {
             const clone = networkRes.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(req, clone));
+            event.waitUntil(caches.open(APP_CACHE).then((cache) => cache.put(req, clone)).catch(() => {}));
           }
           return networkRes;
         })
         .catch(() =>
-          caches.match(req, { ignoreSearch: true }).then((cached) =>
-            cached || (req.mode === 'navigate' ? caches.match('./index.html') : new Response('', { status: 503, statusText: 'Offline' }))
+          caches.open(APP_CACHE).then((cache) =>
+            cache.match(req, { ignoreSearch: true }).then((cached) =>
+              cached || (req.mode === 'navigate' ? cache.match('./index.html') : new Response('', { status: 503, statusText: 'Offline' }))
+            )
           )
         )
     );
     return;
   }
 
-  // Harici CDN kütüphaneleri için önbellek + arka planda güncelleme
-  event.respondWith(
-    caches.match(req).then((cached) => {
-      const fetchPromise = fetch(req).then((networkRes) => {
-        if (networkRes && networkRes.status === 200) {
-          const clone = networkRes.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(req, clone));
-        }
-        return networkRes;
-      }).catch(() => cached);
-      return cached || fetchPromise.then((res) => res || new Response('', { status: 503, statusText: 'Offline' }));
-    })
-  );
+  // Harici CDN kütüphaneleri için ayrı CDN_CACHE (uygulama güncellemelerinde silinmez)
+  if (isHostMatch(url.hostname, 'cdn.jsdelivr.net')) {
+    event.respondWith(
+      caches.open(CDN_CACHE).then((cache) =>
+        cache.match(req).then((cached) => {
+          if (cached) return cached;
+          return fetch(req).then((networkRes) => {
+            if (networkRes && networkRes.status === 200 && hasValidContentType(req, networkRes)) {
+              const clone = networkRes.clone();
+              event.waitUntil(cache.put(req, clone).catch(() => {}));
+            }
+            return networkRes;
+          }).catch(() => new Response('', { status: 503, statusText: 'Offline' }));
+        })
+      )
+    );
+  }
 });

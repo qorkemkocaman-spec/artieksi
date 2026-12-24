@@ -23,10 +23,15 @@ window.StorageService = (() => {
   let coachRealtimeChannel = null;
   let realtimePullTimer = null;
   let authSubRegistered = false;
+  let authSubscription = null;
   let lifecycleRegistered = false;
   let recoveryMode = false;
   let authChecked = false;
   let syncInProgress = false;
+  let syncInFlightPromise = null;
+  let flushInProgress = false;
+  let groupSwitchGen = 0;
+  let pullGen = 0;
   let cloudState = {
     connected: false,
     offlineCached: false,
@@ -311,6 +316,7 @@ window.StorageService = (() => {
   }
 
   async function setActiveGroup(groupId) {
+    const switchToken = ++groupSwitchGen;
     if (cloudState.connected) {
       const target = cloudState.groups.find((g) => g.id === groupId);
       if (!target) return;
@@ -318,7 +324,9 @@ window.StorageService = (() => {
       localStorage.setItem(KEYS.ACTIVE_GROUP, groupId);
       if (target.base_currency) window.CurrencyService.setBaseCurrency(target.base_currency);
       await refreshGroupMembers(groupId);
+      if (switchToken !== groupSwitchGen || !cloudState.connected) return;
       await pullFromCloud();
+      if (switchToken !== groupSwitchGen || !cloudState.connected) return;
       subscribeRealtime(groupId);
       notifyChange();
       return;
@@ -412,9 +420,38 @@ window.StorageService = (() => {
     try { localStorage.setItem(KEYS.PENDING_SYNC, JSON.stringify(Array.isArray(list) ? list : [])); } catch (e) {}
   }
 
+  function makeQueueId() {
+    return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  }
+
+  function isPermanentSyncError(err) {
+    if (!err) return false;
+    const status = Number(err.status || err.statusCode || 0);
+    const code = String(err.code || '');
+    if (status === 400 || status === 404 || status === 409 || status === 422) return true;
+    if (/^22|^23|PGRST204|PGRST100|PGRST102/.test(code)) return true;
+    return false;
+  }
+
   function enqueuePendingSync(entry) {
-    const q = getPendingSyncQueue();
-    q.push({ ...entry, ts: Date.now() });
+    const q = getPendingSyncQueue().map((item) => (item && item._qid ? item : { ...item, _qid: makeQueueId() }));
+    const nextEntry = { ...entry, _qid: makeQueueId(), ts: Date.now() };
+    if (nextEntry.op === 'upsert' && Array.isArray(nextEntry.rows) && nextEntry.rows.length) {
+      const incomingById = new Map(nextEntry.rows.filter((r) => r && r.id).map((r) => [r.id, r]));
+      const deduped = [];
+      for (const item of q) {
+        if (item.op === 'upsert' && item.table === nextEntry.table && item.groupId === nextEntry.groupId && Array.isArray(item.rows)) {
+          const keptRows = item.rows.filter((r) => !r || !r.id || !incomingById.has(r.id));
+          if (keptRows.length) deduped.push({ ...item, rows: keptRows });
+        } else {
+          deduped.push(item);
+        }
+      }
+      deduped.push(nextEntry);
+      savePendingSyncQueue(deduped.slice(-300));
+      return;
+    }
+    q.push(nextEntry);
     savePendingSyncQueue(q.slice(-300));
   }
 
@@ -440,6 +477,10 @@ window.StorageService = (() => {
       }
       return { ok: true };
     } catch (err) {
+      if (isPermanentSyncError(err)) {
+        console.warn(`Supabase ${table} permanent error (not queued):`, err);
+        return { ok: false, permanent: true, error: err };
+      }
       console.warn(`Supabase ${table} upsert queued for retry:`, err);
       enqueuePendingSync({ op: 'upsert', table, groupId: gid, rows });
       return { ok: false, queued: true, error: err };
@@ -462,6 +503,10 @@ window.StorageService = (() => {
       }
       return { ok: true };
     } catch (err) {
+      if (isPermanentSyncError(err)) {
+        console.warn(`Supabase ${table} delete permanent error (not queued):`, err);
+        return { ok: false, permanent: true, error: err };
+      }
       console.warn(`Supabase ${table} delete queued for retry:`, err);
       enqueuePendingSync({ op: 'delete', table, groupId: gid, ids });
       return { ok: false, queued: true, error: err };
@@ -469,44 +514,68 @@ window.StorageService = (() => {
   }
 
   async function flushPendingSync(targetGroupId = null) {
-    const queue = getPendingSyncQueue();
-    if (!queue.length) return { ok: true, flushed: 0 };
+    if (flushInProgress) return { ok: false, flushed: 0, busy: true };
+    const rawQueue = getPendingSyncQueue();
+    if (!rawQueue.length) return { ok: true, flushed: 0 };
     if (!supabaseClient || !cloudState.connected || navigator.onLine === false) {
       return { ok: false, flushed: 0 };
     }
-    const remaining = [];
+    flushInProgress = true;
+    const queue = rawQueue.map((item) => (item && item._qid ? item : { ...item, _qid: makeQueueId() }));
+    savePendingSyncQueue(queue);
+    const doneQids = new Set();
     let flushed = 0;
     let failed = false;
-    for (const item of queue) {
-      if (targetGroupId && item.groupId && item.groupId !== targetGroupId) {
-        remaining.push(item);
-        continue;
-      }
-      if (failed) {
-        remaining.push(item);
-        continue;
-      }
-      try {
-        if (item.op === 'upsert' && Array.isArray(item.rows) && item.rows.length) {
-          for (let i = 0; i < item.rows.length; i += 200) {
-            const { error } = await supabaseClient.from(item.table).upsert(item.rows.slice(i, i + 200));
+    try {
+      for (const item of queue) {
+        if (targetGroupId && item.groupId && item.groupId !== targetGroupId) continue;
+        if (failed) break;
+        try {
+          if (item.op === 'upsert' && Array.isArray(item.rows) && item.rows.length) {
+            for (let i = 0; i < item.rows.length; i += 200) {
+              const { error } = await supabaseClient.from(item.table).upsert(item.rows.slice(i, i + 200));
+              if (error) throw error;
+            }
+          } else if (item.op === 'delete' && Array.isArray(item.ids) && item.ids.length) {
+            for (let i = 0; i < item.ids.length; i += 200) {
+              const { error } = await supabaseClient.from(item.table).delete().in('id', item.ids.slice(i, i + 200));
+              if (error) throw error;
+            }
+          } else if (item.op === 'delete_group' && item.groupId) {
+            const { error } = await supabaseClient.from(item.table).delete().eq('group_id', item.groupId);
             if (error) throw error;
           }
-        } else if (item.op === 'delete' && Array.isArray(item.ids) && item.ids.length) {
-          for (let i = 0; i < item.ids.length; i += 200) {
-            const { error } = await supabaseClient.from(item.table).delete().in('id', item.ids.slice(i, i + 200));
-            if (error) throw error;
+          doneQids.add(item._qid);
+          flushed++;
+        } catch (err) {
+          if (isPermanentSyncError(err)) {
+            console.warn('Dropping permanently rejected sync item:', item.table, err);
+            doneQids.add(item._qid);
+          } else {
+            console.warn('Pending sync flush deferred:', err);
+            failed = true;
           }
         }
-        flushed++;
-      } catch (err) {
-        console.warn('Pending sync flush deferred:', err);
-        remaining.push(item);
-        failed = true;
       }
+      if (doneQids.size > 0) {
+        const liveQueue = getPendingSyncQueue();
+        savePendingSyncQueue(liveQueue.filter((it) => !it._qid || !doneQids.has(it._qid)));
+      }
+    } finally {
+      flushInProgress = false;
     }
-    savePendingSyncQueue(remaining);
     return { ok: !failed, flushed };
+  }
+
+  function reverseTxOverdraftEffects(tx) {
+    if (!tx || !window.TxMeta || !window.ExtensionsService) return;
+    const meta = window.TxMeta.parse(tx);
+    if (meta.overdraftOffsets && meta.overdraftOffsets.length > 0 && typeof window.ExtensionsService.reverseOverdraftOffsets === 'function') {
+      window.ExtensionsService.reverseOverdraftOffsets(meta.overdraftOffsets, tx.group_id);
+    }
+    if (meta.overdraftDraw && meta.overdraftDraw.assetId && Number(meta.overdraftDraw.amount) > 0 && typeof window.ExtensionsService.adjustOverdraftBalance === 'function') {
+      window.ExtensionsService.adjustOverdraftBalance(meta.overdraftDraw.assetId, -Number(meta.overdraftDraw.amount), tx.group_id);
+    }
   }
 
   function migrateMissingGroupIds(key) {
@@ -620,7 +689,7 @@ window.StorageService = (() => {
     const all = migrateMissingGroupIds(KEYS.CATS);
     all.push(item);
     saveAllRaw(KEYS.CATS, all);
-    if (cloudState.connected && cloudState.group && supabaseClient) {
+    if (cloudState.connected && cloudState.group) {
       await cloudUpsertChunked('custom_categories', [{
         id: item.id,
         group_id: gid,
@@ -647,7 +716,7 @@ window.StorageService = (() => {
         oldName = all[idx].name;
         all[idx] = { ...all[idx], name: cleanName, subs, color };
         saveAllRaw(KEYS.CATS, all);
-        if (cloudState.connected && cloudState.group && supabaseClient) {
+        if (cloudState.connected && cloudState.group) {
           await cloudUpsertChunked('custom_categories', [{
             id: all[idx].id,
             group_id: all[idx].group_id,
@@ -702,7 +771,8 @@ window.StorageService = (() => {
                 partialLogs: meta.partialLogs,
                 statementItems: nextItems,
                 periodShift: meta.periodShift,
-                overdraftOffsets: meta.overdraftOffsets
+                overdraftOffsets: meta.overdraftOffsets,
+                overdraftDraw: meta.overdraftDraw
               });
               rowChanged = true;
             }
@@ -715,8 +785,9 @@ window.StorageService = (() => {
       }
       if (changedRows.length) {
         saveAllRaw(KEYS.TX, allTx);
-        if (cloudState.connected && cloudState.group && supabaseClient) {
-          await cloudUpsertChunked('transactions', changedRows, gid);
+        if (cloudState.connected && cloudState.group) {
+          const uid = cloudState.user ? cloudState.user.id : null;
+          await cloudUpsertChunked('transactions', changedRows.map((r) => ({ ...r, created_by: r.created_by || uid })), gid);
         }
       }
       if (window.ExtensionsService && typeof window.ExtensionsService.renameCategoryReferences === 'function') {
@@ -728,10 +799,12 @@ window.StorageService = (() => {
 
   async function deleteCategory(type, catId, isCustom) {
     if (isCustom) {
-      const remaining = migrateMissingGroupIds(KEYS.CATS).filter((c) => c.id !== catId);
+      const all = migrateMissingGroupIds(KEYS.CATS);
+      const target = all.find((c) => c.id === catId);
+      const remaining = all.filter((c) => c.id !== catId);
       saveAllRaw(KEYS.CATS, remaining);
-      if (cloudState.connected && cloudState.group && supabaseClient) {
-        await cloudDeleteIdsChunked('custom_categories', [catId]);
+      if (cloudState.connected && cloudState.group) {
+        await cloudDeleteIdsChunked('custom_categories', [catId], target?.group_id || cloudState.group.id);
       }
     } else {
       const ov = getCategoryOverrides();
@@ -788,6 +861,8 @@ window.StorageService = (() => {
   // ==================== CREDIT CARDS CRUD ====================
   async function saveCard(card) {
     const gid = getActiveGroupId();
+    const all = migrateMissingGroupIds(KEYS.CARDS);
+    const existing = card.id ? all.find((c) => c.id === card.id) : null;
     const record = {
       id: card.id || uuid(),
       group_id: gid,
@@ -801,16 +876,15 @@ window.StorageService = (() => {
       updated_at: new Date().toISOString()
     };
 
-    const all = migrateMissingGroupIds(KEYS.CARDS);
     const idx = all.findIndex((c) => c.id === record.id);
-    if (idx >= 0) all[idx] = record;
+    if (idx >= 0) all[idx] = { ...record, created_by: existing?.created_by || undefined };
     else all.push(record);
     saveAllRaw(KEYS.CARDS, all);
 
-    if (cloudState.connected && cloudState.group && supabaseClient) {
+    if (cloudState.connected && cloudState.group) {
       await cloudUpsertChunked('credit_cards', [{
         ...record,
-        created_by: cloudState.user ? cloudState.user.id : null
+        created_by: existing?.created_by || (cloudState.user ? cloudState.user.id : null)
       }], gid);
     }
     notifyChange();
@@ -818,14 +892,17 @@ window.StorageService = (() => {
   }
 
   async function deleteCard(cardId) {
-    const remaining = migrateMissingGroupIds(KEYS.CARDS).filter((c) => c.id !== cardId);
+    const allCards = migrateMissingGroupIds(KEYS.CARDS);
+    const targetCard = allCards.find((c) => c.id === cardId);
+    const gid = targetCard?.group_id || getActiveGroupId();
+    const remaining = allCards.filter((c) => c.id !== cardId);
     saveAllRaw(KEYS.CARDS, remaining);
     // Kartla bağlı kayıtlardaki card_id referansını temizle
     const txs = migrateMissingGroupIds(KEYS.TX).map((t) => (t.card_id === cardId ? { ...t, card_id: null } : t));
     saveAllRaw(KEYS.TX, txs);
 
-    if (cloudState.connected && cloudState.group && supabaseClient) {
-      await cloudDeleteIdsChunked('credit_cards', [cardId]);
+    if (cloudState.connected && cloudState.group) {
+      await cloudDeleteIdsChunked('credit_cards', [cardId], gid);
     }
     notifyChange();
   }
@@ -839,15 +916,33 @@ window.StorageService = (() => {
     for (let i = 0; i < all.length; i++) {
       const t = all[i];
       if (t.group_id === gid && t.card_id === cardId && t.type === 'expense' && !t.is_paid && t.due_date <= upToDate) {
-        all[i] = { ...t, is_paid: true, paid_at: nowIso, updated_at: nowIso };
+        let nextNotes = t.notes || '';
+        if (window.TxMeta) {
+          const meta = window.TxMeta.parse(t);
+          if (meta.paidAmount > 0 || meta.partialLogs.length > 0) {
+            nextNotes = window.TxMeta.compose({
+              cleanNotes: meta.cleanNotes,
+              tags: meta.tags,
+              isPendingAmount: meta.isPendingAmount,
+              paidAmount: 0,
+              partialLogs: [],
+              statementItems: meta.statementItems,
+              periodShift: meta.periodShift,
+              overdraftOffsets: meta.overdraftOffsets,
+              overdraftDraw: meta.overdraftDraw
+            });
+          }
+        }
+        all[i] = { ...t, is_paid: true, notes: nextNotes, paid_at: nowIso, updated_at: nowIso };
         updated.push(all[i]);
       }
     }
     if (!updated.length) return 0;
     saveAllRaw(KEYS.TX, all);
 
-    if (cloudState.connected && cloudState.group && supabaseClient) {
-      await cloudUpsertChunked('transactions', updated, gid);
+    if (cloudState.connected && cloudState.group) {
+      const uid = cloudState.user ? cloudState.user.id : null;
+      await cloudUpsertChunked('transactions', updated.map((r) => ({ ...r, created_by: r.created_by || uid })), gid);
     }
     notifyChange();
     return updated.length;
@@ -863,7 +958,7 @@ window.StorageService = (() => {
 
   async function addTransaction(payload) {
     const gid = getActiveGroupId();
-    const count = Math.max(1, parseInt(payload.installment_total || payload.repeat_count || 1, 10));
+    const count = Math.min(120, Math.max(1, parseInt(payload.installment_total || payload.repeat_count || 1, 10) || 1));
     const recurrence = payload.recurrence || 'none';
     const isSeries = count > 1 || recurrence !== 'none';
     const totalToCreate = count > 1 ? count : (recurrence === 'monthly' ? 12 : recurrence === 'weekly' ? 12 : recurrence === 'yearly' ? 3 : 1);
@@ -885,18 +980,17 @@ window.StorageService = (() => {
       let rowNotes = payload.notes || '';
       if (i > 0 && window.TxMeta) {
         const pm = window.TxMeta.parse(rowNotes);
-        if (isFuturePending || pm.overdraftOffsets.length > 0) {
-          rowNotes = window.TxMeta.compose({
-            cleanNotes: pm.cleanNotes,
-            tags: pm.tags,
-            isPendingAmount: isFuturePending ? true : pm.isPendingAmount,
-            paidAmount: 0,
-            partialLogs: [],
-            statementItems: [],
-            periodShift: pm.periodShift,
-            overdraftOffsets: []
-          });
-        }
+        rowNotes = window.TxMeta.compose({
+          cleanNotes: pm.cleanNotes,
+          tags: pm.tags,
+          isPendingAmount: isFuturePending ? true : pm.isPendingAmount,
+          paidAmount: 0,
+          partialLogs: [],
+          statementItems: [],
+          periodShift: pm.periodShift,
+          overdraftOffsets: [],
+          overdraftDraw: null
+        });
       }
       records.push({
         id: uuid(),
@@ -925,7 +1019,7 @@ window.StorageService = (() => {
     all.push(...records);
     saveAllRaw(KEYS.TX, all);
 
-    if (cloudState.connected && cloudState.group && supabaseClient) {
+    if (cloudState.connected && cloudState.group) {
       const cloudRows = records.map((r) => ({
         ...r,
         created_by: cloudState.user ? cloudState.user.id : null
@@ -948,19 +1042,19 @@ window.StorageService = (() => {
     for (let i = 0; i < all.length; i++) {
       const item = all[i];
       const matchSingle = item.id === id;
-      const matchFuture = scope === 'future' && target.series_id && item.series_id === target.series_id && item.due_date >= target.due_date;
+      const matchFuture = scope === 'future' && target.series_id && item.group_id === target.group_id && item.series_id === target.series_id && item.due_date >= target.due_date;
 
       if (matchSingle || matchFuture) {
         const nextMethod = updates.payment_method !== undefined ? updates.payment_method : item.payment_method;
         const nextCardId = updates.card_id !== undefined ? (updates.card_id || null) : item.card_id;
+        const itemMeta = window.TxMeta ? window.TxMeta.parse(item) : null;
         let resolvedNotes = item.notes;
         if (updates.notes !== undefined) {
           if (matchSingle || !window.TxMeta) {
             resolvedNotes = updates.notes;
           } else {
-            // Seri güncellemesinde gelecek kayıtların kendi kısmi ödeme / tutar bekleniyor / ekstre detaylarını koru
+            // Seri güncellemesinde gelecek kayıtların kendi kısmi ödeme / tutar bekleniyor / ekstre detaylarını / ek hesap çekimini koru
             const srcMeta = window.TxMeta.parse(updates.notes);
-            const itemMeta = window.TxMeta.parse(item);
             resolvedNotes = window.TxMeta.compose({
               cleanNotes: srcMeta.cleanNotes,
               tags: srcMeta.tags,
@@ -969,15 +1063,18 @@ window.StorageService = (() => {
               partialLogs: itemMeta.partialLogs,
               statementItems: itemMeta.statementItems,
               periodShift: srcMeta.periodShift,
-              overdraftOffsets: itemMeta.overdraftOffsets
+              overdraftOffsets: itemMeta.overdraftOffsets,
+              overdraftDraw: itemMeta.overdraftDraw
             });
           }
         }
+        const skipFutureAmountOverwrite = !matchSingle && itemMeta && (itemMeta.isPendingAmount || item.is_paid);
 
         all[i] = {
           ...item,
+          type: matchSingle && updates.type !== undefined ? updates.type : item.type,
           title: updates.title !== undefined ? updates.title : item.title,
-          amount: updates.amount !== undefined ? Math.max(0, Number(updates.amount) || 0) : item.amount,
+          amount: (updates.amount !== undefined && !skipFutureAmountOverwrite) ? Math.max(0, Number(updates.amount) || 0) : item.amount,
           currency: updates.currency !== undefined ? updates.currency : item.currency,
           category: updates.category !== undefined ? updates.category : item.category,
           subcategory: updates.subcategory !== undefined ? updates.subcategory : item.subcategory,
@@ -995,8 +1092,9 @@ window.StorageService = (() => {
 
     saveAllRaw(KEYS.TX, all);
 
-    if (cloudState.connected && cloudState.group && supabaseClient && updatedRows.length) {
-      await cloudUpsertChunked('transactions', updatedRows, target.group_id);
+    if (cloudState.connected && cloudState.group && updatedRows.length) {
+      const uid = cloudState.user ? cloudState.user.id : null;
+      await cloudUpsertChunked('transactions', updatedRows.map((r) => ({ ...r, created_by: r.created_by || uid })), target.group_id);
     }
 
     notifyChange();
@@ -1012,14 +1110,18 @@ window.StorageService = (() => {
     const gid = baseTx.group_id || getActiveGroupId();
     const seriesId = baseTx.series_id || uuid();
     const nowIso = new Date().toISOString();
+    const rec = baseTx.recurrence && baseTx.recurrence !== 'none' ? baseTx.recurrence : 'monthly';
 
-    // Mevcut kayda series_id ve aylık tekrar bağla
+    // Mevcut kayda series_id ve tekrar tipini bağla
     all[idx] = {
       ...baseTx,
       series_id: seriesId,
-      recurrence: baseTx.recurrence && baseTx.recurrence !== 'none' ? baseTx.recurrence : 'monthly',
+      recurrence: rec,
       updated_at: nowIso
     };
+
+    const existingSeriesBefore = all.filter((t) => t.group_id === gid && t.series_id === seriesId);
+    const isInstallmentSeries = existingSeriesBefore.some((t) => (t.installment_total || 1) > 1);
 
     const meta = window.TxMeta ? window.TxMeta.parse(all[idx]) : { cleanNotes: '', tags: [], periodShift: 0 };
     const futureNotes = window.TxMeta
@@ -1031,19 +1133,24 @@ window.StorageService = (() => {
           partialLogs: [],
           statementItems: [],
           periodShift: meta.periodShift,
-          overdraftOffsets: []
+          overdraftOffsets: [],
+          overdraftDraw: null
         })
       : '[TutarBekleniyor]';
 
     const existingDates = new Set(
-      all.filter((t) => t.series_id === seriesId).map((t) => t.due_date)
+      existingSeriesBefore.map((t) => t.due_date)
     );
     const created = [];
-    const stepCount = Math.max(1, parseInt(extraMonths, 10) || 11);
+    const stepCount = Math.min(60, Math.max(1, parseInt(extraMonths, 10) || 11));
 
     for (let i = 1; i <= stepCount; i++) {
-      const nextDate = addMonthsSafe(baseTx.due_date, i);
+      let nextDate;
+      if (rec === 'weekly') nextDate = addDaysSafe(baseTx.due_date, i * 7);
+      else if (rec === 'yearly') nextDate = addMonthsSafe(baseTx.due_date, i * 12);
+      else nextDate = addMonthsSafe(baseTx.due_date, i);
       if (existingDates.has(nextDate)) continue;
+      existingDates.add(nextDate);
       created.push({
         id: uuid(),
         group_id: gid,
@@ -1059,7 +1166,7 @@ window.StorageService = (() => {
         due_date: nextDate,
         is_paid: false,
         paid_at: null,
-        recurrence: 'monthly',
+        recurrence: rec,
         installment_index: 1,
         installment_total: 1,
         notes: futureNotes,
@@ -1069,11 +1176,26 @@ window.StorageService = (() => {
 
     if (!created.length) return 0;
     all.push(...created);
+
+    const updatedExisting = [all[idx]];
+    if (isInstallmentSeries) {
+      const fullSeries = all
+        .filter((t) => t.group_id === gid && t.series_id === seriesId)
+        .sort((a, b) => a.due_date.localeCompare(b.due_date));
+      const totalNow = fullSeries.length;
+      fullSeries.forEach((item, sIdx) => {
+        item.installment_index = sIdx + 1;
+        item.installment_total = totalNow;
+        item.updated_at = nowIso;
+        if (!created.includes(item) && item !== all[idx]) updatedExisting.push(item);
+      });
+    }
+
     saveAllRaw(KEYS.TX, all);
 
-    if (cloudState.connected && cloudState.group && supabaseClient) {
+    if (cloudState.connected && cloudState.group) {
       const uid = cloudState.user ? cloudState.user.id : null;
-      const toUpsert = [all[idx], ...created].map((r) => ({ ...r, created_by: uid }));
+      const toUpsert = [...updatedExisting, ...created].map((r) => ({ ...r, created_by: r.created_by || uid }));
       await cloudUpsertChunked('transactions', toUpsert, gid);
     }
     notifyChange();
@@ -1110,7 +1232,8 @@ window.StorageService = (() => {
           partialLogs: [],
           statementItems: [],
           periodShift: lastMeta.periodShift,
-          overdraftOffsets: []
+          overdraftOffsets: [],
+          overdraftDraw: null
         })
       : (asPending ? '[TutarBekleniyor]' : (lastTx.notes || ''));
 
@@ -1173,9 +1296,9 @@ window.StorageService = (() => {
 
     saveAllRaw(KEYS.TX, all);
 
-    if (cloudState.connected && cloudState.group && supabaseClient) {
+    if (cloudState.connected && cloudState.group) {
       const uid = cloudState.user ? cloudState.user.id : null;
-      const toUpsert = [...updatedExisting, ...created].map((r) => ({ ...r, created_by: uid }));
+      const toUpsert = [...updatedExisting, ...created].map((r) => ({ ...r, created_by: r.created_by || uid }));
       await cloudUpsertChunked('transactions', toUpsert, gid);
     }
 
@@ -1196,14 +1319,20 @@ window.StorageService = (() => {
     }
 
     const want = Math.max(1, parseInt(removeCount, 10) || 1);
-    const unpaidFromEnd = seriesItems.filter((t) => !t.is_paid).reverse();
-    // Seride en az 1 kayıt bırak ve ödenmiş kayıtlara dokunma
-    const maxRemovable = Math.min(want, unpaidFromEnd.length, seriesItems.length - 1);
+    // Sadece sondan kesintisiz ödenmemiş kuyruğu kırp (ilk ödenmiş kayıtta dur)
+    const unpaidTail = [];
+    for (let i = seriesItems.length - 1; i >= 0; i--) {
+      if (seriesItems[i].is_paid) break;
+      unpaidTail.push(seriesItems[i]);
+    }
+    const maxRemovable = Math.min(want, unpaidTail.length, seriesItems.length - 1);
     if (maxRemovable <= 0) {
       return { deletedCount: 0, deletedIds: [], remainingCount: seriesItems.length };
     }
 
-    const toDelete = unpaidFromEnd.slice(0, maxRemovable);
+    const toDelete = unpaidTail.slice(0, maxRemovable);
+    toDelete.forEach((tx) => reverseTxOverdraftEffects(tx));
+
     const delIdSet = new Set(toDelete.map((t) => t.id));
     const deletedIds = Array.from(delIdSet);
 
@@ -1227,10 +1356,11 @@ window.StorageService = (() => {
 
     saveAllRaw(KEYS.TX, remainingAll);
 
-    if (cloudState.connected && cloudState.group && supabaseClient) {
+    if (cloudState.connected && cloudState.group) {
+      const uid = cloudState.user ? cloudState.user.id : null;
       await cloudDeleteIdsChunked('transactions', deletedIds, gid);
       if (updatedRemaining.length) {
-        await cloudUpsertChunked('transactions', updatedRemaining, gid);
+        await cloudUpsertChunked('transactions', updatedRemaining.map((r) => ({ ...r, created_by: r.created_by || uid })), gid);
       }
     }
 
@@ -1273,7 +1403,8 @@ window.StorageService = (() => {
             partialLogs: [],
             statementItems: meta.statementItems,
             periodShift: meta.periodShift,
-            overdraftOffsets: nextOffsets
+            overdraftOffsets: nextOffsets,
+            overdraftDraw: meta.overdraftDraw
           });
         } else {
           if (meta.overdraftOffsets && meta.overdraftOffsets.length > 0) {
@@ -1287,7 +1418,8 @@ window.StorageService = (() => {
               partialLogs: [],
               statementItems: meta.statementItems,
               periodShift: meta.periodShift,
-              overdraftOffsets: []
+              overdraftOffsets: [],
+              overdraftDraw: meta.overdraftDraw
             });
           }
         }
@@ -1300,7 +1432,8 @@ window.StorageService = (() => {
           partialLogs: [],
           statementItems: meta.statementItems,
           periodShift: meta.periodShift,
-          overdraftOffsets: meta.overdraftOffsets
+          overdraftOffsets: meta.overdraftOffsets,
+          overdraftDraw: meta.overdraftDraw
         });
       }
     }
@@ -1311,27 +1444,29 @@ window.StorageService = (() => {
   async function recordPartialPayment(id, addAmount, payDate = null) {
     const item = migrateMissingGroupIds(KEYS.TX).find((t) => t.id === id);
     if (!item || !window.TxMeta) return null;
+    if (item.is_paid) throw new Error('Bu kayıt zaten ödendi olarak işaretlenmiş.');
+    const totalAmt = Number(item.amount || 0);
+    if (!Number.isFinite(totalAmt) || totalAmt <= 0) {
+      throw new Error('Önce kayıt tutarını girin (0 tutarlı kayda kısmi ödeme eklenemez).');
+    }
     const add = Number(addAmount);
     if (isNaN(add) || add <= 0) throw new Error('Geçerli bir kısmi ödeme tutarı girin.');
 
     const meta = window.TxMeta.parse(item);
-    const totalAmt = Number(item.amount || 0);
     const newPaid = Number((meta.paidAmount + add).toFixed(2));
     const dateStr = payDate || todayISO();
 
     let odResult = null;
     let nextOffsets = meta.overdraftOffsets || [];
     if (item.type === 'income' && window.ExtensionsService) {
-      const effectiveAdd = totalAmt > 0
-        ? Math.min(add, Math.max(0, Number((totalAmt - meta.paidAmount).toFixed(2))))
-        : add;
+      const effectiveAdd = Math.min(add, Math.max(0, Number((totalAmt - meta.paidAmount).toFixed(2))));
       if (effectiveAdd > 0.005) {
         odResult = window.ExtensionsService.applyIncomeToOverdrafts(effectiveAdd, item.currency, { gid: item.group_id });
         nextOffsets = window.TxMeta.mergeOverdraftOffsets(nextOffsets, odResult.appliedOffsets);
       }
     }
 
-    if (totalAmt > 0 && newPaid >= totalAmt - 0.01) {
+    if (newPaid >= totalAmt - 0.01) {
       const cleanNotes = window.TxMeta.compose({
         cleanNotes: meta.cleanNotes,
         tags: meta.tags,
@@ -1340,7 +1475,8 @@ window.StorageService = (() => {
         partialLogs: [],
         statementItems: meta.statementItems,
         periodShift: meta.periodShift,
-        overdraftOffsets: nextOffsets
+        overdraftOffsets: nextOffsets,
+        overdraftDraw: meta.overdraftDraw
       });
       await updateTransaction(id, { is_paid: true, notes: cleanNotes }, 'single');
       return { completed: true, paidAmount: totalAmt, remaining: 0, overdraftResult: odResult };
@@ -1355,7 +1491,8 @@ window.StorageService = (() => {
       partialLogs: logs,
       statementItems: meta.statementItems,
       periodShift: meta.periodShift,
-      overdraftOffsets: nextOffsets
+      overdraftOffsets: nextOffsets,
+      overdraftDraw: meta.overdraftDraw
     });
     await updateTransaction(id, { is_paid: false, notes: nextNotes }, 'single');
     return { completed: false, paidAmount: newPaid, remaining: Math.max(0, Number((totalAmt - newPaid).toFixed(2))), overdraftResult: odResult };
@@ -1388,9 +1525,17 @@ window.StorageService = (() => {
     if (!updatedRows.length) return 0;
     saveAllRaw(KEYS.TX, all);
 
-    if (cloudState.connected && cloudState.group && supabaseClient) {
+    if (cloudState.connected && cloudState.group) {
       const uid = cloudState.user ? cloudState.user.id : null;
-      await cloudUpsertChunked('transactions', updatedRows.map((r) => ({ ...r, created_by: uid })));
+      const byGid = new Map();
+      updatedRows.forEach((r) => {
+        const g = r.group_id || cloudState.group.id;
+        if (!byGid.has(g)) byGid.set(g, []);
+        byGid.get(g).push({ ...r, created_by: r.created_by || uid });
+      });
+      for (const [g, rows] of byGid.entries()) {
+        await cloudUpsertChunked('transactions', rows, g);
+      }
     }
     notifyChange();
     return updatedRows.length;
@@ -1405,18 +1550,19 @@ window.StorageService = (() => {
     const removedCount = toDeleteItems.length;
     if (!removedCount) return 0;
 
-    if (window.TxMeta && window.ExtensionsService) {
-      toDeleteItems.forEach((tx) => {
-        const meta = window.TxMeta.parse(tx);
-        if (meta.overdraftOffsets && meta.overdraftOffsets.length > 0) {
-          window.ExtensionsService.reverseOverdraftOffsets(meta.overdraftOffsets, tx.group_id);
-        }
-      });
-    }
+    toDeleteItems.forEach((tx) => reverseTxOverdraftEffects(tx));
 
     saveAllRaw(KEYS.TX, remaining);
-    if (cloudState.connected && cloudState.group && supabaseClient) {
-      await cloudDeleteIdsChunked('transactions', Array.from(idSet));
+    if (cloudState.connected && cloudState.group) {
+      const byGid = new Map();
+      toDeleteItems.forEach((tx) => {
+        const g = tx.group_id || cloudState.group.id;
+        if (!byGid.has(g)) byGid.set(g, []);
+        byGid.get(g).push(tx.id);
+      });
+      for (const [g, gIds] of byGid.entries()) {
+        await cloudDeleteIdsChunked('transactions', gIds, g);
+      }
     }
     notifyChange();
     return removedCount;
@@ -1432,8 +1578,8 @@ window.StorageService = (() => {
     const remaining = all.filter((item) => {
       let remove = false;
       if (scope === 'single') remove = item.id === id;
-      else if (scope === 'future') remove = item.id === id || (target.series_id && item.series_id === target.series_id && item.due_date >= target.due_date);
-      else if (scope === 'all') remove = item.id === id || (target.series_id && item.series_id === target.series_id);
+      else if (scope === 'future') remove = item.id === id || (target.series_id && item.group_id === target.group_id && item.series_id === target.series_id && item.due_date >= target.due_date);
+      else if (scope === 'all') remove = item.id === id || (target.series_id && item.group_id === target.group_id && item.series_id === target.series_id);
       if (remove) {
         toDeleteIds.push(item.id);
         toDeleteItems.push(item);
@@ -1441,18 +1587,11 @@ window.StorageService = (() => {
       return !remove;
     });
 
-    if (window.TxMeta && window.ExtensionsService) {
-      toDeleteItems.forEach((tx) => {
-        const meta = window.TxMeta.parse(tx);
-        if (meta.overdraftOffsets && meta.overdraftOffsets.length > 0) {
-          window.ExtensionsService.reverseOverdraftOffsets(meta.overdraftOffsets, tx.group_id);
-        }
-      });
-    }
+    toDeleteItems.forEach((tx) => reverseTxOverdraftEffects(tx));
 
     saveAllRaw(KEYS.TX, remaining);
 
-    if (cloudState.connected && cloudState.group && supabaseClient && toDeleteIds.length) {
+    if (cloudState.connected && cloudState.group && toDeleteIds.length) {
       await cloudDeleteIdsChunked('transactions', toDeleteIds, target.group_id);
     }
     notifyChange();
@@ -1461,6 +1600,8 @@ window.StorageService = (() => {
   // ==================== SAVINGS GOALS CRUD ====================
   async function saveGoal(goal) {
     const gid = getActiveGroupId();
+    const all = migrateMissingGroupIds(KEYS.GOALS);
+    const existing = goal.id ? all.find((g) => g.id === goal.id) : null;
     const record = {
       id: goal.id || uuid(),
       group_id: gid,
@@ -1475,16 +1616,15 @@ window.StorageService = (() => {
       updated_at: new Date().toISOString()
     };
 
-    const all = migrateMissingGroupIds(KEYS.GOALS);
     const idx = all.findIndex((g) => g.id === record.id);
-    if (idx >= 0) all[idx] = record;
+    if (idx >= 0) all[idx] = { ...record, created_by: existing?.created_by || undefined };
     else all.push(record);
     saveAllRaw(KEYS.GOALS, all);
 
-    if (cloudState.connected && cloudState.group && supabaseClient) {
+    if (cloudState.connected && cloudState.group) {
       await cloudUpsertChunked('savings_goals', [{
         ...record,
-        created_by: cloudState.user ? cloudState.user.id : null
+        created_by: existing?.created_by || (cloudState.user ? cloudState.user.id : null)
       }], gid);
     }
     notifyChange();
@@ -1492,10 +1632,12 @@ window.StorageService = (() => {
   }
 
   async function deleteGoal(id) {
-    const remaining = migrateMissingGroupIds(KEYS.GOALS).filter((g) => g.id !== id);
+    const all = migrateMissingGroupIds(KEYS.GOALS);
+    const target = all.find((g) => g.id === id);
+    const remaining = all.filter((g) => g.id !== id);
     saveAllRaw(KEYS.GOALS, remaining);
-    if (cloudState.connected && cloudState.group && supabaseClient) {
-      await cloudDeleteIdsChunked('savings_goals', [id]);
+    if (cloudState.connected && cloudState.group) {
+      await cloudDeleteIdsChunked('savings_goals', [id], target?.group_id || cloudState.group.id);
     }
     notifyChange();
   }
@@ -1649,10 +1791,10 @@ window.StorageService = (() => {
     replaceGroupTransactions(gid, [...curTxs, ...samples]);
     replaceGroupGoals(gid, [...curGoals, ...sampleGoals]);
 
-    if (cloudState.connected && cloudState.group && supabaseClient) {
-      await supabaseClient.from('credit_cards').upsert(sampleCards.map((c) => ({ ...c, created_by: uid })));
-      await supabaseClient.from('transactions').upsert(samples.map((t) => ({ ...t, created_by: uid })));
-      await supabaseClient.from('savings_goals').upsert(sampleGoals.map((g) => ({ ...g, created_by: uid })));
+    if (cloudState.connected && cloudState.group) {
+      await cloudUpsertChunked('credit_cards', sampleCards.map((c) => ({ ...c, created_by: uid })), gid);
+      await cloudUpsertChunked('transactions', samples.map((t) => ({ ...t, created_by: uid })), gid);
+      await cloudUpsertChunked('savings_goals', sampleGoals.map((g) => ({ ...g, created_by: uid })), gid);
     }
     notifyChange();
   }
@@ -1663,21 +1805,24 @@ window.StorageService = (() => {
     const cards = getLocalCards();
     const goals = getLocalGoals();
 
-    const sampleTxIds = txs.filter(isSampleTx).map((t) => t.id);
+    const sampleTxItems = txs.filter(isSampleTx);
+    const sampleTxIds = sampleTxItems.map((t) => t.id);
     const sampleCardIds = cards.filter(isSampleCard).map((c) => c.id);
     const sampleGoalIds = goals.filter(isSampleGoal).map((g) => g.id);
 
     const totalRemoved = sampleTxIds.length + sampleCardIds.length + sampleGoalIds.length;
     if (!totalRemoved) return 0;
 
+    sampleTxItems.forEach((tx) => reverseTxOverdraftEffects(tx));
+
     replaceGroupTransactions(gid, txs.filter((t) => !sampleTxIds.includes(t.id)));
     replaceGroupCards(gid, cards.filter((c) => !sampleCardIds.includes(c.id)));
     replaceGroupGoals(gid, goals.filter((g) => !sampleGoalIds.includes(g.id)));
 
-    if (cloudState.connected && cloudState.group && supabaseClient) {
-      if (sampleTxIds.length) await supabaseClient.from('transactions').delete().in('id', sampleTxIds);
-      if (sampleGoalIds.length) await supabaseClient.from('savings_goals').delete().in('id', sampleGoalIds);
-      if (sampleCardIds.length) await supabaseClient.from('credit_cards').delete().in('id', sampleCardIds);
+    if (cloudState.connected && cloudState.group) {
+      if (sampleTxIds.length) await cloudDeleteIdsChunked('transactions', sampleTxIds, gid);
+      if (sampleGoalIds.length) await cloudDeleteIdsChunked('savings_goals', sampleGoalIds, gid);
+      if (sampleCardIds.length) await cloudDeleteIdsChunked('credit_cards', sampleCardIds, gid);
     }
 
     notifyChange();
@@ -1686,14 +1831,29 @@ window.StorageService = (() => {
 
   async function clearLocalData() {
     const gid = getActiveGroupId();
+    getLocalTransactions().forEach((tx) => reverseTxOverdraftEffects(tx));
     replaceGroupTransactions(gid, []);
     replaceGroupCards(gid, []);
     replaceGroupGoals(gid, []);
 
-    if (cloudState.connected && cloudState.group && supabaseClient) {
-      await supabaseClient.from('transactions').delete().eq('group_id', gid);
-      await supabaseClient.from('savings_goals').delete().eq('group_id', gid);
-      await supabaseClient.from('credit_cards').delete().eq('group_id', gid);
+    if (cloudState.connected && cloudState.group) {
+      const delGroup = async (table) => {
+        if (!supabaseClient || navigator.onLine === false) {
+          enqueuePendingSync({ op: 'delete_group', table, groupId: gid });
+          return;
+        }
+        try {
+          const { error } = await supabaseClient.from(table).delete().eq('group_id', gid);
+          if (error) throw error;
+        } catch (err) {
+          if (!isPermanentSyncError(err)) {
+            enqueuePendingSync({ op: 'delete_group', table, groupId: gid });
+          }
+        }
+      };
+      await delGroup('transactions');
+      await delGroup('savings_goals');
+      await delGroup('credit_cards');
     }
     notifyChange();
   }
@@ -1825,10 +1985,12 @@ window.StorageService = (() => {
     idbSet(KEYS.CACHED_CLOUD, raw);
   }
 
-  function clearCachedCloudSnapshot() {
+  async function clearCachedCloudSnapshot() {
     try { localStorage.removeItem(KEYS.CACHED_CLOUD); } catch (e) {}
-    idbDel(KEYS.CACHED_CLOUD);
-    idbDel(KEYS.AUTH_TOKEN_KEY);
+    await Promise.all([
+      idbDel(KEYS.CACHED_CLOUD),
+      idbDel(KEYS.AUTH_TOKEN_KEY)
+    ]);
   }
 
   function hasStoredAuthToken() {
@@ -1846,6 +2008,7 @@ window.StorageService = (() => {
 
   // Önceki sürümlerdeki sb-*-auth-token anahtarını yeni kalıcı anahtara bir kez taşı
   function migrateLegacySupabaseToken() {
+    if (!getRememberMe()) return;
     try {
       if (localStorage.getItem(KEYS.AUTH_TOKEN_KEY)) return;
       for (let i = 0; i < localStorage.length; i++) {
@@ -1855,6 +2018,7 @@ window.StorageService = (() => {
           if (val) {
             localStorage.setItem(KEYS.AUTH_TOKEN_KEY, val);
             idbSet(KEYS.AUTH_TOKEN_KEY, val);
+            localStorage.removeItem(k);
             break;
           }
         }
@@ -1864,12 +2028,13 @@ window.StorageService = (() => {
 
   // Açılışta 0 ms gecikmeyle kayıtlı oturumu geri yükle (giriş ekranı parlamasını önler)
   function restoreCachedSessionSync() {
-    if (window.location.hash.includes('type=recovery')) {
+    const loc = `${window.location.hash || ''}&${window.location.search || ''}`;
+    if (loc.includes('type=recovery')) {
       recoveryMode = true;
       return false;
     }
-    migrateLegacySupabaseToken();
     if (!getRememberMe()) return false;
+    migrateLegacySupabaseToken();
     if (!hasStoredAuthToken()) return false;
     try {
       const raw = localStorage.getItem(KEYS.CACHED_CLOUD);
@@ -1946,6 +2111,18 @@ window.StorageService = (() => {
     }
     if (!window.supabase) throw new Error('Supabase istemcisi yüklenemedi. İnternet bağlantınızı kontrol edin.');
     if (!supabaseClient || forceRecreate) {
+      if (authSubscription) {
+        try { authSubscription.unsubscribe(); } catch (e) {}
+        authSubscription = null;
+      }
+      if (realtimeChannel && supabaseClient) {
+        try { supabaseClient.removeChannel(realtimeChannel); } catch (e) {}
+        realtimeChannel = null;
+      }
+      if (coachRealtimeChannel && supabaseClient) {
+        try { supabaseClient.removeChannel(coachRealtimeChannel); } catch (e) {}
+        coachRealtimeChannel = null;
+      }
       supabaseClient = createSupabaseInstance(cfg);
       authSubRegistered = false;
     }
@@ -1954,7 +2131,7 @@ window.StorageService = (() => {
 
   function cleanAuthUrl() {
     try {
-      if (window.location.hash.includes('access_token') || window.location.hash.includes('type=recovery') || window.location.search.includes('code=')) {
+      if (window.location.hash.includes('access_token') || window.location.hash.includes('type=recovery') || window.location.search.includes('type=recovery') || window.location.search.includes('code=')) {
         window.history.replaceState({}, document.title, window.location.pathname);
       }
     } catch (e) {}
@@ -1977,7 +2154,7 @@ window.StorageService = (() => {
   function registerAuthSubscription() {
     if (!supabaseClient || authSubRegistered) return;
     authSubRegistered = true;
-    supabaseClient.auth.onAuthStateChange((event, session) => {
+    const { data } = supabaseClient.auth.onAuthStateChange((event, session) => {
       if (event === 'PASSWORD_RECOVERY') {
         recoveryMode = true;
         cloudState.user = session ? session.user : null;
@@ -1991,20 +2168,23 @@ window.StorageService = (() => {
         cloudState.connected = true;
         cloudState.offlineCached = false;
         cleanAuthUrl();
-        if (!alreadyLoaded && !syncInProgress) {
+        if (!alreadyLoaded && !syncInFlightPromise) {
           setTimeout(() => {
-            loadUserGroupsAndSync().then(() => notifyChange()).catch((e) => console.warn('Background sync retry:', e));
+            if (!recoveryMode && cloudState.connected && cloudState.user) {
+              loadUserGroupsAndSync().then(() => notifyChange()).catch((e) => console.warn('Background sync retry:', e));
+            }
           }, 0);
         }
       }
       if (event === 'SIGNED_OUT') {
-        recoveryMode = false;
-        clearCachedCloudSnapshot();
-        cloudState = { connected: false, offlineCached: false, user: null, groups: [], group: null, members: [] };
-        authChecked = true;
-        notifyChange();
+        wipeAllLocalSessionData().finally(() => {
+          cloudState = { connected: false, offlineCached: false, user: null, groups: [], group: null, members: [] };
+          authChecked = true;
+          notifyChange();
+        });
       }
     });
+    authSubscription = data && data.subscription ? data.subscription : null;
   }
 
   function registerLifecycleHandlers() {
@@ -2039,7 +2219,8 @@ window.StorageService = (() => {
     const cfg = getSupabaseConfig();
     registerLifecycleHandlers();
 
-    if (window.location.hash.includes('type=recovery')) {
+    const loc = `${window.location.hash || ''}&${window.location.search || ''}`;
+    if (loc.includes('type=recovery')) {
       recoveryMode = true;
     }
 
@@ -2072,7 +2253,7 @@ window.StorageService = (() => {
     }
 
     try {
-      supabaseClient = createSupabaseInstance(cfg);
+      ensureClient(true);
       registerAuthSubscription();
 
       const { data: { session }, error: sessErr } = await supabaseClient.auth.getSession();
@@ -2094,12 +2275,12 @@ window.StorageService = (() => {
             }
           }
         }
-      } else if (sessErr && hadCached && !navigator.onLine) {
+      } else if (hadCached && (!navigator.onLine || sessErr)) {
         // Çevrimdışıyken oturumu düşürme, yerel önbellekle devam et
         cloudState.offlineCached = true;
       } else {
         // Geçerli token gerçekten yok -> temiz çıkış
-        clearCachedCloudSnapshot();
+        await clearCachedCloudSnapshot();
         cloudState = { connected: false, offlineCached: false, user: null, groups: [], group: null, members: [] };
       }
     } catch (err) {
@@ -2185,29 +2366,42 @@ window.StorageService = (() => {
     return data;
   }
 
-  async function signOut() {
+  async function wipeAllLocalSessionData() {
+    pullGen++;
+    groupSwitchGen++;
     if (realtimeChannel && supabaseClient) {
-      supabaseClient.removeChannel(realtimeChannel);
+      try { supabaseClient.removeChannel(realtimeChannel); } catch (e) {}
       realtimeChannel = null;
     }
     if (coachRealtimeChannel && supabaseClient) {
-      supabaseClient.removeChannel(coachRealtimeChannel);
+      try { supabaseClient.removeChannel(coachRealtimeChannel); } catch (e) {}
       coachRealtimeChannel = null;
     }
     if (realtimePullTimer) {
       clearTimeout(realtimePullTimer);
       realtimePullTimer = null;
     }
+    if (settingsCloudPushTimer) {
+      clearTimeout(settingsCloudPushTimer);
+      settingsCloudPushTimer = null;
+    }
     recoveryMode = false;
-    clearCachedCloudSnapshot();
+    await clearCachedCloudSnapshot();
     try {
       localStorage.removeItem(KEYS.AUTH_TOKEN_KEY);
       sessionStorage.removeItem(KEYS.AUTH_TOKEN_KEY);
-      // Ortak cihazlarda önceki hesabın finansal verilerini ve yazma kuyruğunu temizle
+      // Eski sb-*-auth-token anahtarlarını da temizle
+      const legacyKeys = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith('sb-') && k.endsWith('-auth-token')) legacyKeys.push(k);
+      }
+      legacyKeys.forEach((k) => localStorage.removeItem(k));
+      // Ortak cihazlarda önceki hesabın finansal verilerini, ayarlarını ve yazma kuyruğunu temizle
       [
         KEYS.TX, KEYS.CARDS, KEYS.GOALS, KEYS.CATS,
         KEYS.CAT_OVERRIDES, KEYS.SAVINGS_HIST, KEYS.GROUPS,
-        KEYS.ACTIVE_GROUP, KEYS.PENDING_SYNC
+        KEYS.ACTIVE_GROUP, KEYS.PENDING_SYNC, KEYS.SETTINGS
       ].forEach((k) => localStorage.removeItem(k));
     } catch (e) {}
     if (window.ExtensionsService && typeof window.ExtensionsService.clearLocalUserData === 'function') {
@@ -2216,9 +2410,17 @@ window.StorageService = (() => {
     if (window.FinanceCoach && typeof window.FinanceCoach.resetForUserSwitch === 'function') {
       window.FinanceCoach.resetForUserSwitch(null);
     }
-    if (supabaseClient) {
-      try { await supabaseClient.auth.signOut(); } catch (e) {}
+    if (window.PinLockController && typeof window.PinLockController.reset === 'function') {
+      window.PinLockController.reset();
     }
+  }
+
+  async function signOut() {
+    const client = supabaseClient;
+    if (client) {
+      try { await client.auth.signOut(); } catch (e) {}
+    }
+    await wipeAllLocalSessionData();
     cloudState = { connected: false, offlineCached: false, user: null, groups: [], group: null, members: [] };
     authChecked = true;
     notifyChange();
@@ -2227,73 +2429,80 @@ window.StorageService = (() => {
   async function refreshGroupMembers(groupId) {
     if (!supabaseClient) return;
     const { data: membersData, error } = await supabaseClient.from('group_members').select('*').eq('group_id', groupId);
-    if (!error && Array.isArray(membersData)) {
+    if (!error && Array.isArray(membersData) && cloudState.group && cloudState.group.id === groupId) {
       cloudState.members = membersData;
     }
   }
 
   async function loadUserGroupsAndSync(preferredName = '') {
     if (!supabaseClient || !cloudState.user) return;
-    if (syncInProgress) return;
+    if (syncInFlightPromise) return syncInFlightPromise;
     syncInProgress = true;
-    try {
-      hydrateSettingsFromAuthUser(cloudState.user);
-      const { data: memberships, error: memErr } = await supabaseClient
-        .from('group_members')
-        .select('group_id, role, display_name')
-        .eq('user_id', cloudState.user.id);
+    syncInFlightPromise = (async () => {
+      try {
+        hydrateSettingsFromAuthUser(cloudState.user);
+        const { data: memberships, error: memErr } = await supabaseClient
+          .from('group_members')
+          .select('group_id, role, display_name')
+          .eq('user_id', cloudState.user.id);
 
-      if (memErr) throw memErr;
+        if (memErr) throw memErr;
 
-      const groupIds = (memberships || []).map((m) => m.group_id);
+        const groupIds = (memberships || []).map((m) => m.group_id);
 
-      if (!groupIds.length) {
-        const inviteCode = generateInviteCode();
-        const { data: newGroup, error: gErr } = await supabaseClient
+        if (!groupIds.length) {
+          const inviteCode = generateInviteCode();
+          const { data: newGroup, error: gErr } = await supabaseClient
+            .from('budget_groups')
+            .insert({
+              name: 'Kişisel Bütçem',
+              invite_code: inviteCode,
+              base_currency: window.CurrencyService.getBaseCurrency(),
+              created_by: cloudState.user.id
+            })
+            .select()
+            .single();
+          if (gErr) throw gErr;
+          const { error: mInsErr } = await supabaseClient.from('group_members').insert({
+            group_id: newGroup.id,
+            user_id: cloudState.user.id,
+            display_name: preferredName || cloudState.user.user_metadata?.full_name || cloudState.user.user_metadata?.name || cloudState.user.user_metadata?.display_name || cloudState.user.email.split('@')[0],
+            role: 'owner'
+          });
+          if (mInsErr) throw mInsErr;
+          groupIds.push(newGroup.id);
+        }
+
+        const { data: groupsData, error: grpErr } = await supabaseClient
           .from('budget_groups')
-          .insert({
-            name: 'Kişisel Bütçem',
-            invite_code: inviteCode,
-            base_currency: window.CurrencyService.getBaseCurrency(),
-            created_by: cloudState.user.id
-          })
-          .select()
-          .single();
-        if (gErr) throw gErr;
-        const { error: mInsErr } = await supabaseClient.from('group_members').insert({
-          group_id: newGroup.id,
-          user_id: cloudState.user.id,
-          display_name: preferredName || cloudState.user.user_metadata?.full_name || cloudState.user.user_metadata?.name || cloudState.user.user_metadata?.display_name || cloudState.user.email.split('@')[0],
-          role: 'owner'
-        });
-        if (mInsErr) throw mInsErr;
-        groupIds.push(newGroup.id);
+          .select('*')
+          .in('id', groupIds)
+          .order('created_at', { ascending: true });
+
+        if (grpErr) throw grpErr;
+
+        if (!cloudState.connected || !cloudState.user) return;
+        cloudState.groups = (groupsData || []).map((g) => ({ ...g, is_cloud: true }));
+        const savedActive = localStorage.getItem(KEYS.ACTIVE_GROUP);
+        cloudState.group = cloudState.groups.find((g) => g.id === savedActive) || cloudState.groups[0];
+
+        if (cloudState.group) {
+          localStorage.setItem(KEYS.ACTIVE_GROUP, cloudState.group.id);
+          if (cloudState.group.base_currency) window.CurrencyService.setBaseCurrency(cloudState.group.base_currency);
+          await refreshGroupMembers(cloudState.group.id);
+          saveCachedCloudSnapshot();
+          await pullFromCloud();
+          if (cloudState.connected && cloudState.group && cloudState.user) {
+            subscribeRealtime(cloudState.group.id);
+            subscribeCoachRealtime(cloudState.user.id);
+          }
+        }
+      } finally {
+        syncInProgress = false;
+        syncInFlightPromise = null;
       }
-
-      const { data: groupsData, error: grpErr } = await supabaseClient
-        .from('budget_groups')
-        .select('*')
-        .in('id', groupIds)
-        .order('created_at', { ascending: true });
-
-      if (grpErr) throw grpErr;
-
-      cloudState.groups = (groupsData || []).map((g) => ({ ...g, is_cloud: true }));
-      const savedActive = localStorage.getItem(KEYS.ACTIVE_GROUP);
-      cloudState.group = cloudState.groups.find((g) => g.id === savedActive) || cloudState.groups[0];
-
-      if (cloudState.group) {
-        localStorage.setItem(KEYS.ACTIVE_GROUP, cloudState.group.id);
-        if (cloudState.group.base_currency) window.CurrencyService.setBaseCurrency(cloudState.group.base_currency);
-        await refreshGroupMembers(cloudState.group.id);
-        saveCachedCloudSnapshot();
-        await pullFromCloud();
-        subscribeRealtime(cloudState.group.id);
-        subscribeCoachRealtime(cloudState.user.id);
-      }
-    } finally {
-      syncInProgress = false;
-    }
+    })();
+    return syncInFlightPromise;
   }
 
   // Supabase PostgREST 1.000 satır sınırını aşan gruplar için sayfalı okuma
@@ -2315,19 +2524,23 @@ window.StorageService = (() => {
   }
 
   async function pullFromCloud() {
-    if (!supabaseClient || !cloudState.group) return;
+    if (!supabaseClient || !cloudState.group || !cloudState.connected) return;
     const gid = cloudState.group.id;
+    const myPullToken = ++pullGen;
     // Önce çevrimdışıyken bekleyen yerel değişiklikleri buluta gönder; başarısızsa yerel veriyi ezme
     if (hasPendingSync(gid)) {
       const flushed = await flushPendingSync(gid);
       if (!flushed.ok) return;
     }
+    if (myPullToken !== pullGen || !cloudState.connected || !cloudState.group || cloudState.group.id !== gid) return;
     const [txs, cards, goals, cats] = await Promise.all([
       fetchAllGroupRows('transactions', gid, 'due_date'),
       fetchAllGroupRows('credit_cards', gid),
       fetchAllGroupRows('savings_goals', gid),
       fetchAllGroupRows('custom_categories', gid)
     ]);
+
+    if (myPullToken !== pullGen || !cloudState.connected || !cloudState.group || cloudState.group.id !== gid) return;
 
     if (Array.isArray(cards)) {
       replaceGroupCards(gid, cards.map((c) => ({ ...c, credit_limit: Number(c.credit_limit) })));
@@ -2349,6 +2562,7 @@ window.StorageService = (() => {
       replaceGroupCategories(gid, cats.map((c) => ({ id: c.id, group_id: gid, type: c.type, name: c.name, subs: c.subcategories || [], color: c.color })));
     }
     await pullCoachFromCloud(false, false);
+    if (myPullToken !== pullGen || !cloudState.connected || !cloudState.group || cloudState.group.id !== gid) return;
     await pullExtensionsFromCloud(gid, false, false);
     notifyChange();
   }
@@ -2359,12 +2573,48 @@ window.StorageService = (() => {
     const uid = cloudState.user ? cloudState.user.id : null;
     const nowIso = new Date().toISOString();
     const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const hexColorRe = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
+    const isoDateRe = /^\d{4}-\d{2}-\d{2}$/;
+    const validCurrencies = (window.CurrencyService && window.CurrencyService.CURRENCY_META)
+      ? window.CurrencyService.CURRENCY_META
+      : { TRY: true, USD: true, EUR: true, GBP: true, GA: true, XAG: true };
+    const safeCur = (c) => {
+      const code = String(c || 'TRY').toUpperCase().trim();
+      return validCurrencies[code] ? code : 'TRY';
+    };
+    const safeClr = (c, fb) => {
+      const s = String(c || '').trim();
+      return hexColorRe.test(s) ? s : fb;
+    };
+    const safeDate = (d) => {
+      const s = String(d || '').slice(0, 10);
+      return isoDateRe.test(s) ? s : todayISO();
+    };
+
+    // Başka gruplarda aynı UUID zaten varsa üzerine yazmamak için çakışma kümesi oluştur
+    const otherGroupIds = new Set([
+      ...migrateMissingGroupIds(KEYS.CARDS).filter((r) => r.group_id !== gid).map((r) => r.id),
+      ...migrateMissingGroupIds(KEYS.TX).filter((r) => r.group_id !== gid).map((r) => r.id),
+      ...migrateMissingGroupIds(KEYS.GOALS).filter((r) => r.group_id !== gid).map((r) => r.id),
+      ...migrateMissingGroupIds(KEYS.CATS).filter((r) => r.group_id !== gid).map((r) => r.id)
+    ]);
+    const otherSeriesIds = new Set(
+      migrateMissingGroupIds(KEYS.TX).filter((r) => r.group_id !== gid && r.series_id).map((r) => r.series_id)
+    );
+
     const idMap = {};
-    const ensureUuid = (raw) => {
-      if (raw && uuidRe.test(String(raw))) return String(raw);
+    const ensureUuid = (raw, isSeries = false) => {
       if (!raw) return uuid();
-      if (!idMap[raw]) idMap[raw] = uuid();
-      return idMap[raw];
+      const key = String(raw);
+      if (idMap[key]) return idMap[key];
+      const collides = isSeries ? otherSeriesIds.has(key) : otherGroupIds.has(key);
+      if (uuidRe.test(key) && !collides) {
+        idMap[key] = key;
+        return key;
+      }
+      const fresh = uuid();
+      idMap[key] = fresh;
+      return fresh;
     };
 
     const normCards = (cards || []).map((c) => ({
@@ -2372,11 +2622,11 @@ window.StorageService = (() => {
       group_id: gid,
       name: String(c.name || 'Kredi Kartı').trim(),
       last4: String(c.last4 || '').replace(/\D/g, '').slice(-4),
-      credit_limit: Number(c.credit_limit || 0),
-      currency: c.currency || 'TRY',
-      cutoff_day: Math.min(31, Math.max(1, parseInt(c.cutoff_day || 15, 10))),
-      due_day: Math.min(31, Math.max(1, parseInt(c.due_day || 25, 10))),
-      color: c.color || '#0f172a',
+      credit_limit: Math.max(0, Number(c.credit_limit || 0) || 0),
+      currency: safeCur(c.currency),
+      cutoff_day: Math.min(31, Math.max(1, parseInt(c.cutoff_day || 15, 10) || 15)),
+      due_day: Math.min(31, Math.max(1, parseInt(c.due_day || 25, 10) || 25)),
+      color: safeClr(c.color, '#0f172a'),
       updated_at: c.updated_at || nowIso
     }));
 
@@ -2387,21 +2637,21 @@ window.StorageService = (() => {
       return {
         id: ensureUuid(t.id),
         group_id: gid,
-        series_id: t.series_id ? ensureUuid(t.series_id) : null,
+        series_id: t.series_id ? ensureUuid(t.series_id, true) : null,
         card_id: mappedCard && cardIdSet.has(mappedCard) ? mappedCard : null,
         type: t.type === 'income' ? 'income' : 'expense',
         title: String(t.title || 'Kayıt').trim(),
         amount: Math.max(0, Number(t.amount) || 0),
-        currency: t.currency || 'TRY',
+        currency: safeCur(t.currency),
         category: String(t.category || (t.type === 'income' ? 'Diğer Gelir' : 'Diğer Gider')),
         subcategory: String(t.subcategory || ''),
         payment_method: ['card', 'bank', 'cash', 'auto', 'overdraft'].includes(t.payment_method) ? t.payment_method : 'bank',
-        due_date: String(t.due_date || todayISO()).slice(0, 10),
+        due_date: safeDate(t.due_date),
         is_paid: Boolean(t.is_paid),
         paid_at: t.is_paid ? (t.paid_at || nowIso) : null,
         recurrence: ['none', 'monthly', 'weekly', 'yearly'].includes(t.recurrence) ? t.recurrence : 'none',
-        installment_index: Math.max(1, parseInt(t.installment_index || 1, 10)),
-        installment_total: Math.max(1, parseInt(t.installment_total || 1, 10)),
+        installment_index: Math.max(1, parseInt(t.installment_index || 1, 10) || 1),
+        installment_total: Math.max(1, parseInt(t.installment_total || 1, 10) || 1),
         notes: String(t.notes || ''),
         updated_at: t.updated_at || nowIso
       };
@@ -2414,10 +2664,10 @@ window.StorageService = (() => {
       target_amount: Math.max(1, Number(g.target_amount) || 1000),
       current_amount: Math.max(0, Number(g.current_amount) || 0),
       monthly_contribution: Math.max(0, Number(g.monthly_contribution) || 0),
-      currency: g.currency || 'TRY',
+      currency: safeCur(g.currency),
       annual_inflation: Number(g.annual_inflation ?? 32),
       annual_return: Number(g.annual_return ?? 40),
-      start_date: String(g.start_date || todayISO()).slice(0, 10),
+      start_date: safeDate(g.start_date),
       updated_at: g.updated_at || nowIso
     }));
 
@@ -2427,7 +2677,7 @@ window.StorageService = (() => {
       type: c.type === 'income' ? 'income' : 'expense',
       name: String(c.name || '').trim(),
       subs: Array.isArray(c.subs) ? c.subs : (Array.isArray(c.subcategories) ? c.subcategories : []),
-      color: String(c.color || '#10b981')
+      color: safeClr(c.color, '#10b981')
     })).filter((c) => c.name);
 
     // Yerelde mevcut kayıtlarla ID bazlı birleştir (upsert)
@@ -2442,31 +2692,18 @@ window.StorageService = (() => {
     if (normGoals.length) replaceGroupGoals(gid, mergeById(getLocalGoals(), normGoals));
     if (normCats.length) replaceGroupCategories(gid, mergeById(getCustomCategories(), normCats));
 
-    // Supabase buluta 200'lük paketler halinde aktar
-    if (cloudState.connected && cloudState.group && supabaseClient) {
-      const batchUpsert = async (table, rows) => {
-        for (let i = 0; i < rows.length; i += 200) {
-          const chunk = rows.slice(i, i + 200).map((r) => ({ ...r, created_by: uid }));
-          const { error } = await supabaseClient.from(table).upsert(chunk);
-          if (error) throw error;
-        }
-      };
-      if (normCards.length) await batchUpsert('credit_cards', normCards);
-      if (normTxs.length) await batchUpsert('transactions', normTxs);
-      if (normGoals.length) await batchUpsert('savings_goals', normGoals);
+    // Supabase buluta / çevrimdışı kuyruğa 200'lük paketler halinde aktar
+    if (cloudState.connected && cloudState.group) {
+      if (normCards.length) await cloudUpsertChunked('credit_cards', normCards.map((r) => ({ ...r, created_by: r.created_by || uid })), gid);
+      if (normTxs.length) await cloudUpsertChunked('transactions', normTxs.map((r) => ({ ...r, created_by: r.created_by || uid })), gid);
+      if (normGoals.length) await cloudUpsertChunked('savings_goals', normGoals.map((r) => ({ ...r, created_by: r.created_by || uid })), gid);
       if (normCats.length) {
-        for (let i = 0; i < normCats.length; i += 200) {
-          const chunk = normCats.slice(i, i + 200).map((c) => ({
-            id: c.id, group_id: gid, type: c.type, name: c.name, subcategories: c.subs, color: c.color
-          }));
-          const { error } = await supabaseClient.from('custom_categories').upsert(chunk);
-          if (error) throw error;
-        }
+        await cloudUpsertChunked('custom_categories', normCats.map((c) => ({
+          id: c.id, group_id: gid, type: c.type, name: c.name, subcategories: c.subs, color: c.color
+        })), gid);
       }
-      notifyChange();
-    } else {
-      notifyChange();
     }
+    notifyChange();
 
     return { txCount: normTxs.length, cardCount: normCards.length, goalCount: normGoals.length, catCount: normCats.length };
   }
@@ -2475,10 +2712,31 @@ window.StorageService = (() => {
     if (!supabaseClient || !cloudState.group) throw new Error('Önce bulut hesabınıza giriş yapın.');
     const gid = cloudState.group.id;
     const uid = cloudState.user.id;
-    // Yerel tüm kayıtları (aktif grup veya önceki yerel gruptan kalanlar) aktif bulut grubuna aktar
-    const localCards = getLocalCards(true);
-    const localTxs = getLocalTransactions(true);
-    const localGoals = getLocalGoals(true);
+    const cloudGroupIds = new Set((cloudState.groups || []).filter((g) => g && g.is_cloud).map((g) => g.id));
+    let localOnlyGroupIds = new Set();
+    try {
+      const savedGroups = JSON.parse(localStorage.getItem(KEYS.GROUPS) || '[]');
+      if (Array.isArray(savedGroups)) {
+        savedGroups.forEach((g) => {
+          if (g && g.id && !g.is_cloud && !cloudGroupIds.has(g.id)) localOnlyGroupIds.add(g.id);
+        });
+      }
+    } catch (e) {}
+    const isLocalOnlyRow = (r) => r && r.group_id && !cloudGroupIds.has(r.group_id) && (localOnlyGroupIds.size === 0 || localOnlyGroupIds.has(r.group_id));
+
+    // Sadece buluta ait olmayan (yerel) grupların kayıtlarını aktif bulut grubuna aktar
+    const localCards = getLocalCards(true).filter(isLocalOnlyRow);
+    const localTxs = getLocalTransactions(true).filter(isLocalOnlyRow);
+    const localGoals = getLocalGoals(true).filter(isLocalOnlyRow);
+    const localCats = migrateMissingGroupIds(KEYS.CATS).filter(isLocalOnlyRow);
+    const validCardIds = new Set([...getLocalCards().map((c) => c.id), ...localCards.map((c) => c.id)]);
+
+    const upsert200 = async (table, rows) => {
+      for (let i = 0; i < rows.length; i += 200) {
+        const { error } = await supabaseClient.from(table).upsert(rows.slice(i, i + 200));
+        if (error) throw error;
+      }
+    };
 
     if (localCards.length) {
       const cRows = localCards.map((c) => ({
@@ -2494,8 +2752,7 @@ window.StorageService = (() => {
         created_by: uid,
         updated_at: c.updated_at || new Date().toISOString()
       }));
-      const { error } = await supabaseClient.from('credit_cards').upsert(cRows);
-      if (error) throw error;
+      await upsert200('credit_cards', cRows);
     }
 
     if (localTxs.length) {
@@ -2503,7 +2760,7 @@ window.StorageService = (() => {
         id: t.id,
         group_id: gid,
         series_id: t.series_id || null,
-        card_id: t.card_id || null,
+        card_id: (t.card_id && validCardIds.has(t.card_id)) ? t.card_id : null,
         type: t.type,
         title: t.title,
         amount: Number(t.amount),
@@ -2521,10 +2778,7 @@ window.StorageService = (() => {
         created_by: uid,
         updated_at: t.updated_at || new Date().toISOString()
       }));
-      for (let i = 0; i < rows.length; i += 200) {
-        const { error } = await supabaseClient.from('transactions').upsert(rows.slice(i, i + 200));
-        if (error) throw error;
-      }
+      await upsert200('transactions', rows);
     }
 
     if (localGoals.length) {
@@ -2542,8 +2796,19 @@ window.StorageService = (() => {
         created_by: uid,
         updated_at: g.updated_at || new Date().toISOString()
       }));
-      const { error } = await supabaseClient.from('savings_goals').upsert(gRows);
-      if (error) throw error;
+      await upsert200('savings_goals', gRows);
+    }
+
+    if (localCats.length) {
+      const catRows = localCats.map((c) => ({
+        id: c.id,
+        group_id: gid,
+        type: c.type === 'income' ? 'income' : 'expense',
+        name: c.name,
+        subcategories: Array.isArray(c.subs) ? c.subs : (Array.isArray(c.subcategories) ? c.subcategories : []),
+        color: c.color || '#10b981'
+      }));
+      await upsert200('custom_categories', catRows);
     }
     await pullFromCloud();
   }
@@ -2568,9 +2833,11 @@ window.StorageService = (() => {
     if (!supabaseClient) return;
     if (realtimeChannel) supabaseClient.removeChannel(realtimeChannel);
     const schedulePull = () => {
+      if (!cloudState.connected || !cloudState.group || cloudState.group.id !== groupId) return;
       if (realtimePullTimer) clearTimeout(realtimePullTimer);
       realtimePullTimer = setTimeout(() => {
         realtimePullTimer = null;
+        if (!cloudState.connected || !cloudState.group || cloudState.group.id !== groupId) return;
         pullFromCloud().catch((e) => console.warn('Realtime pull deferred:', e));
       }, 400);
     };
@@ -2580,7 +2847,10 @@ window.StorageService = (() => {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'credit_cards', filter: `group_id=eq.${groupId}` }, schedulePull)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'savings_goals', filter: `group_id=eq.${groupId}` }, schedulePull)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'custom_categories', filter: `group_id=eq.${groupId}` }, schedulePull)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'group_extensions', filter: `group_id=eq.${groupId}` }, () => pullExtensionsFromCloud(groupId, true, true))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'group_extensions', filter: `group_id=eq.${groupId}` }, () => {
+        if (!cloudState.connected || !cloudState.group || cloudState.group.id !== groupId) return;
+        pullExtensionsFromCloud(groupId, false, true);
+      })
       .subscribe();
   }
 

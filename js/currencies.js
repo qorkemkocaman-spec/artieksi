@@ -115,19 +115,59 @@ window.CurrencyService = (() => {
     return { ok: fiatOk || metalsOk, fiatOk, metalsOk, rates: state.rates, updatedAt: state.updatedAt };
   }
 
+  function parseLocaleRate(rawVal) {
+    if (typeof rawVal === 'number') return Number.isFinite(rawVal) ? rawVal : NaN;
+    const s = String(rawVal ?? '').trim().replace(/\s+/g, '');
+    if (!s) return NaN;
+    const lastComma = s.lastIndexOf(',');
+    const lastDot = s.lastIndexOf('.');
+    let norm = s;
+    if (lastComma > -1 && lastDot > -1) {
+      if (lastComma > lastDot) {
+        // Turkish style: 3.450,50
+        norm = s.replace(/\./g, '').replace(',', '.');
+      } else {
+        // US style: 3,450.50
+        norm = s.replace(/,/g, '');
+      }
+    } else if (lastComma > -1) {
+      const parts = s.split(',');
+      if (parts.length === 2 && parts[1].length === 3 && /^[1-9]\d{0,2}$/.test(parts[0])) {
+        norm = parts[0] + parts[1];
+      } else {
+        norm = s.replace(',', '.');
+      }
+    } else if (lastDot > -1) {
+      const parts = s.split('.');
+      if (parts.length > 2) {
+        norm = s.replace(/\./g, '');
+      } else if (parts.length === 2 && parts[1].length === 3 && /^[1-9]\d{0,2}$/.test(parts[0])) {
+        norm = parts[0] + parts[1];
+      }
+    }
+    const n = parseFloat(norm);
+    return Number.isFinite(n) ? n : NaN;
+  }
+
+  function sanitizeSymbol(sym) {
+    return String(sym || '').replace(/[<>"'&]/g, '').slice(0, 8);
+  }
+
   function setManualRate(code, tryValue) {
-    if (!code || code === 'TRY') return;
-    const val = parseFloat(String(tryValue).replace(',', '.'));
+    const c = String(code || '').trim().toUpperCase();
+    if (!c || c === 'TRY') return;
+    const val = parseLocaleRate(tryValue);
     if (Number.isFinite(val) && val > 0) {
-      state.rates[code] = val;
+      state.rates[c] = val;
       state.updatedAt = new Date().toISOString();
       saveState();
     }
   }
 
   function setBaseCurrency(code) {
-    if (window.CURRENCY_META[code]) {
-      state.baseCurrency = code;
+    const c = String(code || '').trim().toUpperCase();
+    if (window.CURRENCY_META[c]) {
+      state.baseCurrency = c;
       saveState();
     }
   }
@@ -149,19 +189,24 @@ window.CurrencyService = (() => {
   }
 
   function convert(amount, fromCode = 'TRY', toCode = null) {
-    const target = toCode || state.baseCurrency || 'TRY';
+    const from = String(fromCode || 'TRY').trim().toUpperCase() || 'TRY';
+    const target = String(toCode || state.baseCurrency || 'TRY').trim().toUpperCase() || 'TRY';
     const num = Number(amount) || 0;
-    if (fromCode === target) return num;
-    const rawFrom = Number(state.rates[fromCode]);
+    if (from === target) return num;
+    const rawFrom = Number(state.rates[from]);
     const rawTarget = Number(state.rates[target]);
     const fromToTry = Number.isFinite(rawFrom) && rawFrom > 0 ? rawFrom : 1;
     const targetToTry = Number.isFinite(rawTarget) && rawTarget > 0 ? rawTarget : 1;
     return (num * fromToTry) / targetToTry;
   }
 
+  function tryThreshold(tryAmount, baseCurrency = null) {
+    return convert(Number(tryAmount) || 0, 'TRY', baseCurrency || getBaseCurrency());
+  }
+
   function format(amount, currencyCode = null) {
-    const code = currencyCode || state.baseCurrency || 'TRY';
-    const meta = window.CURRENCY_META[code] || { symbol: code };
+    const code = String(currencyCode || state.baseCurrency || 'TRY').trim().toUpperCase() || 'TRY';
+    const meta = window.CURRENCY_META[code] || { symbol: sanitizeSymbol(code) };
     const num = Number(amount) || 0;
     const formatted = new Intl.NumberFormat('tr-TR', {
       minimumFractionDigits: 2,
@@ -173,8 +218,8 @@ window.CurrencyService = (() => {
   }
 
   function formatCompact(amount, currencyCode = null) {
-    const code = currencyCode || state.baseCurrency || 'TRY';
-    const meta = window.CURRENCY_META[code] || { symbol: code };
+    const code = String(currencyCode || state.baseCurrency || 'TRY').trim().toUpperCase() || 'TRY';
+    const meta = window.CURRENCY_META[code] || { symbol: sanitizeSymbol(code) };
     const num = Number(amount) || 0;
     const abs = Math.abs(num);
     if (abs >= 1000000) return `${(num / 1000000).toFixed(1).replace('.', ',')}M ${meta.symbol}`;
@@ -206,6 +251,7 @@ window.CurrencyService = (() => {
     getUpdatedAt,
     getSupportedCodes,
     convert,
+    tryThreshold,
     format,
     formatCompact,
     buildOptionsHtml

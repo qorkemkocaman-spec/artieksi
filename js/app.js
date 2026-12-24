@@ -111,11 +111,13 @@
       return;
     }
 
+    const pinLocked = loggedIn && X && typeof X.isPinEnabled === 'function' && X.isPinEnabled() && PIN && !PIN.isUnlocked();
+    const hideShell = !loggedIn || pinLocked;
     if (splashEl) splashEl.classList.add('app-hidden');
     $('authScreen').classList.toggle('app-hidden', loggedIn);
-    $('appTopBar').classList.toggle('app-hidden', !loggedIn);
-    $('appMainShell').classList.toggle('app-hidden', !loggedIn);
-    $('appBottomNav').classList.toggle('app-hidden', !loggedIn);
+    $('appTopBar').classList.toggle('app-hidden', hideShell);
+    $('appMainShell').classList.toggle('app-hidden', hideShell);
+    $('appBottomNav').classList.toggle('app-hidden', hideShell);
 
     if (inRecovery && authMode !== 'recovery') {
       setAuthMode('recovery');
@@ -173,6 +175,12 @@
 
   function registerSW() {
     if ('serviceWorker' in navigator) {
+      let swReloading = false;
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        if (swReloading) return;
+        swReloading = true;
+        window.location.reload();
+      });
       navigator.serviceWorker.register('./sw.js').catch((err) => console.warn('SW kayıt hatası:', err));
     }
   }
@@ -183,7 +191,7 @@
     // Hızlı üst seçici (kompakt)
     const quickSel = $('selQuickCurrency');
     quickSel.innerHTML = Object.entries(window.CURRENCY_META)
-      .map(([code, m]) => `<option value="${code}" style="color:#000">${m.flag} ${code}</option>`)
+      .map(([code, m]) => `<option value="${code}">${m.flag} ${code}</option>`)
       .join('');
     quickSel.value = base;
 
@@ -566,7 +574,7 @@
       const sourcePillsHtml = activeRes.bySource.length > 1
         ? `<div class="global-search-breakdown">${activeRes.bySource.map((s) => {
             const amt = s.expense > 0 ? s.expense : s.income;
-            return `<span class="global-search-pill"><span class="stmt-cat-dot" style="background:${s.color};"></span>${escapeHtml(s.label)}: <strong class="num num-mask">${C.formatCompact(amt, base)}</strong> (${s.count})</span>`;
+            return `<span class="global-search-pill"><span class="stmt-cat-dot" style="background:${safeColor(s.color)};"></span>${escapeHtml(s.label)}: <strong class="num num-mask">${C.formatCompact(amt, base)}</strong> (${s.count})</span>`;
           }).join('')}</div>`
         : '';
 
@@ -769,7 +777,7 @@
         htmlParts.push(`
           <div class="month-divider">
             <span>${A.formatMonthLabel(ym, true)} (${list.length})</span>
-            <span class="num" style="color:${mSum.remainingIncome >= 0 ? 'var(--primary)' : 'var(--danger)'}">Net: ${C.formatCompact(mSum.remainingIncome, base)}</span>
+            <span class="num num-mask" style="color:${mSum.remainingIncome >= 0 ? 'var(--primary)' : 'var(--danger)'}">Net: ${C.formatCompact(mSum.remainingIncome, base)}</span>
           </div>
         `);
         list.forEach((tx) => htmlParts.push(renderTxRowHtml(tx, base, today, cardsMap)));
@@ -948,7 +956,7 @@
 
     const stackedBarHtml = sum.categories.length
       ? `<div class="stmt-stacked-bar">${sum.categories.map((c) =>
-          `<div class="stmt-stacked-seg" style="width:${Math.max(2, c.share).toFixed(1)}%; background:${c.color};" title="${escapeHtml(c.name)}: ${C.format(c.amount, tx.currency)} (%${c.share.toFixed(0)})"></div>`
+          `<div class="stmt-stacked-seg" style="width:${Math.max(2, c.share).toFixed(1)}%; background:${safeColor(c.color)};" title="${escapeHtml(c.name)}: ${C.format(c.amount, tx.currency)} (%${c.share.toFixed(0)})"></div>`
         ).join('')}</div>`
       : '';
 
@@ -959,7 +967,7 @@
         </button>
         ${sum.categories.map((c) => `
           <button type="button" class="stmt-cat-chip ${activeCat === c.name ? 'active' : ''}" data-stmt-filter-tx="${tx.id}" data-stmt-filter-cat="${escapeHtml(c.name)}">
-            <span class="stmt-cat-dot" style="background:${activeCat === c.name ? '#fff' : c.color};"></span>
+            <span class="stmt-cat-dot" style="background:${activeCat === c.name ? '#fff' : safeColor(c.color)};"></span>
             <span>${escapeHtml(c.name)}</span>
             <strong class="num num-mask">${C.formatCompact(c.amount, tx.currency)}</strong>
             <span style="opacity:.8;">%${Math.round(c.share)}</span>
@@ -1072,7 +1080,7 @@
     const tagsHtml = meta.tags.map((t) => `<span class="pill pill-tag">#${escapeHtml(t)}</span>`).join('');
 
     const cardPill = cardObj
-      ? `<span class="pill" style="border-color:${cardObj.color}; color:var(--text);">💳 ${escapeHtml(cardObj.name)}</span>`
+      ? `<span class="pill" style="border-color:${safeColor(cardObj.color)}; color:var(--text);">💳 ${escapeHtml(cardObj.name)}</span>`
       : '';
 
     const subLines = [];
@@ -1225,7 +1233,8 @@
       partialLogs: meta.partialLogs,
       statementItems: items,
       periodShift: meta.periodShift,
-      overdraftOffsets: meta.overdraftOffsets
+      overdraftOffsets: meta.overdraftOffsets,
+      overdraftDraw: meta.overdraftDraw
     });
 
     startGlobalLoading('Kalem siliniyor...');
@@ -1272,7 +1281,8 @@
           partialLogs: meta.partialLogs,
           statementItems: items,
           periodShift: meta.periodShift,
-          overdraftOffsets: meta.overdraftOffsets
+          overdraftOffsets: meta.overdraftOffsets,
+          overdraftDraw: meta.overdraftDraw
         });
 
         startGlobalLoading('Kategori güncelleniyor...');
@@ -1360,8 +1370,8 @@
     return baseLabel;
   }
 
-  function bindTxRowEvents(container) {
-    if (bulkSelectMode) {
+  function bindTxRowEvents(container, { onRefresh = null, disableBulk = false } = {}) {
+    if (bulkSelectMode && !disableBulk) {
       container.querySelectorAll('[data-bulk-id]').forEach((chk) => {
         chk.addEventListener('click', (ev) => ev.stopPropagation());
         chk.addEventListener('change', () => {
@@ -1396,6 +1406,7 @@
             ? '✓ Tahsil edildi'
             : 'Ödeme durumu güncellendi';
           showToast(formatOverdraftOffsetToast(toggleRes, txBefore ? txBefore.currency : C.getBaseCurrency(), fallbackMsg));
+          if (typeof onRefresh === 'function') onRefresh();
         } finally {
           delete btn.dataset.busy;
           stopGlobalLoading();
@@ -1502,7 +1513,7 @@
       .map((c) => `
         <div class="next-load-card-row">
           <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
-            <strong style="font-size:13px;"><span style="color:${c.color};">●</span> ${escapeHtml(c.name)}${c.last4 ? ` <small style="color:var(--text-muted);">(*${escapeHtml(c.last4)})</small>` : ''}</strong>
+            <strong style="font-size:13px;"><span style="color:${safeColor(c.color)};">●</span> ${escapeHtml(c.name)}${c.last4 ? ` <small style="color:var(--text-muted);">(*${escapeHtml(c.last4)})</small>` : ''}</strong>
             <strong class="num num-mask" style="font-size:14px; color:var(--expense-color);">≈ ${C.format(c.projectedTotal, base)}</strong>
           </div>
           <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap; font-size:11px; color:var(--text-muted); margin-top:3px;">
@@ -1588,23 +1599,23 @@
             ? `Son ödeme YARIN`
             : `Son ödemeye ${cyc.daysToDue} gün`;
       return `
-        <div class="cc-card" style="background:linear-gradient(135deg, ${card.color} 0%, #0f172a 120%);">
+        <div class="cc-card" style="background:linear-gradient(135deg, ${safeColor(card.color, '#0f172a')} 0%, #0f172a 120%);">
           <div class="cc-top">
             <div>
               <div class="cc-name">💳 ${escapeHtml(card.name)}</div>
-              <div class="cc-last4">${card.last4 ? `•••• ${escapeHtml(card.last4)} · ` : ''}Kesim: Her ayın ${card.cutoff_day}'i · Son Ödeme: ${card.due_day}'i</div>
+              <div class="cc-last4">${card.last4 ? `•••• ${escapeHtml(card.last4)} · ` : ''}Kesim: Her ayın ${Number(card.cutoff_day) || 15}'i · Son Ödeme: ${Number(card.due_day) || 25}'i</div>
             </div>
             <span class="pill" style="background:rgba(255,255,255,0.2); color:#fff; border:none;">${dueBadge}</span>
           </div>
 
           <div class="cc-grid">
             <div class="cc-stat">
-              <div class="c-lbl">Dönem Ekstresi (${cyc.cycleStart.slice(5)} – ${cyc.cycleEnd.slice(5)})</div>
-              <div class="c-val num">${C.format(cyc.payableNow, cur)}</div>
+              <div class="c-lbl">Dönem Ekstresi (${escapeHtml(cyc.cycleStart.slice(5))} – ${escapeHtml(cyc.cycleEnd.slice(5))})</div>
+              <div class="c-val num num-mask">${C.format(cyc.payableNow, cur)}</div>
             </div>
             <div class="cc-stat">
               <div class="c-lbl">Kullanılabilir Limit</div>
-              <div class="c-val num">${C.formatCompact(cyc.availableLimit, cur)} / ${C.formatCompact(cyc.limit, cur)}</div>
+              <div class="c-val num num-mask">${C.formatCompact(cyc.availableLimit, cur)} / ${C.formatCompact(cyc.limit, cur)}</div>
             </div>
           </div>
 
@@ -1612,14 +1623,14 @@
             <div class="progress-fill" style="width:${cyc.usedRatio}%; background:${cyc.usedRatio > 80 ? '#fbbf24' : '#ffffff'};"></div>
           </div>
           <div class="hero-meta" style="font-size:11px;">
-            <span>Toplam Açık Borç: ${C.format(cyc.totalUnpaidDebt, cur)} (%${cyc.usedRatio})</span>
+            <span>Toplam Açık Borç: <span class="num-mask">${C.format(cyc.totalUnpaidDebt, cur)}</span> (%${cyc.usedRatio})</span>
             <span>${cyc.cycleCount} dönem işlemi</span>
           </div>
 
           <div class="cc-actions">
-            <button type="button" class="cc-btn solid" data-pay-cycle="${card.id}" data-cycle-end="${cyc.statementDueDate}">✓ Ekstreyi Ödedim</button>
-            <button type="button" class="cc-btn" data-card-txs="${card.id}">Harcamalar</button>
-            <button type="button" class="cc-btn" data-edit-card="${card.id}">Düzenle</button>
+            <button type="button" class="cc-btn solid" data-pay-cycle="${escapeHtml(card.id)}" data-cycle-end="${escapeHtml(cyc.statementDueDate)}">✓ Ekstreyi Ödedim</button>
+            <button type="button" class="cc-btn" data-card-txs="${escapeHtml(card.id)}">Harcamalar</button>
+            <button type="button" class="cc-btn" data-edit-card="${escapeHtml(card.id)}">Düzenle</button>
           </div>
         </div>
       `;
@@ -1627,8 +1638,14 @@
 
     container.querySelectorAll('[data-pay-cycle]').forEach((btn) => {
       btn.addEventListener('click', async () => {
-        const count = await S.markCardCyclePaid(btn.dataset.payCycle, btn.dataset.cycleEnd);
-        showToast(count ? `${count} ekstre işlemi ödendi işaretlendi!` : 'Bu dönem için bekleyen kart harcaması yok.');
+        await runWithLoading('Ekstre ödemesi işleniyor...', async () => {
+          try {
+            const count = await S.markCardCyclePaid(btn.dataset.payCycle, btn.dataset.cycleEnd);
+            showToast(count ? `${count} ekstre işlemi ödendi işaretlendi!` : 'Bu dönem için bekleyen kart harcaması yok.');
+          } catch (err) {
+            alert('Ekstre ödeme hatası: ' + (err && err.message ? err.message : err));
+          }
+        }, btn);
       });
     });
 
@@ -1940,7 +1957,7 @@
         return `
           <div class="asset-row" data-edit-asset="${a.id}">
             <div style="display:flex; align-items:center; gap:10px; min-width:0; flex:1;">
-              <div class="asset-icon" style="background:${tm.color}22; color:${tm.color};">${tm.icon}</div>
+              <div class="asset-icon" style="background:${safeColor(tm.color)}22; color:${safeColor(tm.color)};">${tm.icon}</div>
               <div style="min-width:0;">
                 <div style="font-weight:800; font-size:14px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(a.name)}</div>
                 <div class="hint-text" style="margin:0;">${escapeHtml(qtyStr)}${a.notes ? ' · ' + escapeHtml(a.notes) : ''}</div>
@@ -2171,7 +2188,7 @@
       <div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:6px; font-size:12px;">
         <span>Gelir: <strong class="num" style="color:var(--income-color);">${C.format(sum.totalIncome, base)}</strong></span>
         <span>Ödenen: <strong class="num">${C.format(sum.paidExpense, base)}</strong></span>
-        <span>Dönem Neti: <strong class="num" style="color:${netAfterOd >= 0 ? 'var(--primary)' : 'var(--danger)'};">${netAfterOd >= 0 ? '+' : ''}${C.format(netAfterOd, base)}</strong></span>
+        <span>Dönem Neti: <strong class="num num-mask" style="color:${netAfterOd >= 0 ? 'var(--primary)' : 'var(--danger)'};">${netAfterOd >= 0 ? '+' : ''}${C.format(netAfterOd, base)}</strong></span>
       </div>
       ${(bal.odDebt <= 0.01 && priorOdBurden > 0.01) ? `<div class="hint-text" style="margin:5px 0 0; color:var(--primary); font-weight:700;">✅ Önceki dönemden devreden ${C.format(priorOdBurden, base)} Ek Hesap borcu gelirden düşüldü (ham dönem neti: ${sum.remainingIncome >= 0 ? '+' : ''}${C.format(sum.remainingIncome, base)}).</div>` : ''}
       ${nw.totalOverdraftDebt > 0.01 ? `<div class="hint-text" style="margin:5px 0 0; color:var(--expense-color); font-weight:700;">🔻 Aktif Ek Hesap eksi bakiyeniz: -${C.format(nw.totalOverdraftDebt, base)}</div>` : ''}
@@ -3019,7 +3036,7 @@
               <span style="font-size:10.5px; color:var(--text-muted);">${t.installment_total > 1 ? `${t.installment_index}/${t.installment_total} Taksit` : ''}${kindTag}</span>
             </div>
           </div>
-          <strong class="num" style="color:${t.type === 'income' ? 'var(--income-color)' : 'var(--expense-color)'}; white-space:nowrap; margin-top:2px;">${t.type === 'income' ? '+' : '-'}${C.format(t.amount, t.currency)}</strong>
+          <strong class="num num-mask" style="color:${t.type === 'income' ? 'var(--income-color)' : 'var(--expense-color)'}; white-space:nowrap; margin-top:2px;">${t.type === 'income' ? '+' : '-'}${C.format(t.amount, t.currency)}</strong>
         </div>
       `;
     }).join('');
@@ -3213,24 +3230,41 @@
   }
 
   // ==================== 4 HANELİ PIN KİLİDİ (PinLockController Modülü) ====================
-  PIN.setOnStateChanged(() => renderSettings());
+  PIN.setOnStateChanged(() => renderAll());
   const showPinOverlay = (mode = 'unlock') => PIN.show(mode);
   const hidePinOverlay = () => PIN.hide();
   const handlePinKeyPress = (key) => PIN.handleKeyPress(key);
 
   // ==================== 2. TAKVİM EKRANI ====================
   function renderCalendar() {
-    const [y, m] = currentYm.split('-').map(Number);
-    const firstDay = new Date(y, m - 1, 1);
-    const daysInMonth = new Date(y, m, 0).getDate();
-    const startOffset = (firstDay.getDay() + 6) % 7;
+    const pRange = A.getPeriodRange(currentYm);
     const today = S.todayISO();
+    const isCustomPeriod = pRange.startDay > 1;
+    const allCalDays = [];
+    if (isCustomPeriod) {
+      const startDt = new Date(pRange.start + 'T00:00:00');
+      const endDt = new Date(pRange.end + 'T00:00:00');
+      for (let dt = new Date(startDt); dt <= endDt; dt.setDate(dt.getDate() + 1)) {
+        const iso = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+        allCalDays.push({ iso, d: dt.getDate(), dow: dt.getDay(), m: dt.getMonth() + 1, y: dt.getFullYear() });
+      }
+    } else {
+      const [y, m] = currentYm.split('-').map(Number);
+      const daysInMonth = new Date(y, m, 0).getDate();
+      for (let d = 1; d <= daysInMonth; d++) {
+        const iso = `${currentYm}-${String(d).padStart(2, '0')}`;
+        const dt = new Date(y, m - 1, d);
+        allCalDays.push({ iso, d, dow: dt.getDay(), m, y });
+      }
+    }
+    const startOffset = allCalDays.length ? (allCalDays[0].dow + 6) % 7 : 0;
+    const inPeriod = (iso) => Boolean(iso && iso >= pRange.start && iso <= pRange.end);
 
-    if (!selectedDay.startsWith(currentYm)) {
-      selectedDay = today.startsWith(currentYm) ? today : `${currentYm}-01`;
+    if (!inPeriod(selectedDay)) {
+      selectedDay = inPeriod(today) ? today : pRange.start;
     }
 
-    const monthTxs = S.getLocalTransactions().filter((t) => A.getMonthKey(t.due_date) === currentYm);
+    const monthTxs = S.getLocalTransactions().filter((t) => inPeriod(t.due_date));
     const cards = S.getLocalCards();
     const cardsMap = {};
     cards.forEach((c) => { cardsMap[c.id] = c; });
@@ -3243,21 +3277,23 @@
 
     const cardEventsByDay = {};
     cards.forEach((c) => {
-      const cutD = Math.min(c.cutoff_day, daysInMonth);
-      const dueD = Math.min(c.due_day, daysInMonth);
-      const cutIso = `${currentYm}-${String(cutD).padStart(2, '0')}`;
-      const dueIso = `${currentYm}-${String(dueD).padStart(2, '0')}`;
-      if (!cardEventsByDay[cutIso]) cardEventsByDay[cutIso] = [];
-      cardEventsByDay[cutIso].push(`💳 ${c.name} — Hesap Kesim Günü`);
-      if (!cardEventsByDay[dueIso]) cardEventsByDay[dueIso] = [];
-      cardEventsByDay[dueIso].push(`📅 ${c.name} — Ekstre Son Ödeme Günü`);
+      allCalDays.forEach(({ iso, d }) => {
+        const maxD = new Date(Number(iso.slice(0, 4)), Number(iso.slice(5, 7)), 0).getDate();
+        if (d === Math.min(Number(c.cutoff_day) || 15, maxD)) {
+          if (!cardEventsByDay[iso]) cardEventsByDay[iso] = [];
+          cardEventsByDay[iso].push(`💳 ${c.name} — Hesap Kesim Günü`);
+        }
+        if (d === Math.min(Number(c.due_day) || 25, maxD)) {
+          if (!cardEventsByDay[iso]) cardEventsByDay[iso] = [];
+          cardEventsByDay[iso].push(`📅 ${c.name} — Ekstre Son Ödeme Günü`);
+        }
+      });
     });
 
     const cells = [];
     for (let i = 0; i < startOffset; i++) cells.push(`<div class="cal-day empty"></div>`);
 
-    for (let d = 1; d <= daysInMonth; d++) {
-      const iso = `${currentYm}-${String(d).padStart(2, '0')}`;
+    allCalDays.forEach(({ iso, d }) => {
       const list = byDate[iso] || [];
       const cEvents = cardEventsByDay[iso] || [];
       const dots = list.slice(0, 3).map((t) => {
@@ -3272,7 +3308,7 @@
           <span class="cal-dots">${dots.join('')}</span>
         </button>
       `);
-    }
+    });
 
     const grid = $('calendarGrid');
     grid.innerHTML = cells.join('');
@@ -3297,7 +3333,7 @@
       dayContainer.innerHTML = `<div class="empty-state" style="padding:16px;">Bu tarihte kayıtlı ödeme veya gelir yok.</div>`;
     } else {
       dayContainer.innerHTML = dayList.map((tx) => renderTxRowHtml(tx, C.getBaseCurrency(), today, cardsMap)).join('');
-      bindTxRowEvents(dayContainer);
+      bindTxRowEvents(dayContainer, { onRefresh: () => renderCalendar(), disableBulk: true });
     }
   }
 
@@ -3494,22 +3530,32 @@
       : `<div class="empty-state" style="padding:12px;">Bu ay gider kaydı yok.</div>`;
 
     // 4) Bugünün Parasıyla Alım Gücü
-    const inf = parseFloat($('inpAnalysisInflation').value) || 0;
-    const ppRows = A.getPurchasingPowerAnalysis(txs, inf, base, excludeCard);
-    $('tblPurchasingPower').innerHTML = ppRows.map((r) => `
-      <tr>
-        <td><strong>${r.label}</strong></td>
-        <td class="num">${C.formatCompact(r.nominalExpense, base)}</td>
-        <td class="num" style="font-weight:700; color:var(--danger);">${C.formatCompact(r.realExpense, base)}</td>
-        <td class="num" style="color:var(--primary);">${C.formatCompact(r.realIncome, base)}</td>
-      </tr>
-    `).join('');
+    renderPurchasingPowerTableOnly(txs, base, excludeCard);
 
     // 5) Abonelik & Zam Dedektörü
     renderSubscriptionsDetectorSection(rawTxs, base);
 
     // 6) Yıllık Finans Karnesi (12 Aylık Özet + Etiket Maliyetleri)
     renderAnnualReportSection(txs, base, excludeCard, analyticsDateMode);
+  }
+
+  function renderPurchasingPowerTableOnly(preTxs = null, preBase = null, preExcludeCard = null) {
+    const tbl = $('tblPurchasingPower');
+    if (!tbl) return;
+    const settings = S.getSettings();
+    const excludeCard = preExcludeCard !== null ? preExcludeCard : Boolean(settings.excludeCardInAnalytics);
+    const base = preBase || C.getBaseCurrency();
+    const txs = preTxs || A.buildAnalyticsTransactions(S.getLocalTransactions(), settings.analyticsDateMode || 'spend');
+    const inf = parseFloat($('inpAnalysisInflation')?.value) || 0;
+    const ppRows = A.getPurchasingPowerAnalysis(txs, inf, base, excludeCard, currentYm);
+    tbl.innerHTML = ppRows.map((r) => `
+      <tr>
+        <td><strong>${escapeHtml(r.label)}</strong></td>
+        <td class="num num-mask">${C.formatCompact(r.nominalExpense, base)}</td>
+        <td class="num num-mask" style="font-weight:700; color:var(--danger);">${C.formatCompact(r.realExpense, base)}</td>
+        <td class="num num-mask" style="color:var(--primary);">${C.formatCompact(r.realIncome, base)}</td>
+      </tr>
+    `).join('');
   }
 
   function renderSubscriptionsDetectorSection(rawTxs, base) {
@@ -3606,10 +3652,10 @@
         ${visibleCats.map((c) => `
           <div class="cat-row" style="padding:6px 0;">
             <div class="cat-row-top" style="font-size:12.5px;">
-              <span><span style="color:${c.color}">●</span> <strong>${escapeHtml(c.name)}</strong> <small style="color:var(--text-muted)">(%${c.share.toFixed(1)} · ort. ${C.formatCompact(c.monthlyAvg, base)}/ay)</small></span>
+              <span><span style="color:${safeColor(c.color)}">●</span> <strong>${escapeHtml(c.name)}</strong> <small style="color:var(--text-muted)">(%${c.share.toFixed(1)} · ort. ${C.formatCompact(c.monthlyAvg, base)}/ay)</small></span>
               <strong class="num num-mask">${C.format(c.amount, base)}</strong>
             </div>
-            <div class="cat-bar-bg"><div class="cat-bar-fg" style="width:${c.share}%; background:${c.color}"></div></div>
+            <div class="cat-bar-bg"><div class="cat-bar-fg" style="width:${c.share}%; background:${safeColor(c.color)}"></div></div>
           </div>
         `).join('')}
       `
@@ -3941,7 +3987,7 @@
           ? `<span class="pill pill-warning">Aktif Adım (${s.done}/${s.total})</span>`
           : `<span class="pill">${s.done}/${s.total}</span>`;
       return `
-        <div class="roadmap-step-card" style="border-left-color:${s.color};">
+        <div class="roadmap-step-card" style="border-left-color:${safeColor(s.color)};">
           <div class="card-title" style="margin-bottom:4px;">
             <span>${s.icon} Adım ${s.step}: ${escapeHtml(s.title)}</span>
             ${badge}
@@ -3983,7 +4029,7 @@
 
     const selectedPts = quizAnswers[q.id];
     $('quizBody').innerHTML = `
-      <div style="margin-bottom:8px;"><span class="pill" style="border-color:${catMeta.color}; color:${catMeta.color};">${escapeHtml(catMeta.name)}</span></div>
+      <div style="margin-bottom:8px;"><span class="pill" style="border-color:${safeColor(catMeta.color)}; color:${safeColor(catMeta.color)};">${escapeHtml(catMeta.name)}</span></div>
       <div style="font-size:15.5px; font-weight:800; margin-bottom:14px; line-height:1.4;">${escapeHtml(q.text)}</div>
       <div>
         ${q.options.map((opt) => `
@@ -4739,9 +4785,17 @@
 
   // ==================== OLAY DİNLEYİCİLERİ ====================
   function bindEvents() {
+    const clearBulkSelection = () => {
+      bulkSelectedIds.clear();
+    };
+    let searchDebounceTimer = null;
+
     // Alt menü geçişleri
     document.querySelectorAll('.nav-item').forEach((btn) => {
-      btn.addEventListener('click', () => switchView(btn.dataset.view));
+      btn.addEventListener('click', () => {
+        clearBulkSelection();
+        switchView(btn.dataset.view);
+      });
     });
 
     // Çoklu grup seçici
@@ -4760,10 +4814,11 @@
     });
 
     // Ay değiştirme
-    $('btnPrevMonth').addEventListener('click', () => { currentYm = A.shiftMonthKey(currentYm, -1); renderAll(); });
-    $('btnNextMonth').addEventListener('click', () => { currentYm = A.shiftMonthKey(currentYm, 1); renderAll(); });
+    $('btnPrevMonth').addEventListener('click', () => { currentYm = A.shiftMonthKey(currentYm, -1); clearBulkSelection(); renderAll(); });
+    $('btnNextMonth').addEventListener('click', () => { currentYm = A.shiftMonthKey(currentYm, 1); clearBulkSelection(); renderAll(); });
     $('lblCurrentMonth').addEventListener('click', () => {
       currentYm = A.getCurrentPeriodYm();
+      clearBulkSelection();
       renderAll();
       showToast('Güncel döneme dönüldü');
     });
@@ -4787,6 +4842,7 @@
     document.querySelectorAll('#homeSubTabControl .seg-btn').forEach((b) => {
       b.addEventListener('click', () => {
         homeSubTab = b.dataset.hometab;
+        clearBulkSelection();
         syncHomeSubTabs();
         renderHome();
       });
@@ -4796,6 +4852,7 @@
     document.querySelectorAll('#txScopeControl .seg-btn').forEach((b) => {
       b.addEventListener('click', () => {
         txScope = b.dataset.scope;
+        clearBulkSelection();
         syncTxScopeButtons();
         renderHome();
       });
@@ -4809,6 +4866,7 @@
     document.querySelectorAll('#homeFilters .chip').forEach((ch) => {
       ch.addEventListener('click', () => {
         activeFilter = ch.dataset.filter;
+        clearBulkSelection();
         updateFilterChips();
         renderHome();
       });
@@ -4816,7 +4874,11 @@
 
     $('txtSearch').addEventListener('input', (e) => {
       searchQuery = e.target.value;
-      renderHome();
+      if (searchDebounceTimer) clearTimeout(searchDebounceTimer);
+      searchDebounceTimer = setTimeout(() => {
+        searchDebounceTimer = null;
+        renderHome();
+      }, 180);
     });
 
     // Modal kapatma (çarpı butonu, arka plan, ESC tuşu ve mobilde başlıktan aşağı kaydırarak kapatma)
@@ -5010,14 +5072,19 @@
         partialLogs: meta.partialLogs,
         statementItems: items,
         periodShift: meta.periodShift,
-        overdraftOffsets: meta.overdraftOffsets
+        overdraftOffsets: meta.overdraftOffsets,
+        overdraftDraw: meta.overdraftDraw
       });
 
       await runWithLoading('Kaydediliyor...', async () => {
-        await S.updateTransaction(txId, { amount: nextParentAmount, notes: nextNotes });
-        $('stmtItemModal').classList.remove('open');
-        expandedStatementIds.add(txId);
-        showToast(toastMsg);
+        try {
+          await S.updateTransaction(txId, { amount: nextParentAmount, notes: nextNotes });
+          $('stmtItemModal').classList.remove('open');
+          expandedStatementIds.add(txId);
+          showToast(toastMsg);
+        } catch (err) {
+          alert('Ekstre kalemi kaydetme hatası: ' + (err && err.message ? err.message : err));
+        }
       }, $('btnSaveStmtItem'));
     });
 
@@ -5153,7 +5220,9 @@
           const autoOffsetChecked = Boolean($('txIncomeAutoOffsetOd')?.checked);
           const preferredOdId = $('txIncomeOverdraftTarget')?.value || '__ALL__';
           let nextOffsets = existingMeta ? (existingMeta.overdraftOffsets || []) : [];
+          let nextOdDraw = existingMeta ? (existingMeta.overdraftDraw || null) : null;
           let odToastPayload = null;
+          const rollbackActions = [];
 
           if (!id) {
             if (modalTxType === 'income' && isPaidNow && safeAmt > 0 && autoOffsetChecked && X.getOverdraftAccounts().some((o) => Number(o.quantity) > 0.005)) {
@@ -5161,20 +5230,30 @@
               if (odApplyRes.appliedOffsets.length > 0) {
                 nextOffsets = odApplyRes.appliedOffsets;
                 odToastPayload = { overdraftResult: odApplyRes };
+                rollbackActions.push(() => X.reverseOverdraftOffsets(odApplyRes.appliedOffsets));
               }
             }
           } else if (existing) {
             const prevOffsets = existingMeta ? (existingMeta.overdraftOffsets || []) : [];
+            const isPartialIncomeUnchanged = modalTxType === 'income' && !isPaidNow && prevPaid > 0.005 && prevOffsets.length > 0;
             if (prevOffsets.length > 0) {
-              if (!isPaidNow || modalTxType !== 'income') {
+              if (modalTxType !== 'income' || (!isPaidNow && !isPartialIncomeUnchanged)) {
                 X.reverseOverdraftOffsets(prevOffsets, existing.group_id);
                 nextOffsets = [];
                 odToastPayload = { reversedOffsets: prevOffsets };
+                rollbackActions.push(() => prevOffsets.forEach((off) => X.adjustOverdraftBalance(off.assetId, -Number(off.amount || 0), existing.group_id)));
+              } else if (isPartialIncomeUnchanged) {
+                // Kısmi tahsil edilmiş gelirde ilgisiz alan düzenlemesinde mevcut mahsupları koru
+                nextOffsets = prevOffsets;
               } else if (Math.abs(safeAmt - Number(existing.amount || 0)) > 0.005 || txCur !== existing.currency) {
                 X.reverseOverdraftOffsets(prevOffsets, existing.group_id);
                 const reRes = X.applyIncomeToOverdrafts(safeAmt, txCur, { gid: existing.group_id });
                 nextOffsets = reRes.appliedOffsets;
                 odToastPayload = { overdraftResult: reRes };
+                rollbackActions.push(() => {
+                  if (reRes.appliedOffsets.length) X.reverseOverdraftOffsets(reRes.appliedOffsets, existing.group_id);
+                  prevOffsets.forEach((off) => X.adjustOverdraftBalance(off.assetId, -Number(off.amount || 0), existing.group_id));
+                });
               } else {
                 nextOffsets = prevOffsets;
               }
@@ -5185,6 +5264,7 @@
                 if (odApplyRes.appliedOffsets.length > 0) {
                   nextOffsets = odApplyRes.appliedOffsets;
                   odToastPayload = { overdraftResult: odApplyRes };
+                  rollbackActions.push(() => X.reverseOverdraftOffsets(odApplyRes.appliedOffsets, existing.group_id));
                 }
               }
             }
@@ -5202,12 +5282,34 @@
           const extendFutureChecked = Boolean(id && isPending && $('txPendingExtendWrap').style.display !== 'none' && $('txPendingExtendFuture').checked);
           const customExtendMonths = Math.min(60, Math.max(1, parseInt($('txPendingExtendMonths').value, 10) || 11));
 
-          // Bugünkü/geçmiş tekil Ek Hesap giderini doğrudan Ek Hesaba ekliyorsak çift sayımı önlemek için ödendi işaretle
+          // Bugünkü/geçmiş tekil Ek Hesap giderini doğrudan Ek Hesaba ekliyorsak çift sayımı önlemek için ödendi işaretle ve [OdCekim:...] kaydet
           const selectedExpOdId = (!id && modalTxType === 'expense' && txMethodVal === 'overdraft' && $('txOverdraftAutoAdd')?.checked)
             ? ($('txOverdraftId')?.value || '')
             : '';
           if (selectedExpOdId && safeAmt > 0 && !isCreatingSeries && txDateVal <= S.todayISO()) {
             isPaidNow = true;
+          }
+          if (!id && selectedExpOdId && safeAmt > 0 && isPaidNow) {
+            const odObj = X.getOverdraftAccounts().find((o) => o.id === selectedExpOdId);
+            const odCur = (odObj && odObj.currency) || C.getBaseCurrency();
+            const odAmt = txCur === odCur ? safeAmt : C.convert(safeAmt, txCur, odCur);
+            nextOdDraw = { assetId: selectedExpOdId, amount: Number(odAmt.toFixed(2)), currency: odCur };
+          } else if (id && existing && existingMeta && existingMeta.overdraftDraw && existingMeta.overdraftDraw.assetId) {
+            const prevDraw = existingMeta.overdraftDraw;
+            if (modalTxType !== 'expense' || txMethodVal !== 'overdraft' || !isPaidNow || safeAmt <= 0.005) {
+              X.adjustOverdraftBalance(prevDraw.assetId, -Number(prevDraw.amount || 0), existing.group_id);
+              rollbackActions.push(() => X.adjustOverdraftBalance(prevDraw.assetId, Number(prevDraw.amount || 0), existing.group_id));
+              nextOdDraw = null;
+            } else if (Math.abs(safeAmt - Number(existing.amount || 0)) > 0.005 || txCur !== existing.currency) {
+              const odCur = prevDraw.currency || C.getBaseCurrency();
+              const newOdAmt = txCur === odCur ? safeAmt : C.convert(safeAmt, txCur, odCur);
+              const deltaOd = Number((newOdAmt - Number(prevDraw.amount || 0)).toFixed(2));
+              if (Math.abs(deltaOd) > 0.005) {
+                X.adjustOverdraftBalance(prevDraw.assetId, deltaOd, existing.group_id);
+                rollbackActions.push(() => X.adjustOverdraftBalance(prevDraw.assetId, -deltaOd, existing.group_id));
+              }
+              nextOdDraw = { assetId: prevDraw.assetId, amount: Number(newOdAmt.toFixed(2)), currency: odCur };
+            }
           }
 
           const pendingFutureOnly = isPending && safeAmt > 0 && (isCreatingSeries || extendFutureChecked);
@@ -5221,7 +5323,8 @@
             partialLogs: isPaidNow ? [] : prevLogs,
             statementItems: existingMeta ? existingMeta.statementItems : [],
             periodShift: periodShiftVal,
-            overdraftOffsets: nextOffsets
+            overdraftOffsets: nextOffsets,
+            overdraftDraw: nextOdDraw
           });
 
           const payload = {
@@ -5243,7 +5346,12 @@
 
           if (id) {
             const scope = $('txSeriesId').value ? $('txEditScope').value : 'single';
-            await S.updateTransaction(id, payload, scope);
+            try {
+              await S.updateTransaction(id, payload, scope);
+            } catch (saveErr) {
+              rollbackActions.reverse().forEach((fn) => { try { fn(); } catch (_) {} });
+              throw saveErr;
+            }
             if (extendFutureChecked) {
               updateGlobalLoading(72, `Sonraki ${customExtendMonths} ay ekleniyor...`);
               const added = await S.extendSeriesWithPending(id, customExtendMonths);
@@ -5252,13 +5360,16 @@
               showToast(odToastPayload ? formatOverdraftOffsetToast(odToastPayload, txCur, 'Kayıt güncellendi') : 'Kayıt güncellendi');
             }
           } else {
-            const created = await S.addTransaction(payload);
-            const appliedExpOd = Boolean(selectedExpOdId && safeAmt > 0 && isPaidNow);
+            let created;
+            try {
+              created = await S.addTransaction(payload);
+            } catch (addErr) {
+              rollbackActions.reverse().forEach((fn) => { try { fn(); } catch (_) {} });
+              throw addErr;
+            }
+            const appliedExpOd = Boolean(nextOdDraw && selectedExpOdId && safeAmt > 0 && isPaidNow);
             if (appliedExpOd) {
-              const odObj = X.getOverdraftAccounts().find((o) => o.id === selectedExpOdId);
-              const odCur = (odObj && odObj.currency) || C.getBaseCurrency();
-              const odAmt = payload.currency === odCur ? safeAmt : C.convert(safeAmt, payload.currency, odCur);
-              X.adjustOverdraftBalance(selectedExpOdId, odAmt);
+              X.adjustOverdraftBalance(nextOdDraw.assetId, nextOdDraw.amount);
             }
             if (created.length > 1 && isPending) {
               showToast(odToastPayload
@@ -5285,9 +5396,13 @@
       const scope = hasSeries ? $('txEditScope').value : 'single';
       if (!confirm(scope === 'future' ? 'Bu ve sonraki tüm bağlı kayıtlar silinsin mi?' : 'Bu kayıt silinsin mi?')) return;
       await runWithLoading('Siliniyor...', async () => {
-        await S.deleteTransaction(id, scope);
-        $('txModal').classList.remove('open');
-        showToast('Kayıt silindi');
+        try {
+          await S.deleteTransaction(id, scope);
+          $('txModal').classList.remove('open');
+          showToast('Kayıt silindi');
+        } catch (err) {
+          alert('Silme hatası: ' + (err && err.message ? err.message : err));
+        }
       }, $('btnDeleteTx'));
     });
 
@@ -5296,31 +5411,44 @@
       e.preventDefault();
       const btn = $('cardForm').querySelector('button[type="submit"]');
       await runWithLoading('Kart kaydediliyor...', async () => {
-        await S.saveCard({
-          id: $('cardId').value || null,
-          name: $('cardName').value,
-          last4: $('cardLast4').value,
-          credit_limit: $('cardLimit').value,
-          currency: $('cardCurrency').value,
-          cutoff_day: $('cardCutoff').value,
-          due_day: $('cardDue').value,
-          color: $('cardColor').value
-        });
-        $('cardModal').classList.remove('open');
-        showToast('Kredi kartı kaydedildi');
+        try {
+          await S.saveCard({
+            id: $('cardId').value || null,
+            name: $('cardName').value,
+            last4: $('cardLast4').value,
+            credit_limit: $('cardLimit').value,
+            currency: $('cardCurrency').value,
+            cutoff_day: $('cardCutoff').value,
+            due_day: $('cardDue').value,
+            color: $('cardColor').value
+          });
+          $('cardModal').classList.remove('open');
+          showToast('Kredi kartı kaydedildi');
+        } catch (err) {
+          alert('Kart kaydetme hatası: ' + (err && err.message ? err.message : err));
+        }
       }, btn);
     });
 
     $('btnDeleteCard').addEventListener('click', async () => {
       const id = $('cardId').value;
       if (!id || !confirm('Bu kredi kartı silinsin mi? (Bağlı harcamalar silinmez)')) return;
-      await S.deleteCard(id);
-      $('cardModal').classList.remove('open');
-      showToast('Kart silindi');
+      await runWithLoading('Kart siliniyor...', async () => {
+        try {
+          await S.deleteCard(id);
+          $('cardModal').classList.remove('open');
+          showToast('Kart silindi');
+        } catch (err) {
+          alert('Kart silme hatası: ' + (err && err.message ? err.message : err));
+        }
+      }, $('btnDeleteCard'));
     });
 
-    // Analiz enflasyon
-    $('inpAnalysisInflation').addEventListener('input', () => renderAnalytics());
+    // Analiz enflasyon (sadece alım gücü tablosunu güncelle)
+    $('inpAnalysisInflation').addEventListener('input', () => {
+      if (typeof renderPurchasingPowerTableOnly === 'function') renderPurchasingPowerTableOnly();
+      else renderAnalytics();
+    });
 
     // Birikim hedefi formu
     $('btnOpenGoalModal').addEventListener('click', () => openGoalModal());
@@ -5340,38 +5468,51 @@
 
     $('goalForm').addEventListener('submit', async (e) => {
       e.preventDefault();
-      const saved = await S.saveGoal({
-        id: $('goalId').value || null,
-        title: $('goalTitle').value,
-        target_amount: $('goalTarget').value,
-        currency: $('goalCurrency').value,
-        current_amount: $('goalCurrent').value,
-        monthly_contribution: $('goalMonthly').value,
-        annual_inflation: $('goalInflation').value,
-        annual_return: $('goalReturn').value,
-        start_date: $('goalStartDate').value
-      });
-      const plan = A.calculateSavingsPlan(saved);
-      S.addSavingsHistory({
-        title: saved.title,
-        target_amount: saved.target_amount,
-        current_amount: saved.current_amount,
-        monthly_contribution: saved.monthly_contribution,
-        currency: saved.currency,
-        annual_inflation: saved.annual_inflation,
-        annual_return: saved.annual_return,
-        start_date: saved.start_date,
-        targetDateText: plan.targetDateText
-      });
-      $('goalModal').classList.remove('open');
-      showToast(`Birikim planı kaydedildi (${plan.targetDateText})`);
+      const btn = $('goalForm').querySelector('button[type="submit"]');
+      await runWithLoading('Birikim planı kaydediliyor...', async () => {
+        try {
+          const saved = await S.saveGoal({
+            id: $('goalId').value || null,
+            title: $('goalTitle').value,
+            target_amount: $('goalTarget').value,
+            currency: $('goalCurrency').value,
+            current_amount: $('goalCurrent').value,
+            monthly_contribution: $('goalMonthly').value,
+            annual_inflation: $('goalInflation').value,
+            annual_return: $('goalReturn').value,
+            start_date: $('goalStartDate').value
+          });
+          const plan = A.calculateSavingsPlan(saved);
+          S.addSavingsHistory({
+            title: saved.title,
+            target_amount: saved.target_amount,
+            current_amount: saved.current_amount,
+            monthly_contribution: saved.monthly_contribution,
+            currency: saved.currency,
+            annual_inflation: saved.annual_inflation,
+            annual_return: saved.annual_return,
+            start_date: saved.start_date,
+            targetDateText: plan.targetDateText
+          });
+          $('goalModal').classList.remove('open');
+          showToast(`Birikim planı kaydedildi (${plan.targetDateText})`);
+        } catch (err) {
+          alert('Birikim planı kaydetme hatası: ' + (err && err.message ? err.message : err));
+        }
+      }, btn);
     });
     $('btnDeleteGoal').addEventListener('click', async () => {
       const id = $('goalId').value;
       if (!id || !confirm('Bu birikim hedefi silinsin mi?')) return;
-      await S.deleteGoal(id);
-      $('goalModal').classList.remove('open');
-      showToast('Hedef silindi');
+      await runWithLoading('Hedef siliniyor...', async () => {
+        try {
+          await S.deleteGoal(id);
+          $('goalModal').classList.remove('open');
+          showToast('Hedef silindi');
+        } catch (err) {
+          alert('Hedef silme hatası: ' + (err && err.message ? err.message : err));
+        }
+      }, $('btnDeleteGoal'));
     });
 
     // Tam Ekran Giriş, Kayıt & Şifremi Unuttum
@@ -5419,8 +5560,8 @@
           if (res.session) {
             showToast('Hesap oluşturuldu, hoş geldiniz!');
           } else {
-            showAuthMsg('Kayıt başarılı! E-posta doğrulaması açıksa e-postanızı onaylayıp giriş yapın.', 'success');
             setAuthMode('login');
+            showAuthMsg('Kayıt başarılı! E-posta doğrulaması açıksa e-postanızı onaylayıp giriş yapın.', 'success');
           }
         } else if (authMode === 'reset') {
           await S.resetPassword(email);
@@ -5452,10 +5593,18 @@
     });
 
     // Hesap & Ortak Bütçe
-    $('btnCopyInvite').addEventListener('click', () => {
+    $('btnCopyInvite').addEventListener('click', async () => {
       const code = $('lblInviteCode').textContent;
-      if (navigator.clipboard) navigator.clipboard.writeText(code);
-      showToast(`Davet kodu kopyalandı: ${code}`);
+      try {
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+          await navigator.clipboard.writeText(code);
+          showToast(`Davet kodu kopyalandı: ${code}`);
+        } else {
+          throw new Error('Clipboard unavailable');
+        }
+      } catch (err) {
+        showToast(`Davet kodu: ${code}`);
+      }
     });
 
     $('btnJoinGroup').addEventListener('click', async () => {
@@ -5474,8 +5623,12 @@
 
     $('btnPullCloud').addEventListener('click', async () => {
       await runWithLoading('Buluttan yenileniyor...', async () => {
-        await S.pullFromCloud();
-        showToast('Veriler buluttan yenilendi');
+        try {
+          await S.pullFromCloud();
+          showToast('Veriler buluttan yenilendi');
+        } catch (err) {
+          alert('Yenileme hatası: ' + (err && err.message ? err.message : err));
+        }
       }, $('btnPullCloud'));
     });
 
@@ -5486,21 +5639,39 @@
       showToast('Oturum kapatıldı');
     });
 
-    // 20+ Kur arama & kaydetme
+    // 20+ Kur arama & kaydetme (kaydedilmemiş kur değişikliklerini arama sırasında koru)
+    const unsavedManualRates = {};
+    $('ratesListBox').addEventListener('input', (e) => {
+      const inp = e.target.closest('[data-rate-code]');
+      if (inp) unsavedManualRates[inp.dataset.rateCode] = inp.value;
+    });
     $('txtCurrencySearch').addEventListener('input', (e) => {
+      $('ratesListBox').querySelectorAll('[data-rate-code]').forEach((inp) => {
+        unsavedManualRates[inp.dataset.rateCode] = inp.value;
+      });
       currencySearchQuery = e.target.value;
       renderCurrencyRatesList();
+      $('ratesListBox').querySelectorAll('[data-rate-code]').forEach((inp) => {
+        if (unsavedManualRates[inp.dataset.rateCode] !== undefined) {
+          inp.value = unsavedManualRates[inp.dataset.rateCode];
+        }
+      });
     });
 
     $('btnRefreshRates').addEventListener('click', async () => {
       const res = await C.fetchLiveRates();
+      Object.keys(unsavedManualRates).forEach((k) => delete unsavedManualRates[k]);
       renderAll();
       showToast(res.ok ? 'Anlık döviz ve altın kurları güncellendi' : 'Kur güncellenemedi (çevrimdışı)');
     });
 
     $('btnSaveManualRates').addEventListener('click', () => {
       $('ratesListBox').querySelectorAll('[data-rate-code]').forEach((inp) => {
-        C.setManualRate(inp.dataset.rateCode, inp.value);
+        unsavedManualRates[inp.dataset.rateCode] = inp.value;
+      });
+      Object.entries(unsavedManualRates).forEach(([code, val]) => {
+        C.setManualRate(code, val);
+        delete unsavedManualRates[code];
       });
       renderAll();
       showToast('Kurlar kaydedildi');
@@ -5617,15 +5788,21 @@
       const subs = $('catMgrSubs').value.split(',').map((s) => s.trim()).filter(Boolean);
       const color = $('catMgrColor').value || '#10b981';
 
-      if (editId) {
-        await S.updateCategory(catMgrType, editId, isCustom, { name, subs, color });
-        showToast(`"${name}" kategorisi güncellendi`);
-      } else {
-        await S.addCustomCategory(catMgrType, name, subs, color);
-        showToast(`"${name}" kategorisi eklendi`);
-      }
-      resetCatMgrForm();
-      renderCategoryManagerList();
+      await runWithLoading('Kategori kaydediliyor...', async () => {
+        try {
+          if (editId) {
+            await S.updateCategory(catMgrType, editId, isCustom, { name, subs, color });
+            showToast(`"${name}" kategorisi güncellendi`);
+          } else {
+            await S.addCustomCategory(catMgrType, name, subs, color);
+            showToast(`"${name}" kategorisi eklendi`);
+          }
+          resetCatMgrForm();
+          renderCategoryManagerList();
+        } catch (err) {
+          alert('Kategori kaydetme hatası: ' + (err && err.message ? err.message : err));
+        }
+      }, $('btnCatMgrSave'));
     });
     $('btnResetDefaultCats').addEventListener('click', () => {
       if (!confirm('Varsayılan gelir/gider kategorileri ilk haline sıfırlansın mı?')) return;
@@ -5668,17 +5845,19 @@
     const shellEl = $('appMainShell');
     shellEl.addEventListener('touchstart', (e) => {
       if (!e.touches || e.touches.length !== 1) return;
-      touchIgnore = Boolean(e.target.closest('.filter-bar, input, select, textarea, canvas, svg'));
+      touchIgnore = Boolean(e.target.closest('.filter-bar, .filter-chips, .tag-filter-bar, input, select, textarea, canvas, svg'));
       touchStartX = e.touches[0].clientX;
       touchStartY = e.touches[0].clientY;
     }, { passive: true });
     shellEl.addEventListener('touchend', (e) => {
       if (touchIgnore || !e.changedTouches || !e.changedTouches.length) return;
+      if (activeView === 'home' && (homeSubTab !== 'tx' || txScope !== 'month')) return;
       if (activeView !== 'home' && activeView !== 'calendar') return;
       const dx = e.changedTouches[0].clientX - touchStartX;
       const dy = e.changedTouches[0].clientY - touchStartY;
       if (Math.abs(dx) > 68 && Math.abs(dx) > Math.abs(dy) * 1.45) {
         currentYm = A.shiftMonthKey(currentYm, dx < 0 ? 1 : -1);
+        bulkSelectedIds.clear();
         renderAll();
         showToast(A.getPeriodRange(currentYm).shortLabel);
       }
@@ -5730,84 +5909,134 @@
 
     $('btnBulkMarkPaid').addEventListener('click', async () => {
       if (!bulkSelectedIds.size) return showToast('Önce kayıt seçin');
-      const all = S.getLocalTransactions();
-      const patches = Array.from(bulkSelectedIds).map((id) => {
-        const tx = all.find((t) => t.id === id);
-        if (!tx) return null;
-        const meta = M.parse(tx);
-        let nextOffsets = meta.overdraftOffsets || [];
-        if (tx.type === 'income' && !tx.is_paid) {
-          const hasPriorFullOffset = meta.paidAmount <= 0.005 && nextOffsets.length > 0;
-          if (!hasPriorFullOffset) {
-            const remAmt = Math.max(0, Number((Number(tx.amount || 0) - meta.paidAmount).toFixed(2)));
-            if (remAmt > 0.005) {
-              const odRes = X.applyIncomeToOverdrafts(remAmt, tx.currency, { gid: tx.group_id });
-              nextOffsets = M.mergeOverdraftOffsets(nextOffsets, odRes.appliedOffsets);
+      await runWithLoading('Kayıtlar güncelleniyor...', async () => {
+        try {
+          const all = S.getLocalTransactions();
+          const patches = Array.from(bulkSelectedIds).map((id) => {
+            const tx = all.find((t) => t.id === id);
+            if (!tx) return null;
+            const meta = M.parse(tx);
+            let nextOffsets = meta.overdraftOffsets || [];
+            if (tx.type === 'income' && !tx.is_paid) {
+              const hasPriorFullOffset = meta.paidAmount <= 0.005 && nextOffsets.length > 0;
+              if (!hasPriorFullOffset) {
+                const remAmt = Math.max(0, Number((Number(tx.amount || 0) - meta.paidAmount).toFixed(2)));
+                if (remAmt > 0.005) {
+                  const odRes = X.applyIncomeToOverdrafts(remAmt, tx.currency, { gid: tx.group_id });
+                  nextOffsets = M.mergeOverdraftOffsets(nextOffsets, odRes.appliedOffsets);
+                }
+              }
             }
-          }
+            const notes = M.compose({
+              cleanNotes: meta.cleanNotes,
+              tags: meta.tags,
+              isPendingAmount: false,
+              paidAmount: 0,
+              partialLogs: [],
+              statementItems: meta.statementItems,
+              periodShift: meta.periodShift,
+              overdraftOffsets: nextOffsets,
+              overdraftDraw: meta.overdraftDraw
+            });
+            return { id, is_paid: true, notes };
+          }).filter(Boolean);
+          const cnt = await S.batchUpdateTransactions(patches);
+          bulkSelectedIds.clear();
+          bulkSelectMode = false;
+          showToast(`${cnt} kayıt ödendi işaretlendi`);
+        } catch (err) {
+          alert('Toplu güncelleme hatası: ' + (err && err.message ? err.message : err));
         }
-        const notes = M.compose({ cleanNotes: meta.cleanNotes, tags: meta.tags, isPendingAmount: false, paidAmount: 0, partialLogs: [], statementItems: meta.statementItems, periodShift: meta.periodShift, overdraftOffsets: nextOffsets });
-        return { id, is_paid: true, notes };
-      }).filter(Boolean);
-      const cnt = await S.batchUpdateTransactions(patches);
-      bulkSelectedIds.clear();
-      bulkSelectMode = false;
-      showToast(`${cnt} kayıt ödendi işaretlendi`);
+      }, $('btnBulkMarkPaid'));
     });
 
     $('btnBulkMarkUnpaid').addEventListener('click', async () => {
       if (!bulkSelectedIds.size) return showToast('Önce kayıt seçin');
-      const all = S.getLocalTransactions();
-      const patches = Array.from(bulkSelectedIds).map((id) => {
-        const tx = all.find((t) => t.id === id);
-        if (!tx) return { id, is_paid: false };
-        const meta = M.parse(tx);
-        if (tx.is_paid && meta.overdraftOffsets && meta.overdraftOffsets.length > 0) {
-          X.reverseOverdraftOffsets(meta.overdraftOffsets, tx.group_id);
-          const notes = M.compose({ cleanNotes: meta.cleanNotes, tags: meta.tags, isPendingAmount: meta.isPendingAmount, paidAmount: 0, partialLogs: [], statementItems: meta.statementItems, periodShift: meta.periodShift, overdraftOffsets: [] });
-          return { id, is_paid: false, notes };
+      await runWithLoading('Kayıtlar güncelleniyor...', async () => {
+        try {
+          const all = S.getLocalTransactions();
+          const patches = Array.from(bulkSelectedIds).map((id) => {
+            const tx = all.find((t) => t.id === id);
+            if (!tx) return { id, is_paid: false };
+            const meta = M.parse(tx);
+            if (meta.overdraftOffsets && meta.overdraftOffsets.length > 0 && (tx.is_paid || meta.paidAmount > 0.005)) {
+              X.reverseOverdraftOffsets(meta.overdraftOffsets, tx.group_id);
+              const notes = M.compose({
+                cleanNotes: meta.cleanNotes,
+                tags: meta.tags,
+                isPendingAmount: meta.isPendingAmount,
+                paidAmount: 0,
+                partialLogs: [],
+                statementItems: meta.statementItems,
+                periodShift: meta.periodShift,
+                overdraftOffsets: [],
+                overdraftDraw: meta.overdraftDraw
+              });
+              return { id, is_paid: false, notes };
+            }
+            return { id, is_paid: false };
+          });
+          const cnt = await S.batchUpdateTransactions(patches);
+          bulkSelectedIds.clear();
+          bulkSelectMode = false;
+          showToast(`${cnt} kayıt bekliyor durumuna alındı`);
+        } catch (err) {
+          alert('Toplu güncelleme hatası: ' + (err && err.message ? err.message : err));
         }
-        return { id, is_paid: false };
-      });
-      const cnt = await S.batchUpdateTransactions(patches);
-      bulkSelectedIds.clear();
-      bulkSelectMode = false;
-      showToast(`${cnt} kayıt bekliyor durumuna alındı`);
+      }, $('btnBulkMarkUnpaid'));
     });
 
     $('btnBulkShift7').addEventListener('click', async () => {
       if (!bulkSelectedIds.size) return showToast('Önce kayıt seçin');
-      const all = S.getLocalTransactions();
-      const patches = Array.from(bulkSelectedIds).map((id) => {
-        const tx = all.find((t) => t.id === id);
-        return tx ? { id, due_date: shiftIsoDays(tx.due_date, 7) } : null;
-      }).filter(Boolean);
-      const cnt = await S.batchUpdateTransactions(patches);
-      bulkSelectedIds.clear();
-      bulkSelectMode = false;
-      showToast(`${cnt} kayıt +7 gün ötelendi`);
+      await runWithLoading('Tarihler öteleniyor...', async () => {
+        try {
+          const all = S.getLocalTransactions();
+          const patches = Array.from(bulkSelectedIds).map((id) => {
+            const tx = all.find((t) => t.id === id);
+            return tx ? { id, due_date: shiftIsoDays(tx.due_date, 7) } : null;
+          }).filter(Boolean);
+          const cnt = await S.batchUpdateTransactions(patches);
+          bulkSelectedIds.clear();
+          bulkSelectMode = false;
+          showToast(`${cnt} kayıt +7 gün ötelendi`);
+        } catch (err) {
+          alert('Öteleme hatası: ' + (err && err.message ? err.message : err));
+        }
+      }, $('btnBulkShift7'));
     });
 
     $('btnBulkShiftMonth').addEventListener('click', async () => {
       if (!bulkSelectedIds.size) return showToast('Önce kayıt seçin');
-      const all = S.getLocalTransactions();
-      const patches = Array.from(bulkSelectedIds).map((id) => {
-        const tx = all.find((t) => t.id === id);
-        return tx ? { id, due_date: S.addMonthsSafe(tx.due_date, 1) } : null;
-      }).filter(Boolean);
-      const cnt = await S.batchUpdateTransactions(patches);
-      bulkSelectedIds.clear();
-      bulkSelectMode = false;
-      showToast(`${cnt} kayıt +1 ay ötelendi`);
+      await runWithLoading('Tarihler öteleniyor...', async () => {
+        try {
+          const all = S.getLocalTransactions();
+          const patches = Array.from(bulkSelectedIds).map((id) => {
+            const tx = all.find((t) => t.id === id);
+            return tx ? { id, due_date: S.addMonthsSafe(tx.due_date, 1) } : null;
+          }).filter(Boolean);
+          const cnt = await S.batchUpdateTransactions(patches);
+          bulkSelectedIds.clear();
+          bulkSelectMode = false;
+          showToast(`${cnt} kayıt +1 ay ötelendi`);
+        } catch (err) {
+          alert('Öteleme hatası: ' + (err && err.message ? err.message : err));
+        }
+      }, $('btnBulkShiftMonth'));
     });
 
     $('btnBulkDelete').addEventListener('click', async () => {
       if (!bulkSelectedIds.size) return showToast('Önce kayıt seçin');
       if (!confirm(`Seçili ${bulkSelectedIds.size} kayıt kalıcı olarak silinsin mi?`)) return;
-      const cnt = await S.batchDeleteTransactions(Array.from(bulkSelectedIds));
-      bulkSelectedIds.clear();
-      bulkSelectMode = false;
-      showToast(`${cnt} kayıt silindi`);
+      await runWithLoading('Seçili kayıtlar siliniyor...', async () => {
+        try {
+          const cnt = await S.batchDeleteTransactions(Array.from(bulkSelectedIds));
+          bulkSelectedIds.clear();
+          bulkSelectMode = false;
+          showToast(`${cnt} kayıt silindi`);
+        } catch (err) {
+          alert('Toplu silme hatası: ' + (err && err.message ? err.message : err));
+        }
+      }, $('btnBulkDelete'));
     });
 
     // Bekleyen Tutarlar Seri Güncelleme
@@ -5841,15 +6070,20 @@
           partialLogs: meta.partialLogs,
           statementItems: meta.statementItems,
           periodShift: meta.periodShift,
-          overdraftOffsets: meta.overdraftOffsets
+          overdraftOffsets: meta.overdraftOffsets,
+          overdraftDraw: meta.overdraftDraw
         });
         patches.push({ id: tx.id, amount: Number(num.toFixed(2)), notes: nextNotes });
       });
       if (!patches.length) return showToast('Güncellenecek yeni tutar girmediniz');
       await runWithLoading(`${patches.length} kayıt güncelleniyor...`, async () => {
-        const cnt = await S.batchUpdateTransactions(patches);
-        $('pendingAmountModal').classList.remove('open');
-        showToast(`${cnt} kaydın tutarı güncellendi!`);
+        try {
+          const cnt = await S.batchUpdateTransactions(patches);
+          $('pendingAmountModal').classList.remove('open');
+          showToast(`${cnt} kaydın tutarı güncellendi!`);
+        } catch (err) {
+          alert('Toplu tutar güncelleme hatası: ' + (err && err.message ? err.message : err));
+        }
       }, $('btnSavePendingBatch'));
     });
 
@@ -5915,36 +6149,57 @@
       if (isNaN(amt) || amt <= 0) return showToast('Geçerli bir tutar girin');
 
       const isRepay = mode === 'repay';
-      const delta = isRepay ? -amt : amt;
+      const stats = X.computeOverdraftStats(od);
+      const cur = od.currency || C.getBaseCurrency();
+      const appliedAmt = isRepay ? Math.min(amt, stats.used) : amt;
+      const delta = isRepay ? -appliedAmt : appliedAmt;
+
+      if (isRepay && appliedAmt <= 0.005) {
+        return showToast('Bu Ek Hesapta ödenecek eksi bakiye yok');
+      }
 
       await runWithLoading(isRepay ? 'Ek Hesap ödemesi işleniyor...' : 'Eksi bakiye güncelleniyor...', async () => {
-        const updated = X.adjustOverdraftBalance(assetId, delta);
-        if (shouldLogTx) {
-          const allExpCats = S.getAllCategories('expense');
-          const preferredCat = allExpCats.find((c) => c.name === 'Kredi & Borç' || c.name === 'Kredi Kartı' || c.name === 'Diğer Gider')?.name || 'Diğer Gider';
-          await S.addTransaction({
-            type: 'expense',
-            title: isRepay ? `${od.name} — Ek Hesap Ödemesi` : `${od.name} — Ek Hesap Kullanımı`,
-            amount: Number(amt.toFixed(2)),
-            currency: od.currency || C.getBaseCurrency(),
-            category: preferredCat,
-            subcategory: '',
-            due_date: dt,
-            payment_method: isRepay ? 'bank' : 'overdraft',
-            card_id: null,
-            recurrence: 'none',
-            installment_total: 1,
-            notes: isRepay ? 'Ek Hesap (KMH) geri ödemesi' : 'Ek Hesap (KMH) eksi bakiye kullanımı',
-            is_paid: true
-          });
+        try {
+          const updated = X.adjustOverdraftBalance(assetId, delta);
+          if (shouldLogTx) {
+            try {
+              const allExpCats = S.getAllCategories('expense');
+              const preferredCat = allExpCats.find((c) => c.name === 'Kredi & Borç' || c.name === 'Kredi Kartı' || c.name === 'Diğer Gider')?.name || 'Diğer Gider';
+              const txNotes = isRepay
+                ? 'Ek Hesap (KMH) geri ödemesi'
+                : M.compose({
+                    cleanNotes: 'Ek Hesap (KMH) eksi bakiye kullanımı',
+                    overdraftDraw: { assetId, amount: Number(appliedAmt.toFixed(2)), currency: cur }
+                  });
+              await S.addTransaction({
+                type: 'expense',
+                title: isRepay ? `${od.name} — Ek Hesap Ödemesi` : `${od.name} — Ek Hesap Kullanımı`,
+                amount: Number(appliedAmt.toFixed(2)),
+                currency: cur,
+                category: preferredCat,
+                subcategory: '',
+                due_date: dt,
+                payment_method: isRepay ? 'bank' : 'overdraft',
+                card_id: null,
+                recurrence: 'none',
+                installment_total: 1,
+                notes: txNotes,
+                is_paid: true
+              });
+            } catch (txErr) {
+              X.adjustOverdraftBalance(assetId, -delta);
+              throw txErr;
+            }
+          }
+          $('overdraftActionModal').classList.remove('open');
+          renderAll();
+          const remStr = updated ? C.format(updated.quantity, cur) : '0';
+          showToast(isRepay
+            ? `Ödeme işlendi · Kalan eksi bakiye: ${remStr}`
+            : `Eksi bakiyeye eklendi · Güncel borç: -${remStr}`);
+        } catch (err) {
+          alert('Ek Hesap işlem hatası: ' + (err && err.message ? err.message : err));
         }
-        $('overdraftActionModal').classList.remove('open');
-        renderAll();
-        const cur = od.currency || C.getBaseCurrency();
-        const remStr = updated ? C.format(updated.quantity, cur) : '0';
-        showToast(isRepay
-          ? `Ödeme işlendi · Kalan eksi bakiye: ${remStr}`
-          : `Eksi bakiyeye eklendi · Güncel borç: -${remStr}`);
       }, $('btnSubmitOdAction'));
     });
 
@@ -6110,8 +6365,39 @@
     });
 
     ['csvColDate', 'csvColDesc', 'csvColAmount', 'csvColType', 'csvSignMode', 'csvDefaultCat', 'csvCardId', 'csvDefaultTags', 'csvAutoCategory', 'csvMarkPaid'].forEach((id) => {
-      $(id).addEventListener('change', refreshCsvPreview);
-      if (id === 'csvDefaultTags') $(id).addEventListener('input', refreshCsvPreview);
+      if (id === 'csvMarkPaid') {
+        $(id).addEventListener('change', () => {
+          const paid = Boolean($('csvMarkPaid').checked);
+          csvPreviewTxs = csvPreviewTxs.map((t) => ({ ...t, is_paid: paid }));
+          renderCsvPreviewRows();
+        });
+      } else if (id === 'csvDefaultTags') {
+        const applyTagsOnly = () => {
+          const newTags = M.parseTagList($('csvDefaultTags').value);
+          csvPreviewTxs = csvPreviewTxs.map((t) => {
+            const pm = M.parse(t);
+            return {
+              ...t,
+              notes: M.compose({
+                cleanNotes: pm.cleanNotes,
+                tags: newTags,
+                isPendingAmount: pm.isPendingAmount,
+                paidAmount: pm.paidAmount,
+                partialLogs: pm.partialLogs,
+                statementItems: pm.statementItems,
+                periodShift: pm.periodShift,
+                overdraftOffsets: pm.overdraftOffsets,
+                overdraftDraw: pm.overdraftDraw
+              })
+            };
+          });
+          renderCsvPreviewRows();
+        };
+        $(id).addEventListener('change', applyTagsOnly);
+        $(id).addEventListener('input', applyTagsOnly);
+      } else {
+        $(id).addEventListener('change', refreshCsvPreview);
+      }
     });
 
     $('btnCsvFilterAll').addEventListener('click', () => {
@@ -6143,17 +6429,35 @@
       const importMode = $('csvImportMode').value;
       const payMethod = $('csvPayMethod').value || 'card';
       const confirmBtn = $('btnConfirmCsvImport');
+      let shouldUpdateQueueBtn = false;
 
       await runWithLoading('Ekstre aktarılıyor...', async () => {
       try {
         // Tek Ekstre modunda ödeme yöntemi Banka/EFT olsa bile bağlı kredi kartı kaydedilir (veya yeni kart oluşturulur)
         const allowCardLink = importMode === 'statement' || payMethod === 'card';
-        let resolvedCardId = (allowCardLink && $('csvCardId').value && $('csvCardId').value !== '__NEW__')
+        const isCreatingNewCard = allowCardLink && $('csvCardId').value === '__NEW__';
+        let resolvedCardId = (allowCardLink && $('csvCardId').value && !isCreatingNewCard)
           ? $('csvCardId').value
           : null;
         let createdCard = null;
 
-        if (allowCardLink && $('csvCardId').value === '__NEW__') {
+        const stmtTitle = $('csvStmtTitle').value.trim() || 'Kredi Kartı Ekstre Borcu';
+        const stmtDueDate = $('csvStmtDueDate').value || S.todayISO();
+        let linkId = $('csvStmtLinkExisting').value || '';
+
+        // Yeni kart oluşturmadan ÖNCE mükerrer ekstre kontrolü yap (iptal edilirse sahipsiz kart oluşmasın)
+        if (importMode === 'statement' && !linkId && !csvAllowDuplicateOnce) {
+          const dup = findDuplicateStatementTx(resolvedCardId, stmtDueDate, stmtTitle);
+          if (dup) {
+            const dupDt = `${dup.due_date.slice(8, 10)}.${dup.due_date.slice(5, 7)}.${dup.due_date.slice(0, 4)}`;
+            const dupAmt = C.format(dup.amount, dup.currency || C.getBaseCurrency());
+            const overwrite = confirm(`⚠️ Mükerrer Ekstre Uyarısı!\n\nBu kart ve dönem için zaten "${dup.title}" (${dupDt} · ${dupAmt}) kaydı mevcut.\n\n• [Tamam]: Mevcut kaydın üzerine yaz (önerilen)\n• [İptal]: Aktarımı iptal et`);
+            if (!overwrite) return;
+            linkId = dup.id;
+          }
+        }
+
+        if (isCreatingNewCard) {
           const newCardName = $('csvNewCardName').value.trim();
           if (!newCardName) {
             $('csvNewCardName').focus();
@@ -6182,8 +6486,6 @@
         const cardToastPrefix = createdCard ? `Yeni kart "${createdCard.name}" eklendi · ` : '';
 
         if (importMode === 'statement') {
-          const stmtTitle = $('csvStmtTitle').value.trim() || 'Kredi Kartı Ekstre Borcu';
-          const stmtDueDate = $('csvStmtDueDate').value || S.todayISO();
           const parsedInputAmt = parseFloat(String($('csvStmtAmount').value || '').replace(',', '.'));
           let expSum = 0, incSum = 0;
           selectedRows.forEach((r) => {
@@ -6208,19 +6510,13 @@
           const bankTag = csvParsedData && csvParsedData.bankName ? `${csvParsedData.bankName} ` : '';
           const baseNote = `${bankTag}ekstre (${statementItems.length} harcama)`;
           const markPaid = Boolean($('csvMarkPaid').checked);
-          let linkId = $('csvStmtLinkExisting').value || '';
-          if (!linkId && !csvAllowDuplicateOnce) {
-            const dup = findDuplicateStatementTx(resolvedCardId, stmtDueDate, stmtTitle);
-            if (dup) {
-              const dupDt = `${dup.due_date.slice(8, 10)}.${dup.due_date.slice(5, 7)}.${dup.due_date.slice(0, 4)}`;
-              const dupAmt = C.format(dup.amount, dup.currency || C.getBaseCurrency());
-              const overwrite = confirm(`⚠️ Mükerrer Ekstre Uyarısı!\n\nBu kart ve dönem için zaten "${dup.title}" (${dupDt} · ${dupAmt}) kaydı mevcut.\n\n• [Tamam]: Mevcut kaydın üzerine yaz (önerilen)\n• [İptal]: Aktarımı iptal et`);
-              if (!overwrite) return;
-              linkId = dup.id;
-            }
-          }
+          const linkedCardObj = resolvedCardId ? S.getLocalCards().find((c) => c.id === resolvedCardId) : null;
+          const stmtCurrency = (linkedCardObj && linkedCardObj.currency)
+            ? linkedCardObj.currency
+            : ((csvParsedData && csvParsedData.bankName) ? 'TRY' : C.getBaseCurrency());
 
           let savedId = '';
+          let savedTxObj = null;
           if (linkId) {
             const existing = S.getLocalTransactions().find((t) => t.id === linkId);
             if (!existing) throw new Error('Bağlanacak mevcut kayıt bulunamadı.');
@@ -6234,7 +6530,8 @@
               partialLogs: markPaid ? [] : prevMeta.partialLogs,
               statementItems,
               periodShift: prevMeta.periodShift,
-              overdraftOffsets: prevMeta.overdraftOffsets
+              overdraftOffsets: prevMeta.overdraftOffsets,
+              overdraftDraw: prevMeta.overdraftDraw
             });
             await S.updateTransaction(linkId, {
               title: stmtTitle,
@@ -6245,16 +6542,13 @@
               notes: composedNotes
             });
             savedId = linkId;
+            savedTxObj = { ...existing, due_date: stmtDueDate, notes: composedNotes };
           } else {
             const composedNotes = M.compose({
               cleanNotes: baseNote,
               tags,
               statementItems
             });
-            const linkedCardObj = resolvedCardId ? S.getLocalCards().find((c) => c.id === resolvedCardId) : null;
-            const stmtCurrency = (linkedCardObj && linkedCardObj.currency)
-              ? linkedCardObj.currency
-              : ((csvParsedData && csvParsedData.bankName) ? 'TRY' : C.getBaseCurrency());
             const newTx = {
               id: S.uuid(),
               series_id: null,
@@ -6278,16 +6572,18 @@
             updateGlobalLoading(72, 'Ekstre buluta kaydediliyor...');
             await S.importActiveGroupData({ transactions: [newTx] });
             savedId = newTx.id;
+            savedTxObj = newTx;
           }
 
-          currentYm = A.getCurrentPeriodYm(stmtDueDate);
+          currentYm = A.getEffectivePeriodYm ? A.getEffectivePeriodYm(savedTxObj) : A.getCurrentPeriodYm(stmtDueDate);
           homeSubTab = 'tx';
           txScope = 'month';
           syncHomeSubTabs();
           syncTxScopeButtons();
           expandedStatementIds.add(savedId);
-          showToast(`${cardToastPrefix}Ekstre borcu (${C.format(stmtAmount, C.getBaseCurrency())}) ve ${statementItems.length} harcama aktarıldı!`);
+          showToast(`${cardToastPrefix}Ekstre borcu (${C.format(stmtAmount, stmtCurrency)}) ve ${statementItems.length} harcama aktarıldı!`);
           const handledByQueue = await advanceCsvQueueAfterAction(true);
+          shouldUpdateQueueBtn = handledByQueue;
           if (!handledByQueue) {
             $('csvImportModal').classList.remove('open');
             switchView('home');
@@ -6305,6 +6601,7 @@
           const res = await S.importActiveGroupData({ transactions: chosen });
           showToast(`${cardToastPrefix}${res.txCount} ekstre kaydı aktarıldı!`);
           const handledByQueue = await advanceCsvQueueAfterAction(true);
+          shouldUpdateQueueBtn = handledByQueue;
           if (!handledByQueue) {
             $('csvImportModal').classList.remove('open');
             renderAll();
@@ -6314,6 +6611,9 @@
         alert('Ekstre aktarım hatası: ' + (err && err.message ? err.message : err));
       }
       }, confirmBtn);
+      if (shouldUpdateQueueBtn && csvImportQueue.length > 1 && confirmBtn) {
+        confirmBtn.textContent = `Aktar & Sıradaki Ekstre (${csvQueueIndex + 1}/${csvImportQueue.length})`;
+      }
     });
 
     // Öğrenilen İşyeri Kuralları Yönetimi
@@ -6363,13 +6663,19 @@
     $('btnPinCancelSetup').addEventListener('click', hidePinOverlay);
     $('btnPinForgot').addEventListener('click', async () => {
       if (!confirm('PIN kilidini sıfırlamak için hesabınızdan çıkış yapılacak ve tekrar e-posta/şifre ile giriş yapmanız gerekecek. Devam edilsin mi?')) return;
-      X.clearPin();
-      PIN.setUnlocked(true);
-      hidePinOverlay();
-      await S.signOut();
-      showToast('PIN sıfırlandı; tekrar giriş yapabilirsiniz');
+      await runWithLoading('Çıkış yapılıyor...', async () => {
+        try {
+          await S.signOut();
+          X.clearPin();
+          PIN.setUnlocked(true);
+          hidePinOverlay();
+          showToast('PIN sıfırlandı; tekrar giriş yapabilirsiniz');
+        } catch (err) {
+          alert('Çıkış hatası: ' + (err && err.message ? err.message : err));
+        }
+      }, $('btnPinForgot'));
     });
-    $('btnSetupOrChangePin').addEventListener('click', () => showPinOverlay('setup1'));
+    $('btnSetupOrChangePin').addEventListener('click', () => showPinOverlay(X.isPinEnabled() ? 'verify_change' : 'setup1'));
     $('btnDisablePin').addEventListener('click', () => showPinOverlay('disable'));
     $('selPinAutoLock').addEventListener('change', (e) => {
       X.savePinSettings({ autoLockSec: parseInt(e.target.value, 10) || 0 });
@@ -6381,6 +6687,9 @@
       if (document.visibilityState === 'hidden') {
         lastHiddenAt = Date.now();
       } else if (document.visibilityState === 'visible') {
+        const flow = typeof PIN.getFlowMode === 'function' ? PIN.getFlowMode() : 'unlock';
+        const inPinSetup = typeof PIN.isVisible === 'function' && PIN.isVisible() && flow !== 'unlock';
+        if (inPinSetup) return;
         const limitMs = (X.getPinSettings().autoLockSec ?? 60) * 1000;
         if (lastHiddenAt > 0 && (Date.now() - lastHiddenAt) >= limitMs) {
           PIN.setUnlocked(false);
@@ -6436,118 +6745,147 @@
 
       const carryIds = Array.from($('periodCloseUnpaidList').querySelectorAll('[data-pc-carry-id]:checked'))
         .map((chk) => chk.dataset.pcCarryId);
+      const carryIdSet = new Set(carryIds);
       const action = $('periodCloseAction').value;
       const targetId = $('periodCloseTarget').value;
       const transferAmt = parseFloat(String($('periodCloseAmount').value || '0').replace(',', '.')) || 0;
       const jumpNext = Boolean($('periodCloseJumpNext').checked);
       const wasAlreadyClosed = S.isPeriodClosed(currentYm);
-      // Bekleyen giderler taşınmadan ÖNCE gerçek dönem netini hesapla (eksi bakiyenin artıya dönmesini önler)
-      const preCarryBal = X.computePeriodBalanceWithOverdraft(allTxs, currentYm, base);
-      const isNegBeforeCarry = preCarryBal.effectiveRemaining < 0;
+
+      if (action === 'goal' && transferAmt > 0.01 && !targetId) {
+        return showToast('Lütfen aktarılacak birikim hedefini seçin');
+      }
+      if (action === 'overdraft' && transferAmt > 0.01 && !targetId) {
+        return showToast('Lütfen borcu azaltılacak Ek Hesabı seçin');
+      }
+
+      // Bekleyen giderler taşındıktan SONRAKİ kalan dönem netini hesapla (taşınan faturalar sonrası nakit fazlası doğru yöne devretsin)
+      const postCarryTxs = carryIdSet.size ? allTxs.filter((t) => !carryIdSet.has(t.id)) : allTxs;
+      const postCarryBal = X.computePeriodBalanceWithOverdraft(postCarryTxs, currentYm, base);
+      const isNegAfterCarry = postCarryBal.effectiveRemaining < 0;
 
       if (wasAlreadyClosed && ['asset', 'goal', 'overdraft'].includes(action) && transferAmt > 0.01) {
         if (!confirm('Bu dönem zaten kapalı görünüyor. Seçtiğiniz bakiye aktarımı tekrar işlensin mi?')) return;
       }
 
       await runWithLoading('Dönem kapatılıyor...', async () => {
-        const summaryParts = [];
+        try {
+          const summaryParts = [];
 
-        if (carryIds.length) {
-          const patches = carryIds.map((id) => {
-            const tx = allTxs.find((t) => t.id === id);
-            if (!tx) return null;
-            return { id, due_date: S.addMonthsSafe(tx.due_date, 1) };
-          }).filter(Boolean);
-          if (patches.length) {
-            await S.batchUpdateTransactions(patches);
-            summaryParts.push(`${patches.length} bekleyen kayıt sonraki döneme taşındı`);
+          if (carryIds.length) {
+            const patches = carryIds.map((id) => {
+              const tx = allTxs.find((t) => t.id === id);
+              if (!tx) return null;
+              return { id, due_date: S.addMonthsSafe(tx.due_date, 1) };
+            }).filter(Boolean);
+            if (patches.length) {
+              await S.batchUpdateTransactions(patches);
+              summaryParts.push(`${patches.length} bekleyen kayıt sonraki döneme taşındı`);
+            }
           }
-        }
 
-        if (action !== 'none' && transferAmt > 0.01) {
-          if (action === 'asset') {
-            if (targetId === '__NEW_CASH__') {
-              X.saveAsset({
-                name: 'Birikim Nakit',
-                asset_type: 'cash',
-                quantity: Number(transferAmt.toFixed(2)),
-                currency: base,
-                notes: `${A.formatMonthLabel(currentYm, false)} dönem sonu aktarımı`
-              });
-              summaryParts.push(`${C.format(transferAmt, base)} yeni Birikim Nakit varlığına eklendi`);
-            } else {
-              const a = X.getAssets().find((x) => x.id === targetId && x.asset_type !== 'overdraft');
-              if (a) {
-                const addQty = a.currency === base ? transferAmt : C.convert(transferAmt, base, a.currency);
-                X.saveAsset({ ...a, quantity: Number((Number(a.quantity || 0) + addQty).toFixed(4)) });
-                summaryParts.push(`${C.format(transferAmt, base)} → "${a.name}" varlığına eklendi`);
+          if (action !== 'none' && transferAmt > 0.01) {
+            if (action === 'asset') {
+              if (targetId === '__NEW_CASH__') {
+                X.saveAsset({
+                  name: 'Birikim Nakit',
+                  asset_type: 'cash',
+                  quantity: Number(transferAmt.toFixed(2)),
+                  currency: base,
+                  notes: `${A.formatMonthLabel(currentYm, false)} dönem sonu aktarımı`
+                });
+                summaryParts.push(`${C.format(transferAmt, base)} yeni Birikim Nakit varlığına eklendi`);
+              } else {
+                const a = X.getAssets().find((x) => x.id === targetId && x.asset_type !== 'overdraft');
+                if (a) {
+                  const addQty = a.currency === base ? transferAmt : C.convert(transferAmt, base, a.currency);
+                  X.saveAsset({ ...a, quantity: Number((Number(a.quantity || 0) + addQty).toFixed(4)) });
+                  summaryParts.push(`${C.format(transferAmt, base)} → "${a.name}" varlığına eklendi`);
+                }
               }
+            } else if (action === 'goal' && targetId) {
+              const g = S.getLocalGoals().find((x) => x.id === targetId);
+              if (g) {
+                const addAmt = g.currency === base ? transferAmt : C.convert(transferAmt, base, g.currency);
+                await S.saveGoal({ ...g, current_amount: Number((Number(g.current_amount || 0) + addAmt).toFixed(2)) });
+                summaryParts.push(`${C.format(transferAmt, base)} → "${g.title}" hedefine aktarıldı`);
+              }
+            } else if (action === 'overdraft' && targetId) {
+              const od = X.getOverdraftAccounts().find((o) => o.id === targetId);
+              if (od) {
+                const payAmt = (od.currency || base) === base ? transferAmt : C.convert(transferAmt, base, od.currency);
+                X.adjustOverdraftBalance(od.id, -payAmt);
+                summaryParts.push(`${C.format(transferAmt, base)} ile "${od.name}" eksi bakiyesi azaltıldı`);
+              }
+            } else if (action === 'rollover') {
+              const isNegVal = isNegAfterCarry;
+              const rolloverTag = `[Devir:${currentYm}]`;
+              const existingRollover = S.getLocalTransactions().find((t) => String(t.notes || '').includes(rolloverTag));
+              const nextType = isNegVal ? 'expense' : 'income';
+              const nextCat = isNegVal ? 'Diğer Gider' : 'Diğer Gelir';
+              if (existingRollover) {
+                await S.updateTransaction(existingRollover.id, {
+                  type: nextType,
+                  category: nextCat,
+                  title: isNegVal ? `${A.formatMonthLabel(currentYm, false)} Devreden Eksi Bakiye` : `${A.formatMonthLabel(currentYm, false)} Devreden Kalan Bakiye`,
+                  amount: Number(transferAmt.toFixed(2)),
+                  currency: base,
+                  due_date: nextStart,
+                  is_paid: !isNegVal
+                }, 'single');
+              } else {
+                await S.addTransaction({
+                  type: nextType,
+                  title: isNegVal ? `${A.formatMonthLabel(currentYm, false)} Devreden Eksi Bakiye` : `${A.formatMonthLabel(currentYm, false)} Devreden Kalan Bakiye`,
+                  amount: Number(transferAmt.toFixed(2)),
+                  currency: base,
+                  category: nextCat,
+                  subcategory: '',
+                  due_date: nextStart,
+                  payment_method: 'bank',
+                  card_id: null,
+                  recurrence: 'none',
+                  installment_total: 1,
+                  notes: `${rolloverTag} Dönem kapatma devri`,
+                  is_paid: !isNegVal
+                });
+              }
+              summaryParts.push(`${C.format(transferAmt, base)} ${A.formatMonthLabel(nextYm, false)} dönemine devredildi`);
             }
-          } else if (action === 'goal' && targetId) {
-            const g = S.getLocalGoals().find((x) => x.id === targetId);
-            if (g) {
-              const addAmt = g.currency === base ? transferAmt : C.convert(transferAmt, base, g.currency);
-              await S.saveGoal({ ...g, current_amount: Number((Number(g.current_amount || 0) + addAmt).toFixed(2)) });
-              summaryParts.push(`${C.format(transferAmt, base)} → "${g.title}" hedefine aktarıldı`);
-            }
-          } else if (action === 'overdraft' && targetId) {
-            const od = X.getOverdraftAccounts().find((o) => o.id === targetId);
-            if (od) {
-              const payAmt = (od.currency || base) === base ? transferAmt : C.convert(transferAmt, base, od.currency);
-              X.adjustOverdraftBalance(od.id, -payAmt);
-              summaryParts.push(`${C.format(transferAmt, base)} ile "${od.name}" eksi bakiyesi azaltıldı`);
-            }
-          } else if (action === 'rollover') {
-            const isNegVal = isNegBeforeCarry;
-            const rolloverTag = `[Devir:${currentYm}]`;
-            const existingRollover = S.getLocalTransactions().find((t) => String(t.notes || '').includes(rolloverTag));
-            if (existingRollover) {
-              await S.updateTransaction(existingRollover.id, {
-                title: isNegVal ? `${A.formatMonthLabel(currentYm, false)} Devreden Eksi Bakiye` : `${A.formatMonthLabel(currentYm, false)} Devreden Kalan Bakiye`,
-                amount: Number(transferAmt.toFixed(2)),
-                currency: base,
-                due_date: nextStart,
-                is_paid: !isNegVal
-              }, 'single');
-            } else {
-              await S.addTransaction({
-                type: isNegVal ? 'expense' : 'income',
-                title: isNegVal ? `${A.formatMonthLabel(currentYm, false)} Devreden Eksi Bakiye` : `${A.formatMonthLabel(currentYm, false)} Devreden Kalan Bakiye`,
-                amount: Number(transferAmt.toFixed(2)),
-                currency: base,
-                category: isNegVal ? 'Diğer Gider' : 'Diğer Gelir',
-                subcategory: '',
-                due_date: nextStart,
-                payment_method: 'bank',
-                card_id: null,
-                recurrence: 'none',
-                installment_total: 1,
-                notes: `${rolloverTag} Dönem kapatma devri`,
-                is_paid: !isNegVal
-              });
-            }
-            summaryParts.push(`${C.format(transferAmt, base)} ${A.formatMonthLabel(nextYm, false)} dönemine devredildi`);
           }
-        }
 
-        S.markPeriodClosed(currentYm, true);
-        X.recordNetWorthSnapshot(S.getLocalTransactions(), base, true);
-        $('periodCloseModal').classList.remove('open');
-        if (jumpNext) {
-          currentYm = nextYm;
-          txScope = 'month';
-          syncTxScopeButtons();
+          S.markPeriodClosed(currentYm, true);
+          X.recordNetWorthSnapshot(S.getLocalTransactions(), base, true);
+          $('periodCloseModal').classList.remove('open');
+          if (jumpNext) {
+            currentYm = nextYm;
+            txScope = 'month';
+            syncTxScopeButtons();
+          }
+          renderAll();
+          showToast(summaryParts.length ? `✅ ${summaryParts.join(' · ')}` : '✅ Dönem kapatıldı (buluta kaydedildi)');
+        } catch (err) {
+          alert('Dönem kapatma hatası: ' + (err && err.message ? err.message : err));
         }
-        renderAll();
-        showToast(summaryParts.length ? `✅ ${summaryParts.join(' · ')}` : '✅ Dönem kapatıldı (buluta kaydedildi)');
       }, $('btnConfirmPeriodClose'));
     });
 
-    $('btnReopenClosedPeriod').addEventListener('click', () => {
-      S.markPeriodClosed(currentYm, false);
-      $('periodCloseModal').classList.remove('open');
-      renderAll();
-      showToast('Dönem kapatma işareti geri alındı');
+    $('btnReopenClosedPeriod').addEventListener('click', async () => {
+      await runWithLoading('Dönem yeniden açılıyor...', async () => {
+        try {
+          const rolloverTag = `[Devir:${currentYm}]`;
+          const rolloverRows = S.getLocalTransactions().filter((t) => String(t.notes || '').includes(rolloverTag));
+          if (rolloverRows.length) {
+            await S.batchDeleteTransactions(rolloverRows.map((r) => r.id));
+          }
+          S.markPeriodClosed(currentYm, false);
+          $('periodCloseModal').classList.remove('open');
+          renderAll();
+          showToast('Dönem yeniden açıldı ve devir kaydı temizlendi');
+        } catch (err) {
+          alert('Dönem açma hatası: ' + (err && err.message ? err.message : err));
+        }
+      }, $('btnReopenClosedPeriod'));
     });
 
     $('btnExportJson').addEventListener('click', async () => {
@@ -6575,16 +6913,28 @@
 
     $('btnLoadSample').addEventListener('click', async () => {
       if (!confirm('Örnek veriler yüklensin mi? (Mevcut gerçek kayıtlarınız korunur, istediğiniz zaman tek tıkla örnek verileri temizleyebilirsiniz.)')) return;
-      await S.loadSampleData();
-      showToast('Örnek ödemeler, kredi kartları ve hedef yüklendi');
+      await runWithLoading('Örnek veriler yükleniyor...', async () => {
+        try {
+          await S.loadSampleData();
+          showToast('Örnek ödemeler, kredi kartları ve hedef yüklendi');
+        } catch (err) {
+          alert('Örnek veri yükleme hatası: ' + (err && err.message ? err.message : err));
+        }
+      }, $('btnLoadSample'));
     });
 
     $('btnClearSample').addEventListener('click', handleClearSampleData);
 
     $('btnClearLocal').addEventListener('click', async () => {
       if (!confirm('DİKKAT: Aktif bütçe grubundaki TÜM gerçek ve örnek kayıtlar, kartlar ve hedefler hem cihazdan hem buluttan kalıcı olarak silinsin mi?')) return;
-      await S.clearLocalData();
-      showToast('Aktif grup tamamen temizlendi');
+      await runWithLoading('Aktif grup temizleniyor...', async () => {
+        try {
+          await S.clearLocalData();
+          showToast('Aktif grup tamamen temizlendi');
+        } catch (err) {
+          alert('Temizleme hatası: ' + (err && err.message ? err.message : err));
+        }
+      }, $('btnClearLocal'));
     });
   }
 

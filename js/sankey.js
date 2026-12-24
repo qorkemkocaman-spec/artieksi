@@ -108,7 +108,7 @@ window.SankeyRenderer = (() => {
       nodesSvg.push(`
         <rect x="${s.x}" y="${s.y}" width="${colW}" height="${s.h}" rx="4" fill="${s.color}"/>
         <text x="${s.x - 8}" y="${midY - 3}" text-anchor="end" fill="${textMain}" font-size="11.5" font-weight="700">${esc(s.name.slice(0, 17))}</text>
-        <text x="${s.x - 8}" y="${midY + 11}" text-anchor="end" fill="${textSub}" font-size="10.5" font-weight="600">${esc(C.formatCompact(s.value, baseCurrency))} (%${pct})</text>
+        <text class="num-mask" x="${s.x - 8}" y="${midY + 11}" text-anchor="end" fill="${textSub}" font-size="10.5" font-weight="600">${esc(C.formatCompact(s.value, baseCurrency))} (%${pct})</text>
       `);
     });
 
@@ -135,7 +135,7 @@ window.SankeyRenderer = (() => {
       nodesSvg.push(`
         <rect x="${t.x}" y="${t.y}" width="${colW}" height="${t.h}" rx="4" fill="${t.color}"/>
         <text x="${t.x + colW + 8}" y="${midY - 3}" text-anchor="start" fill="${textMain}" font-size="11.5" font-weight="700">${esc(t.name.slice(0, 17))}</text>
-        <text x="${t.x + colW + 8}" y="${midY + 11}" text-anchor="start" fill="${textSub}" font-size="10.5" font-weight="600">${esc(C.formatCompact(t.value, baseCurrency))} (%${pct})</text>
+        <text class="num-mask" x="${t.x + colW + 8}" y="${midY + 11}" text-anchor="start" fill="${textSub}" font-size="10.5" font-weight="600">${esc(C.formatCompact(t.value, baseCurrency))} (%${pct})</text>
       `);
     });
 
@@ -151,9 +151,9 @@ window.SankeyRenderer = (() => {
 
     container.innerHTML = `
       <div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:6px; font-size:12px; margin-bottom:8px;">
-        <span>Toplam Gelir: <strong class="num" style="color:var(--primary)">${esc(C.format(data.totalIncome, baseCurrency))}</strong></span>
-        <span>Toplam Gider: <strong class="num" style="color:var(--danger)">${esc(C.format(data.totalExpense, baseCurrency))}</strong></span>
-        <span>${savingLabel}: <strong class="num" style="color:${data.net >= 0 ? 'var(--primary)' : 'var(--danger)'}">${data.net < 0 ? '-' : ''}${esc(savingRateTxt)}</strong></span>
+        <span>Toplam Gelir: <strong class="num num-mask" style="color:var(--primary)">${esc(C.format(data.totalIncome, baseCurrency))}</strong></span>
+        <span>Toplam Gider: <strong class="num num-mask" style="color:var(--danger)">${esc(C.format(data.totalExpense, baseCurrency))}</strong></span>
+        <span>${savingLabel}: <strong class="num num-mask" style="color:${data.net >= 0 ? 'var(--primary)' : 'var(--danger)'}">${data.net < 0 ? '-' : ''}${esc(savingRateTxt)}</strong></span>
       </div>
       <div style="width:100%; overflow-x:auto;">
         <svg viewBox="0 0 ${W} ${finalH}" style="width:100%; min-width:340px; height:auto; display:block;" role="img" aria-label="Sankey Nakit Akışı Diyagramı">

@@ -118,13 +118,15 @@ window.DeepSearch = (() => {
           }
         });
 
-        if (parentMatchesQuery && (matchedSubs.length === 0 || matchedSubs.length === meta.statementItems.length)) {
+        const parentMatchFull = parentMatchesQuery
+          && (matchedSubs.length === 0 || (matchedSubs.length === meta.statementItems.length && activeFilter !== 'income' && activeFilter !== 'installment'));
+        if (parentMatchFull && !(matchedSubs.length === 0 && (activeFilter === 'income' || activeFilter === 'installment'))) {
           const typeOk = (activeFilter !== 'expense' || tx.type === 'expense')
             && (activeFilter !== 'income' || tx.type === 'income')
             && (activeFilter !== 'installment' || tx.installment_total > 1);
           if (typeOk) {
             const valBase = C.convert(tx.amount, tx.currency, base);
-            const ym = A.getMonthKey(tx.due_date);
+            const ym = A.getEffectivePeriodYm ? A.getEffectivePeriodYm(tx) : A.getMonthKey(tx.due_date);
             results.push({ kind: 'tx', date: tx.due_date, ym, tx });
             directTxIds.push(tx.id);
             addSummary(ym, srcLabel, srcColor, valBase, tx.type === 'income');
@@ -135,7 +137,7 @@ window.DeepSearch = (() => {
         if (matchedSubs.length > 0) {
           matchedSubs.forEach(({ it, origIdx }) => {
             const itemDate = it.date || tx.due_date;
-            const ym = A.getMonthKey(itemDate);
+            const ym = (it.date && A.getCurrentPeriodYm) ? A.getCurrentPeriodYm(it.date) : (A.getEffectivePeriodYm ? A.getEffectivePeriodYm(tx) : A.getMonthKey(itemDate));
             const valBase = C.convert(it.amount, tx.currency, base);
             results.push({
               kind: 'stmt_item',
@@ -160,7 +162,7 @@ window.DeepSearch = (() => {
       if (activeFilter === 'installment' && !(tx.installment_total > 1)) return;
 
       const valBase = C.convert(tx.amount, tx.currency, base);
-      const ym = A.getMonthKey(tx.due_date);
+      const ym = A.getEffectivePeriodYm ? A.getEffectivePeriodYm(tx) : A.getMonthKey(tx.due_date);
       results.push({ kind: 'tx', date: tx.due_date, ym, tx });
       directTxIds.push(tx.id);
       addSummary(ym, srcLabel, srcColor, valBase, tx.type === 'income');
@@ -191,14 +193,16 @@ window.DeepSearch = (() => {
     const expCats = S.getAllCategories('expense');
     const incCats = S.getAllCategories('income');
     const catList = it.type === 'income' ? incCats : expCats;
-    const catOpts = catList.map((c) => `<option value="${escapeHtml(c.name)}" ${c.name === it.category ? 'selected' : ''}>${escapeHtml(c.name)}</option>`).join('');
+    const hasCurCat = catList.some((c) => c.name === it.category);
+    const catOpts = (hasCurCat ? '' : `<option value="${escapeHtml(it.category || '')}" selected>${escapeHtml(it.category || 'Diğer')}</option>`)
+      + catList.map((c) => `<option value="${escapeHtml(c.name)}" ${c.name === it.category ? 'selected' : ''}>${escapeHtml(c.name)}</option>`).join('');
     const dtFmt = hit.date && hit.date.length >= 10 ? `${hit.date.slice(8, 10)}.${hit.date.slice(5, 7)}.${hit.date.slice(0, 4)}` : '';
     const instPill = it.instTot > 1 ? `<span class="pill pill-info">${it.instIdx}/${it.instTot} Taksit</span>` : '';
     const refPill = it.type === 'income' ? `<span class="pill" style="color:var(--primary); border-color:var(--primary);">İade</span>` : '';
-    const parentMonth = A.formatMonthLabel(A.getMonthKey(tx.due_date), true);
+    const parentMonth = A.formatMonthLabel(A.getEffectivePeriodYm ? A.getEffectivePeriodYm(tx) : A.getMonthKey(tx.due_date), true);
 
     return `
-      <div class="deep-hit-card" data-jump-stmt-tx="${tx.id}" data-jump-stmt-query="${escapeHtml(it.title)}">
+      <div class="deep-hit-card" data-jump-stmt-tx="${escapeHtml(tx.id)}" data-jump-stmt-query="${escapeHtml(it.title)}">
         <div class="deep-hit-badge">📑</div>
         <div class="tx-info">
           <div class="tx-title">${highlightSearchMatch(it.title, rawQuery)}</div>

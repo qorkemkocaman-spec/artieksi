@@ -171,15 +171,18 @@ window.HelpGuide = (() => {
         container.innerHTML = `<div class="empty-state" style="padding:18px;">"${escapeHtml(searchQuery)}" ile eşleşen kılavuz bölümü bulunamadı.</div>`;
         return;
       }
-      container.innerHTML = list.map((sec, idx) => `
-        <div class="help-accordion ${idx === 0 || Boolean(q) ? 'open' : ''}">
-          <button type="button" class="help-accordion-btn">
+      container.innerHTML = list.map((sec, idx) => {
+        const isOpen = idx === 0 || Boolean(q);
+        return `
+        <div class="help-accordion ${isOpen ? 'open' : ''}">
+          <button type="button" class="help-accordion-btn" aria-expanded="${isOpen ? 'true' : 'false'}">
             <span>${escapeHtml(sec.title)}</span>
-            <span class="help-accordion-chevron">▾</span>
+            <span class="help-accordion-chevron" aria-hidden="true">▾</span>
           </button>
           <div class="help-accordion-body">${sec.body}</div>
         </div>
-      `).join('');
+      `;
+      }).join('');
     } else {
       const list = FAQ_ITEMS.filter((item) => {
         if (!q) return true;
@@ -190,20 +193,24 @@ window.HelpGuide = (() => {
         container.innerHTML = `<div class="empty-state" style="padding:18px;">"${escapeHtml(searchQuery)}" ile eşleşen soru bulunamadı.</div>`;
         return;
       }
-      container.innerHTML = list.map((item, idx) => `
-        <div class="help-accordion ${idx === 0 || Boolean(q) ? 'open' : ''}">
-          <button type="button" class="help-accordion-btn">
+      container.innerHTML = list.map((item, idx) => {
+        const isOpen = idx === 0 || Boolean(q);
+        return `
+        <div class="help-accordion ${isOpen ? 'open' : ''}">
+          <button type="button" class="help-accordion-btn" aria-expanded="${isOpen ? 'true' : 'false'}">
             <span>❓ ${escapeHtml(item.q)}</span>
-            <span class="help-accordion-chevron">▾</span>
+            <span class="help-accordion-chevron" aria-hidden="true">▾</span>
           </button>
           <div class="help-accordion-body">${item.a}</div>
         </div>
-      `).join('');
+      `;
+      }).join('');
     }
 
     container.querySelectorAll('.help-accordion-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
-        btn.parentElement.classList.toggle('open');
+        const opened = btn.parentElement.classList.toggle('open');
+        btn.setAttribute('aria-expanded', opened ? 'true' : 'false');
       });
     });
   }

@@ -7,6 +7,7 @@ window.TxMeta = (() => {
   const STMT_DETAIL_RE = /\[EkstreDetay:([A-Za-z0-9+/=_-]+)\]/;
   const PERIOD_SHIFT_RE = /\[Donem:([+-]?1)\]/i;
   const OD_OFFSET_RE = /\[OdMahsup:([^\]]+)\]/i;
+  const OD_DRAW_RE = /\[OdCekim:([^\]]+)\]/i;
   const TAG_RE = /(?:^|\s)#([A-Za-zÇĞİÖŞÜçğıöşü0-9_-]{1,28})/g;
 
   function toBase64Utf8(str) {
@@ -163,9 +164,9 @@ window.TxMeta = (() => {
     }
     if (isPaid) {
       paidAmount = amount > 0 ? amount : 0;
-    } else if (amount <= 0) {
+    } else if (isObj && amount <= 0) {
       paidAmount = 0;
-    } else if (paidAmount > amount) {
+    } else if (isObj && paidAmount > amount) {
       paidAmount = amount;
     }
 
@@ -173,10 +174,10 @@ window.TxMeta = (() => {
     const lm = raw.match(PARTIAL_LOG_RE);
     if (lm && lm[1]) {
       lm[1].split('|').forEach((entry) => {
-        const parts = entry.split(':');
-        if (parts.length >= 2) {
-          const dt = parts[0].trim();
-          const val = parseFloat(parts[1]);
+        const lastCol = entry.lastIndexOf(':');
+        if (lastCol > 0) {
+          const dt = entry.slice(0, lastCol).trim();
+          const val = parseFloat(entry.slice(lastCol + 1));
           if (dt && !isNaN(val) && val > 0) {
             partialLogs.push({ date: dt, amount: val });
           }
@@ -197,11 +198,9 @@ window.TxMeta = (() => {
       if (sv === 1 || sv === -1) periodShift = sv;
     }
 
-    let overdraftOffsets = [];
-    const odm = raw.match(OD_OFFSET_RE);
-    if (odm && odm[1]) {
-      const rawOffsets = [];
-      odm[1].split('|').forEach((entry) => {
+    const parseOdEntryList = (str) => {
+      const rawList = [];
+      String(str || '').split('|').forEach((entry) => {
         const eqIdx = entry.indexOf('=');
         if (eqIdx <= 0) return;
         const assetId = entry.slice(0, eqIdx).trim();
@@ -211,10 +210,23 @@ window.TxMeta = (() => {
         const curStr = colIdx >= 0 ? rest.slice(colIdx + 1) : 'TRY';
         const val = parseFloat(amtStr);
         if (assetId && Number.isFinite(val) && val > 0) {
-          rawOffsets.push({ assetId, amount: val, currency: curStr || 'TRY' });
+          rawList.push({ assetId, amount: val, currency: curStr || 'TRY' });
         }
       });
-      overdraftOffsets = normalizeOverdraftOffsets(rawOffsets);
+      return normalizeOverdraftOffsets(rawList);
+    };
+
+    let overdraftOffsets = [];
+    const odm = raw.match(OD_OFFSET_RE);
+    if (odm && odm[1]) {
+      overdraftOffsets = parseOdEntryList(odm[1]);
+    }
+
+    let overdraftDraw = null;
+    const oddm = raw.match(OD_DRAW_RE);
+    if (oddm && oddm[1]) {
+      const parsedDraws = parseOdEntryList(oddm[1]);
+      if (parsedDraws.length > 0) overdraftDraw = parsedDraws[0];
     }
 
     // Metadata bloklarını çıkarıp etiketleri ve temiz notu ayır
@@ -222,6 +234,7 @@ window.TxMeta = (() => {
       .replace(new RegExp(STMT_DETAIL_RE.source, 'g'), ' ')
       .replace(new RegExp(PERIOD_SHIFT_RE.source, 'gi'), ' ')
       .replace(new RegExp(OD_OFFSET_RE.source, 'gi'), ' ')
+      .replace(new RegExp(OD_DRAW_RE.source, 'gi'), ' ')
       .replace(PENDING_RE, ' ')
       .replace(new RegExp(PARTIAL_RE.source, 'gi'), ' ')
       .replace(new RegExp(PARTIAL_LOG_RE.source, 'gi'), ' ');
@@ -261,16 +274,18 @@ window.TxMeta = (() => {
       hasStatementDetails: statementItems.length > 0,
       periodShift,
       overdraftOffsets,
-      hasOverdraftOffset: overdraftOffsets.length > 0
+      hasOverdraftOffset: overdraftOffsets.length > 0,
+      overdraftDraw
     };
   }
 
-  function compose({ cleanNotes = '', tags = [], isPendingAmount = false, paidAmount = 0, partialLogs = [], statementItems = [], periodShift = 0, overdraftOffsets = [] }) {
+  function compose({ cleanNotes = '', tags = [], isPendingAmount = false, paidAmount = 0, partialLogs = [], statementItems = [], periodShift = 0, overdraftOffsets = [], overdraftDraw = null }) {
     const parts = [];
     const note = String(cleanNotes || '')
       .replace(new RegExp(STMT_DETAIL_RE.source, 'g'), ' ')
       .replace(new RegExp(PERIOD_SHIFT_RE.source, 'gi'), ' ')
       .replace(new RegExp(OD_OFFSET_RE.source, 'gi'), ' ')
+      .replace(new RegExp(OD_DRAW_RE.source, 'gi'), ' ')
       .replace(PENDING_RE, ' ')
       .replace(new RegExp(PARTIAL_RE.source, 'gi'), ' ')
       .replace(new RegExp(PARTIAL_LOG_RE.source, 'gi'), ' ')
@@ -313,6 +328,12 @@ window.TxMeta = (() => {
       if (odStr) parts.push(`[OdMahsup:${odStr}]`);
     }
 
+    const normDraw = overdraftDraw ? normalizeOverdraftOffsets([overdraftDraw]) : [];
+    if (normDraw.length) {
+      const d = normDraw[0];
+      parts.push(`[OdCekim:${d.assetId}=${Number(d.amount.toFixed(2))}:${d.currency}]`);
+    }
+
     if (Array.isArray(statementItems) && statementItems.length) {
       const b64 = encodeStatementItems(statementItems);
       if (b64) parts.push(`[EkstreDetay:${b64}]`);
@@ -331,30 +352,41 @@ window.TxMeta = (() => {
     let totalExpense = 0;
     let totalRefund = 0;
 
+    // 1. Geçiş: Gider kalemlerini topla
     items.forEach((it) => {
       if (it.type === 'income') {
         totalRefund += it.amount;
-      } else {
-        totalExpense += it.amount;
-        if (!catMap[it.category]) {
-          catMap[it.category] = {
-            name: it.category,
-            amount: 0,
-            count: 0,
-            color: colorMap[it.category] || '#64748b'
-          };
-        }
-        catMap[it.category].amount += it.amount;
-        catMap[it.category].count += 1;
+        return;
+      }
+      totalExpense += it.amount;
+      if (!catMap[it.category]) {
+        catMap[it.category] = {
+          name: it.category,
+          amount: 0,
+          count: 0,
+          color: colorMap[it.category] || '#64748b'
+        };
+      }
+      catMap[it.category].amount += it.amount;
+      catMap[it.category].count += 1;
+    });
+
+    // 2. Geçiş: İadeleri kendi kategorisinden netleştir (AnalyticsService.getCategoryBreakdown ile uyumlu)
+    items.forEach((it) => {
+      if (it.type !== 'income') return;
+      if (catMap[it.category]) {
+        catMap[it.category].amount = Math.max(0, catMap[it.category].amount - it.amount);
       }
     });
 
+    const netCatTotal = Object.values(catMap).reduce((acc, c) => acc + c.amount, 0);
     const categories = Object.values(catMap)
+      .filter((c) => c.amount > 0.005)
       .sort((a, b) => b.amount - a.amount)
       .map((c) => ({
         ...c,
         amount: Number(c.amount.toFixed(2)),
-        share: totalExpense > 0 ? (c.amount / totalExpense) * 100 : 0
+        share: netCatTotal > 0 ? (c.amount / netCatTotal) * 100 : 0
       }));
 
     return {
