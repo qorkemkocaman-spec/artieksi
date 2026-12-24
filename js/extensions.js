@@ -144,6 +144,331 @@ window.ExtensionsService = (() => {
     return list[idx];
   }
 
+  function normalizeOffsetsFallback(list) {
+    if (window.TxMeta && window.TxMeta.normalizeOverdraftOffsets) {
+      return window.TxMeta.normalizeOverdraftOffsets(list);
+    }
+    if (!Array.isArray(list)) return [];
+    return list
+      .filter((it) => it && it.assetId && Number.isFinite(Number(it.amount)) && Number(it.amount) > 0.005)
+      .map((it) => ({
+        assetId: String(it.assetId).trim(),
+        amount: Number(Number(it.amount).toFixed(2)),
+        currency: String(it.currency || 'TRY').toUpperCase().trim() || 'TRY'
+      }));
+  }
+
+  function applyIncomeToOverdrafts(incomeAmount, incomeCurrency, opts = {}) {
+    const C = window.CurrencyService;
+    const baseCurrency = C ? C.getBaseCurrency() : 'TRY';
+    const incCur = String(incomeCurrency || baseCurrency).toUpperCase();
+    const rawIncome = Math.max(0, Number(Number(incomeAmount || 0).toFixed(2)));
+    const targetGid = opts.gid || getGid();
+    const preferredAssetId = opts.preferredAssetId || null;
+
+    if (rawIncome <= 0.005) {
+      return {
+        appliedOffsets: [],
+        totalAppliedInIncomeCur: 0,
+        remainingIncome: rawIncome,
+        totalRemainingOdDebtInBase: 0
+      };
+    }
+
+    const list = getAssets(targetGid);
+    let activeIndices = [];
+    for (let i = 0; i < list.length; i++) {
+      const a = list[i];
+      if (a.asset_type === 'overdraft' && Number(a.quantity) > 0.005) {
+        activeIndices.push(i);
+      }
+    }
+
+    if (preferredAssetId && preferredAssetId !== '__ALL__') {
+      activeIndices = activeIndices.filter((i) => list[i].id === preferredAssetId);
+    } else {
+      // Yüksek faizli Ek Hesabı önce kapat (KKDF/BSMV dahil faiz yükünü en aza indir)
+      activeIndices.sort((iA, iB) => {
+        const a = list[iA];
+        const b = list[iB];
+        const rateDiff = computeOverdraftStats(b).monthlyRate - computeOverdraftStats(a).monthlyRate;
+        if (Math.abs(rateDiff) > 0.001) return rateDiff;
+        const valA = C ? C.convert(a.quantity, a.currency || baseCurrency, baseCurrency) : Number(a.quantity);
+        const valB = C ? C.convert(b.quantity, b.currency || baseCurrency, baseCurrency) : Number(b.quantity);
+        return valB - valA;
+      });
+    }
+
+    let remaining = rawIncome;
+    const appliedOffsets = [];
+    const nowIso = new Date().toISOString();
+
+    for (const idx of activeIndices) {
+      if (remaining <= 0.005) break;
+      const od = list[idx];
+      const odCur = String(od.currency || baseCurrency).toUpperCase();
+      const odUsed = Math.max(0, Number(od.quantity) || 0);
+      if (odUsed <= 0.005) continue;
+
+      const availInOdCur = (incCur === odCur || !C)
+        ? remaining
+        : C.convert(remaining, incCur, odCur);
+      const deductInOdCur = Math.min(odUsed, Number(Number(availInOdCur).toFixed(2)));
+      if (deductInOdCur <= 0.005) continue;
+
+      const nextQty = Math.max(0, Number((odUsed - deductInOdCur).toFixed(2)));
+      list[idx] = {
+        ...od,
+        quantity: nextQty,
+        updated_at: nowIso
+      };
+
+      appliedOffsets.push({
+        assetId: od.id,
+        name: od.name,
+        amount: Number(deductInOdCur.toFixed(2)),
+        currency: odCur
+      });
+
+      const usedInIncCur = (incCur === odCur || !C)
+        ? deductInOdCur
+        : C.convert(deductInOdCur, odCur, incCur);
+      remaining = Math.max(0, Number((remaining - usedInIncCur).toFixed(2)));
+    }
+
+    if (appliedOffsets.length > 0) {
+      setGroupAssets(targetGid, list);
+    }
+
+    const totalRemainingOdDebtInBase = Number(
+      list
+        .filter((a) => a.asset_type === 'overdraft' && Number(a.quantity) > 0.005)
+        .reduce((acc, a) => {
+          const cur = a.currency || baseCurrency;
+          return acc + (C ? C.convert(a.quantity, cur, baseCurrency) : Number(a.quantity));
+        }, 0)
+        .toFixed(2)
+    );
+
+    const totalAppliedInIncomeCur = Number(Math.max(0, rawIncome - remaining).toFixed(2));
+    return {
+      appliedOffsets,
+      totalAppliedInIncomeCur,
+      remainingIncome: remaining,
+      totalRemainingOdDebtInBase
+    };
+  }
+
+  function reverseOverdraftOffsets(offsets, gid = null) {
+    const norm = normalizeOffsetsFallback(offsets);
+    if (!norm.length) {
+      return { reversedCount: 0, totalReversedInBase: 0 };
+    }
+
+    const C = window.CurrencyService;
+    const baseCurrency = C ? C.getBaseCurrency() : 'TRY';
+    const targetGid = gid || getGid();
+    const list = getAssets(targetGid);
+    const nowIso = new Date().toISOString();
+    let reversedCount = 0;
+    let totalReversedInBase = 0;
+
+    norm.forEach((off) => {
+      const idx = list.findIndex((a) => a.id === off.assetId && a.asset_type === 'overdraft');
+      if (idx < 0) return;
+      const od = list[idx];
+      const odCur = String(od.currency || baseCurrency).toUpperCase();
+      const offCur = String(off.currency || odCur).toUpperCase();
+      const addAmt = (offCur === odCur || !C) ? off.amount : C.convert(off.amount, offCur, odCur);
+      const prev = Math.max(0, Number(od.quantity) || 0);
+      const nextQty = Math.max(0, Number((prev + addAmt).toFixed(2)));
+      list[idx] = {
+        ...od,
+        quantity: nextQty,
+        updated_at: nowIso
+      };
+      reversedCount++;
+      totalReversedInBase += C ? C.convert(off.amount, offCur, baseCurrency) : off.amount;
+    });
+
+    if (reversedCount > 0) {
+      setGroupAssets(targetGid, list);
+    }
+
+    return {
+      reversedCount,
+      totalReversedInBase: Number(totalReversedInBase.toFixed(2))
+    };
+  }
+
+  function computePeriodOffsetStats(periodItems, baseCurrency) {
+    const C = window.CurrencyService;
+    const M = window.TxMeta;
+    let totalOdOffset = 0;
+    let offsetIncomeGross = 0;
+    let paidOdExpenses = 0;
+    let alreadyAccountedOdOutflow = 0;
+    let totalPaidExpenses = 0;
+
+    (periodItems || []).forEach((tx) => {
+      const val = C ? C.convert(tx.amount, tx.currency, baseCurrency) : Number(tx.amount || 0);
+      const meta = M ? M.parse(tx) : { paidAmount: tx.is_paid ? tx.amount : 0, overdraftOffsets: [] };
+      const paidVal = tx.is_paid ? val : (C ? C.convert(meta.paidAmount, tx.currency, baseCurrency) : Number(meta.paidAmount || 0));
+      const notesStr = String(tx.notes || '');
+
+      if (tx.type === 'income') {
+        if ((tx.is_paid || meta.paidAmount > 0.005) && Array.isArray(meta.overdraftOffsets) && meta.overdraftOffsets.length > 0) {
+          meta.overdraftOffsets.forEach((off) => {
+            totalOdOffset += C ? C.convert(off.amount, off.currency, baseCurrency) : Number(off.amount || 0);
+          });
+          offsetIncomeGross += paidVal;
+        }
+      } else if (tx.type === 'expense') {
+        totalPaidExpenses += paidVal;
+        if (tx.payment_method === 'overdraft') {
+          paidOdExpenses += paidVal;
+          alreadyAccountedOdOutflow += paidVal;
+        } else if (notesStr.includes('[Devir:') || notesStr.includes('Ek Hesap (KMH) geri ödemesi')) {
+          alreadyAccountedOdOutflow += val;
+        }
+      }
+    });
+
+    const paidNonOdExpense = Math.max(0, Number((totalPaidExpenses - paidOdExpenses).toFixed(2)));
+    const priorOdSettled = Math.max(0, Number((totalOdOffset - alreadyAccountedOdOutflow).toFixed(2)));
+
+    return {
+      totalOdOffset: Number(totalOdOffset.toFixed(2)),
+      offsetIncomeGross: Number(offsetIncomeGross.toFixed(2)),
+      paidOdExpenses: Number(paidOdExpenses.toFixed(2)),
+      alreadyAccountedOdOutflow: Number(alreadyAccountedOdOutflow.toFixed(2)),
+      paidNonOdExpense,
+      priorOdSettled
+    };
+  }
+
+  function computePeriodBalanceWithOverdraft(transactions, ym, baseCurrency, opts = {}) {
+    const A = window.AnalyticsService;
+    const C = window.CurrencyService;
+    const S = window.StorageService;
+    const M = window.TxMeta;
+    const today = opts.today || (S ? S.todayISO() : new Date().toISOString().slice(0, 10));
+    const activePeriodYm = opts.activePeriodYm || (A ? A.getCurrentPeriodYm() : ym);
+    const isAllScope = ym === 'ALL';
+
+    const sum = isAllScope
+      ? A.summarizeAllTime(transactions, baseCurrency)
+      : A.summarizeMonth(transactions, ym, baseCurrency);
+    const nw = computeNetWorth(transactions, baseCurrency, opts.gid || null);
+    const odDebt = nw.totalOverdraftDebt > 0.01 ? nw.totalOverdraftDebt : 0;
+
+    const isCurrentPeriod = !isAllScope && ym === activePeriodYm;
+    const isFuturePeriod = !isAllScope && ym > activePeriodYm;
+    const isPastPeriod = !isAllScope && ym < activePeriodYm;
+
+    const offsetStats = isAllScope
+      ? { totalOdOffset: 0, offsetIncomeGross: 0, paidOdExpenses: 0, alreadyAccountedOdOutflow: 0, paidNonOdExpense: 0, priorOdSettled: 0 }
+      : computePeriodOffsetStats(sum.items, baseCurrency);
+
+    const calcPendingIncome = (periodSum) => {
+      if (periodSum.receivedIncome > 0.01 || periodSum.paidExpense <= 0.01) {
+        return Math.max(0, periodSum.totalIncome - periodSum.receivedIncome);
+      }
+      // Giderler ödendi işaretlenip bugünkü/gelecek gelirler henüz tiklenmediyse bunları bekleyen gelir say
+      return periodSum.items
+        .filter((t) => t.type === 'income' && !t.is_paid && t.due_date >= today)
+        .reduce((acc, t) => {
+          const meta = M ? M.parse(t) : { remainingAmount: Number(t.amount || 0) };
+          return acc + C.convert(meta.remainingAmount, t.currency, baseCurrency);
+        }, 0);
+    };
+
+    let heroLabel = isAllScope ? 'Tüm Zamanlar Kalan Net' : 'Aylık Kalan Gelir';
+    let effectiveRemaining = Number(sum.remainingIncome.toFixed(2));
+    let heroOdNoteHtml = '';
+    const rawSign = sum.remainingIncome >= 0 ? '+' : '';
+
+    if (odDebt > 0) {
+      const activeSum = isCurrentPeriod ? sum : A.summarizeMonth(transactions, activePeriodYm, baseCurrency);
+      const activeOffsetStats = isCurrentPeriod ? offsetStats : computePeriodOffsetStats(activeSum.items, baseCurrency);
+      const activePendingInc = calcPendingIncome(activeSum);
+      const offsetSurplus = activeOffsetStats.totalOdOffset > 0.01
+        ? Math.max(0, Number((activeOffsetStats.offsetIncomeGross - activeOffsetStats.totalOdOffset - activeOffsetStats.paidNonOdExpense).toFixed(2)))
+        : 0;
+      const activeEndCash = Number((-odDebt + offsetSurplus + activePendingInc - activeSum.unpaidExpense).toFixed(2));
+
+      if (isCurrentPeriod) {
+        heroLabel = 'Güncel Kalan (Ek Hesap Dahil)';
+        effectiveRemaining = activeEndCash;
+        if (activeOffsetStats.totalOdOffset > 0.01) {
+          heroOdNoteHtml = `🔻 Ek Hesap: -${C.format(odDebt, baseCurrency)} (${C.format(activeOffsetStats.totalOdOffset, baseCurrency)} gelirden düşüldü) · Dönem neti: ${rawSign}${C.format(sum.remainingIncome, baseCurrency)}`;
+        } else {
+          const pendingDelta = Number((activePendingInc - activeSum.unpaidExpense).toFixed(2));
+          if (Math.abs(pendingDelta) >= 0.01) {
+            const pSign = pendingDelta >= 0 ? '+' : '';
+            heroOdNoteHtml = `🔻 Ek Hesap (-${C.format(odDebt, baseCurrency)}) ${pSign}${C.format(pendingDelta, baseCurrency)} bekleyen · Dönem neti: ${rawSign}${C.format(sum.remainingIncome, baseCurrency)}`;
+          } else {
+            heroOdNoteHtml = `🔻 Güncel Ek Hesap: -${C.format(odDebt, baseCurrency)} · Bu dönem neti: ${rawSign}${C.format(sum.remainingIncome, baseCurrency)}`;
+          }
+        }
+      } else if (isFuturePeriod) {
+        // Güncel dönem sonu tahmini bakiyesinden seçili gelecek döneme kadar kümülatif ilerle ([Devir:] çift sayılmaz)
+        let carryIn = activeEndCash;
+        let stepYm = A.shiftMonthKey(activePeriodYm, 1);
+        let guard = 0;
+        while (stepYm < ym && guard < 60) {
+          const midSum = A.summarizeMonth(transactions, stepYm, baseCurrency);
+          const midFlow = midSum.items
+            .filter((t) => !String(t.notes || '').includes('[Devir:'))
+            .reduce((acc, t) => acc + (t.type === 'income' ? 1 : -1) * C.convert(t.amount, t.currency, baseCurrency), 0);
+          carryIn = Number((carryIn + midFlow).toFixed(2));
+          stepYm = A.shiftMonthKey(stepYm, 1);
+          guard++;
+        }
+        const curFlowNoDevir = sum.items
+          .filter((t) => !String(t.notes || '').includes('[Devir:'))
+          .reduce((acc, t) => acc + (t.type === 'income' ? 1 : -1) * C.convert(t.amount, t.currency, baseCurrency), 0);
+
+        if (carryIn < -0.01) {
+          heroLabel = 'Aylık Kalan Gelir (Ek Hesap Dahil)';
+          effectiveRemaining = Number((carryIn + curFlowNoDevir).toFixed(2));
+          heroOdNoteHtml = `🔻 Devreden Ek Hesap (${C.format(carryIn, baseCurrency)}) dahil · Dönem neti: ${rawSign}${C.format(sum.remainingIncome, baseCurrency)}`;
+        } else {
+          heroOdNoteHtml = `✅ Ek Hesap önceki dönemde kapanıyor · Dönem neti: ${rawSign}${C.format(sum.remainingIncome, baseCurrency)}`;
+        }
+      } else if (isPastPeriod) {
+        if (offsetStats.priorOdSettled > 0.01) {
+          heroLabel = 'Aylık Kalan (Ek Hesap Düşüldü)';
+          effectiveRemaining = Number((sum.remainingIncome - offsetStats.priorOdSettled).toFixed(2));
+          heroOdNoteHtml = `✅ ${C.format(offsetStats.priorOdSettled, baseCurrency)} Ek Hesap borcu gelirden düşüldü · Dönem neti: ${rawSign}${C.format(sum.remainingIncome, baseCurrency)}`;
+        }
+      } else if (isAllScope) {
+        heroOdNoteHtml = `🔻 Güncel Ek Hesap: -${C.format(odDebt, baseCurrency)}`;
+      }
+    } else {
+      if (!isAllScope && offsetStats.priorOdSettled > 0.01) {
+        heroLabel = 'Aylık Kalan (Ek Hesap Düşüldü)';
+        effectiveRemaining = Number((sum.remainingIncome - offsetStats.priorOdSettled).toFixed(2));
+        heroOdNoteHtml = `✅ ${C.format(offsetStats.priorOdSettled, baseCurrency)} Ek Hesap borcu gelirden düşüldü · Dönem neti: ${rawSign}${C.format(sum.remainingIncome, baseCurrency)}`;
+      } else if (!isAllScope && offsetStats.totalOdOffset > 0.01) {
+        heroOdNoteHtml = `✅ ${C.format(offsetStats.totalOdOffset, baseCurrency)} Ek Hesap borcu gelirden kapandı (mükerrer düşülmedi)`;
+      }
+    }
+
+    return {
+      sum,
+      nw,
+      odDebt,
+      offsetStats,
+      effectiveRemaining,
+      heroLabel,
+      heroOdNoteHtml,
+      isCurrentPeriod,
+      isFuturePeriod,
+      isPastPeriod
+    };
+  }
+
   function getNetWorthHistory(gid = null) {
     const targetGid = gid || getGid();
     const all = readJson(KEYS.NET_WORTH_HIST, {});
@@ -2931,6 +3256,10 @@ window.ExtensionsService = (() => {
     getOverdraftAccounts,
     computeOverdraftStats,
     adjustOverdraftBalance,
+    applyIncomeToOverdrafts,
+    reverseOverdraftOffsets,
+    computePeriodOffsetStats,
+    computePeriodBalanceWithOverdraft,
     getNetWorthHistory,
     computeNetWorth,
     recordNetWorthSnapshot,

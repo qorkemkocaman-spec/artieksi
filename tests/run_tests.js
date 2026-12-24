@@ -602,6 +602,201 @@ function assertClose(actual, expected, tol = 0.05, msg) {
     assertClose(w2.CurrencyService.getRates().USD, 42.5, 0.01, 'Manual USD rate restored');
   });
 
+  await test('TxMeta/Overdraft', '[OdMahsup:...] round-trips, merges, strips from cleanNotes/tags, and never leaks into CSV', (w) => {
+    const M = w.TxMeta;
+    const merged = M.mergeOverdraftOffsets(
+      [{ assetId: 'od-1', amount: 8000, currency: 'try' }, { assetId: 'od-2', amount: 500, currency: 'TRY' }],
+      [{ assetId: 'od-1', amount: 12000, currency: 'TRY' }]
+    );
+    assertEq(merged.length, 2, 'Expected 2 merged overdraft entries');
+    assertEq(merged[0].amount, 20000, 'Expected merged od-1 amount 20000');
+
+    const notes = M.compose({
+      cleanNotes: 'Aralık maaşı',
+      tags: ['maas'],
+      overdraftOffsets: merged
+    });
+    assert(notes.includes('[OdMahsup:od-1=20000:TRY|od-2=500:TRY]'), `Missing tag in notes: ${notes}`);
+    const parsed = M.parse({ notes, amount: 100000, is_paid: true });
+    assertEq(parsed.cleanNotes, 'Aralık maaşı', 'cleanNotes must not contain [OdMahsup]');
+    assertEq(parsed.tags.join(','), 'maas', 'tags must not contain [OdMahsup]');
+    assert(parsed.hasOverdraftOffset && parsed.overdraftOffsets.length === 2, 'Expected parsed overdraftOffsets');
+
+    w._resetLastDownload();
+    w.ExportService.exportCSV([{
+      id: 'inc-1', type: 'income', title: 'Maaş',
+      amount: 100000, currency: 'TRY', category: 'Maaş', subcategory: '',
+      payment_method: 'bank', due_date: '2026-12-15', is_paid: true, notes
+    }], '2026-12');
+    const csv = w._getLastDownload().blob.textContent;
+    assert(!csv.includes('[OdMahsup:'), 'Raw [OdMahsup:...] tag must not leak into CSV');
+    assert(csv.includes('Aralık maaşı'), 'Clean note must remain in CSV');
+  });
+
+  await test('Overdraft', 'Exact user scenario: 100k salary vs -20k Ek Hesap -> 0 Ek Hesap, +80k net, no duplicate, reversible', async (w) => {
+    const S = w.StorageService;
+    const X = w.ExtensionsService;
+    const A = w.AnalyticsService;
+    const today = S.todayISO();
+    const ym = A.getCurrentPeriodYm(today);
+
+    const od = X.saveAsset({ name: 'Enpara Ekpara', asset_type: 'overdraft', quantity: 20000, credit_limit: 50000, monthly_rate: 4.25, currency: 'TRY' });
+    const [maas] = await S.addTransaction({
+      type: 'income', title: 'Maaş', amount: 100000, currency: 'TRY',
+      category: 'Maaş', due_date: today, payment_method: 'bank', is_paid: false
+    });
+
+    // Tahsilattan önce: -20k + 100k bekleyen = +80k
+    let bal = X.computePeriodBalanceWithOverdraft(S.getLocalTransactions(), ym, 'TRY');
+    assertClose(bal.effectiveRemaining, 80000, 0.01, 'Pre-paid balance should be +80000');
+
+    // Maaşı tahsil edildi işaretle -> Ek Hesap sıfırlanır, yeni gider kaydı oluşturulmaz, net +80k kalır
+    const tRes = await S.togglePaid(maas.id);
+    assert(tRes && tRes.is_paid, 'Expected togglePaid to mark income paid');
+    assertClose(X.getOverdraftAccounts().find((a) => a.id === od.id).quantity, 0, 0.01, 'Ek Hesap must drop to 0');
+    assertEq(S.getLocalTransactions().length, 1, 'No duplicate expense transaction should be created');
+    const savedMaas = S.getLocalTransactions()[0];
+    const maasMeta = w.TxMeta.parse(savedMaas);
+    assertEq(maasMeta.overdraftOffsets.length, 1, 'Expected 1 overdraft offset on salary');
+    assertClose(maasMeta.overdraftOffsets[0].amount, 20000, 0.01, 'Expected 20000 offset amount');
+
+    bal = X.computePeriodBalanceWithOverdraft(S.getLocalTransactions(), ym, 'TRY');
+    assertClose(bal.effectiveRemaining, 80000, 0.01, 'Post-paid balance must stay +80000');
+
+    // Tahsilat işaretini kaldır -> Ek Hesap -20k geri yüklenir, offset temizlenir
+    await S.togglePaid(maas.id);
+    assertClose(X.getOverdraftAccounts().find((a) => a.id === od.id).quantity, 20000, 0.01, 'Unchecking paid must restore Ek Hesap to 20000');
+    assertEq(w.TxMeta.parse(S.getLocalTransactions()[0]).overdraftOffsets.length, 0, 'Offset metadata must be cleared on uncheck');
+    bal = X.computePeriodBalanceWithOverdraft(S.getLocalTransactions(), ym, 'TRY');
+    assertClose(bal.effectiveRemaining, 80000, 0.01, 'Balance after uncheck should remain +80000');
+
+    // Tekrar tahsil et ve sil -> Ek Hesap -20k geri yüklenir
+    await S.togglePaid(maas.id);
+    assertClose(X.getOverdraftAccounts().find((a) => a.id === od.id).quantity, 0, 0.01, 'Ek Hesap should be 0 again');
+    await S.deleteTransaction(maas.id, 'single');
+    assertClose(X.getOverdraftAccounts().find((a) => a.id === od.id).quantity, 20000, 0.01, 'Deleting offset income must restore Ek Hesap to 20000');
+  });
+
+  await test('Overdraft', 'Same-month overdraft expense (20k) + salary (100k) -> 0 Ek Hesap, +80k net (no mükerrer ödeme)', async (w) => {
+    const S = w.StorageService;
+    const X = w.ExtensionsService;
+    const A = w.AnalyticsService;
+    const today = S.todayISO();
+    const ym = A.getCurrentPeriodYm(today);
+
+    const od = X.saveAsset({ name: 'İş Bankası Ek Hesap', asset_type: 'overdraft', quantity: 0, credit_limit: 50000, monthly_rate: 4.25, currency: 'TRY' });
+    await S.addTransaction({
+      type: 'expense', title: 'Fatura (KMH)', amount: 20000, currency: 'TRY',
+      category: 'Faturalar', due_date: today, payment_method: 'overdraft', is_paid: true
+    });
+    X.adjustOverdraftBalance(od.id, 20000);
+
+    const [maas] = await S.addTransaction({
+      type: 'income', title: 'Maaş', amount: 100000, currency: 'TRY',
+      category: 'Maaş', due_date: today, payment_method: 'bank', is_paid: false
+    });
+
+    await S.togglePaid(maas.id);
+    assertClose(X.getOverdraftAccounts().find((a) => a.id === od.id).quantity, 0, 0.01, 'Ek Hesap must be 0');
+    const bal = X.computePeriodBalanceWithOverdraft(S.getLocalTransactions(), ym, 'TRY');
+    assertClose(bal.effectiveRemaining, 80000, 0.01, 'Same-month overdraft expense must NOT be double-deducted (expected +80000, not +60000)');
+  });
+
+  await test('Overdraft', 'Mixed prior-month Ek Hesap (-20k) + same-month overdraft expense (5k) + unpaid Kira (30k) + 100k salary -> +45k', async (w) => {
+    const S = w.StorageService;
+    const X = w.ExtensionsService;
+    const A = w.AnalyticsService;
+    const today = S.todayISO();
+    const ym = A.getCurrentPeriodYm(today);
+
+    const od = X.saveAsset({ name: 'Ziraat KMH', asset_type: 'overdraft', quantity: 20000, credit_limit: 50000, monthly_rate: 4.25, currency: 'TRY' });
+    await S.addTransaction({
+      type: 'expense', title: 'Market KMH', amount: 5000, currency: 'TRY',
+      category: 'Market & Gıda', due_date: today, payment_method: 'overdraft', is_paid: true
+    });
+    X.adjustOverdraftBalance(od.id, 5000); // toplam eksi: 25.000
+    await S.addTransaction({
+      type: 'expense', title: 'Kira', amount: 30000, currency: 'TRY',
+      category: 'Konut & Kira', due_date: today, payment_method: 'bank', is_paid: false
+    });
+    const [maas] = await S.addTransaction({
+      type: 'income', title: 'Maaş', amount: 100000, currency: 'TRY',
+      category: 'Maaş', due_date: today, payment_method: 'bank', is_paid: false
+    });
+
+    let bal = X.computePeriodBalanceWithOverdraft(S.getLocalTransactions(), ym, 'TRY');
+    assertClose(bal.effectiveRemaining, 45000, 0.01, 'Pre-paid mixed balance should be +45000');
+
+    await S.togglePaid(maas.id);
+    assertClose(X.getOverdraftAccounts().find((a) => a.id === od.id).quantity, 0, 0.01, 'Ek Hesap should drop from 25000 to 0');
+    bal = X.computePeriodBalanceWithOverdraft(S.getLocalTransactions(), ym, 'TRY');
+    assertClose(bal.effectiveRemaining, 45000, 0.01, 'Post-paid mixed balance should remain +45000');
+  });
+
+  await test('Overdraft', 'Multi-income offset (8k Ek Ders then 100k Maaş vs -20k) and recordPartialPayment merging', async (w) => {
+    const S = w.StorageService;
+    const X = w.ExtensionsService;
+    const A = w.AnalyticsService;
+    const today = S.todayISO();
+    const ym = A.getCurrentPeriodYm(today);
+
+    const od = X.saveAsset({ name: 'Ek Hesap', asset_type: 'overdraft', quantity: 20000, credit_limit: 50000, monthly_rate: 4.25, currency: 'TRY' });
+    const [ekDers] = await S.addTransaction({
+      type: 'income', title: 'Ek Ders', amount: 8000, currency: 'TRY',
+      category: 'Ek Gelir', due_date: today, payment_method: 'bank', is_paid: false
+    });
+    await S.togglePaid(ekDers.id);
+    assertClose(X.getOverdraftAccounts().find((a) => a.id === od.id).quantity, 12000, 0.01, 'Ek Ders (8k) should reduce -20k to -12k');
+    let bal = X.computePeriodBalanceWithOverdraft(S.getLocalTransactions(), ym, 'TRY');
+    assertClose(bal.effectiveRemaining, -12000, 0.01, 'Balance with only 8k paid against -20k should be -12000');
+
+    const [maas] = await S.addTransaction({
+      type: 'income', title: 'Maaş', amount: 100000, currency: 'TRY',
+      category: 'Maaş', due_date: today, payment_method: 'bank', is_paid: false
+    });
+    // Önce kısmi tahsilat 5k, sonra kalan 95k
+    const p1 = await S.recordPartialPayment(maas.id, 5000, today);
+    assertEq(p1.completed, false, 'Partial payment 5k should not complete 100k');
+    assertClose(X.getOverdraftAccounts().find((a) => a.id === od.id).quantity, 7000, 0.01, '5k partial income should reduce -12k to -7k');
+
+    const p2 = await S.recordPartialPayment(maas.id, 95000, today);
+    assertEq(p2.completed, true, 'Remaining 95k should complete 100k');
+    assertClose(X.getOverdraftAccounts().find((a) => a.id === od.id).quantity, 0, 0.01, 'Ek Hesap should now be 0');
+    const maasTx = S.getLocalTransactions().find((t) => t.id === maas.id);
+    const maasOffsets = w.TxMeta.parse(maasTx).overdraftOffsets;
+    assertEq(maasOffsets.length, 1, 'Offsets on same Ek Hesap should be merged');
+    assertClose(maasOffsets[0].amount, 12000, 0.01, 'Merged offset should be 5k + 7k = 12k');
+
+    bal = X.computePeriodBalanceWithOverdraft(S.getLocalTransactions(), ym, 'TRY');
+    assertClose(bal.effectiveRemaining, 88000, 0.01, 'Final balance must be 108k - 20k = +88000');
+  });
+
+  await test('Overdraft', 'Highest monthly_rate overdraft cleared first & recurring income future rows never inherit [OdMahsup]', async (w) => {
+    const S = w.StorageService;
+    const X = w.ExtensionsService;
+    const today = S.todayISO();
+
+    const lowOd = X.saveAsset({ name: 'Düşük Faiz KMH', asset_type: 'overdraft', quantity: 10000, credit_limit: 50000, monthly_rate: 3.5, currency: 'TRY' });
+    const highOd = X.saveAsset({ name: 'Yüksek Faiz KMH', asset_type: 'overdraft', quantity: 10000, credit_limit: 50000, monthly_rate: 5.0, currency: 'TRY' });
+
+    const odRes = X.applyIncomeToOverdrafts(12000, 'TRY');
+    assertEq(odRes.appliedOffsets.length, 2, 'Expected both overdrafts touched');
+    assertEq(odRes.appliedOffsets[0].assetId, highOd.id, 'Highest rate overdraft must be cleared first');
+    assertClose(X.getOverdraftAccounts().find((a) => a.id === highOd.id).quantity, 0, 0.01, 'High-rate OD must be 0');
+    assertClose(X.getOverdraftAccounts().find((a) => a.id === lowOd.id).quantity, 8000, 0.01, 'Low-rate OD must be 8000');
+
+    const seriesNotes = w.TxMeta.compose({ cleanNotes: 'Aylık Maaş', overdraftOffsets: odRes.appliedOffsets });
+    const created = await S.addTransaction({
+      type: 'income', title: 'Tekrarlı Maaş', amount: 12000, currency: 'TRY',
+      category: 'Maaş', due_date: today, payment_method: 'bank',
+      recurrence: 'monthly', installment_total: 3, is_paid: true, notes: seriesNotes
+    });
+    assertEq(created.length, 3, 'Expected 3 recurring rows');
+    assert(w.TxMeta.parse(created[0]).overdraftOffsets.length === 2, 'First paid row should keep [OdMahsup]');
+    assertEq(w.TxMeta.parse(created[1]).overdraftOffsets.length, 0, 'Row 2 must NOT inherit [OdMahsup]');
+    assertEq(w.TxMeta.parse(created[2]).overdraftOffsets.length, 0, 'Row 3 must NOT inherit [OdMahsup]');
+  });
+
   const passed = results.filter((r) => r.status === 'PASS').length;
   const failed = results.filter((r) => r.status === 'FAIL').length;
   console.log(`\n========== ARTIEKSI TEST SUITE: ${passed} PASS / ${failed} FAIL (Total: ${results.length}) ==========\n`);

@@ -701,7 +701,8 @@ window.StorageService = (() => {
                 paidAmount: meta.paidAmount,
                 partialLogs: meta.partialLogs,
                 statementItems: nextItems,
-                periodShift: meta.periodShift
+                periodShift: meta.periodShift,
+                overdraftOffsets: meta.overdraftOffsets
               });
               rowChanged = true;
             }
@@ -882,17 +883,20 @@ window.StorageService = (() => {
       const rawPayloadAmt = Number(payload.amount);
       let rowAmount = isFuturePending ? 0 : (Number.isFinite(rawPayloadAmt) ? Math.max(0, Number(rawPayloadAmt.toFixed(2))) : 0);
       let rowNotes = payload.notes || '';
-      if (isFuturePending && window.TxMeta) {
+      if (i > 0 && window.TxMeta) {
         const pm = window.TxMeta.parse(rowNotes);
-        rowNotes = window.TxMeta.compose({
-          cleanNotes: pm.cleanNotes,
-          tags: pm.tags,
-          isPendingAmount: true,
-          paidAmount: 0,
-          partialLogs: [],
-          statementItems: [],
-          periodShift: pm.periodShift
-        });
+        if (isFuturePending || pm.overdraftOffsets.length > 0) {
+          rowNotes = window.TxMeta.compose({
+            cleanNotes: pm.cleanNotes,
+            tags: pm.tags,
+            isPendingAmount: isFuturePending ? true : pm.isPendingAmount,
+            paidAmount: 0,
+            partialLogs: [],
+            statementItems: [],
+            periodShift: pm.periodShift,
+            overdraftOffsets: []
+          });
+        }
       }
       records.push({
         id: uuid(),
@@ -964,7 +968,8 @@ window.StorageService = (() => {
               paidAmount: itemMeta.paidAmount,
               partialLogs: itemMeta.partialLogs,
               statementItems: itemMeta.statementItems,
-              periodShift: srcMeta.periodShift
+              periodShift: srcMeta.periodShift,
+              overdraftOffsets: itemMeta.overdraftOffsets
             });
           }
         }
@@ -1025,7 +1030,8 @@ window.StorageService = (() => {
           paidAmount: 0,
           partialLogs: [],
           statementItems: [],
-          periodShift: meta.periodShift
+          periodShift: meta.periodShift,
+          overdraftOffsets: []
         })
       : '[TutarBekleniyor]';
 
@@ -1103,7 +1109,8 @@ window.StorageService = (() => {
           paidAmount: 0,
           partialLogs: [],
           statementItems: [],
-          periodShift: lastMeta.periodShift
+          periodShift: lastMeta.periodShift,
+          overdraftOffsets: []
         })
       : (asPending ? '[TutarBekleniyor]' : (lastTx.notes || ''));
 
@@ -1239,12 +1246,52 @@ window.StorageService = (() => {
 
   async function togglePaid(id) {
     const item = migrateMissingGroupIds(KEYS.TX).find((t) => t.id === id);
-    if (!item) return;
+    if (!item) return null;
     const nextPaid = !item.is_paid;
     let nextNotes = item.notes || '';
+    let odResult = null;
+    let reversedOffsets = [];
+
     if (window.TxMeta) {
       const meta = window.TxMeta.parse(item);
-      if (nextPaid && (meta.paidAmount > 0 || meta.partialLogs.length)) {
+      if (item.type === 'income' && window.ExtensionsService) {
+        if (nextPaid) {
+          let nextOffsets = meta.overdraftOffsets || [];
+          const hasPriorFullOffset = meta.paidAmount <= 0.005 && nextOffsets.length > 0;
+          if (!hasPriorFullOffset) {
+            const newlyReceived = Math.max(0, Number((Number(item.amount || 0) - meta.paidAmount).toFixed(2)));
+            if (newlyReceived > 0.005) {
+              odResult = window.ExtensionsService.applyIncomeToOverdrafts(newlyReceived, item.currency, { gid: item.group_id });
+              nextOffsets = window.TxMeta.mergeOverdraftOffsets(nextOffsets, odResult.appliedOffsets);
+            }
+          }
+          nextNotes = window.TxMeta.compose({
+            cleanNotes: meta.cleanNotes,
+            tags: meta.tags,
+            isPendingAmount: meta.isPendingAmount,
+            paidAmount: 0,
+            partialLogs: [],
+            statementItems: meta.statementItems,
+            periodShift: meta.periodShift,
+            overdraftOffsets: nextOffsets
+          });
+        } else {
+          if (meta.overdraftOffsets && meta.overdraftOffsets.length > 0) {
+            window.ExtensionsService.reverseOverdraftOffsets(meta.overdraftOffsets, item.group_id);
+            reversedOffsets = meta.overdraftOffsets;
+            nextNotes = window.TxMeta.compose({
+              cleanNotes: meta.cleanNotes,
+              tags: meta.tags,
+              isPendingAmount: meta.isPendingAmount,
+              paidAmount: 0,
+              partialLogs: [],
+              statementItems: meta.statementItems,
+              periodShift: meta.periodShift,
+              overdraftOffsets: []
+            });
+          }
+        }
+      } else if (nextPaid && (meta.paidAmount > 0 || meta.partialLogs.length)) {
         nextNotes = window.TxMeta.compose({
           cleanNotes: meta.cleanNotes,
           tags: meta.tags,
@@ -1252,11 +1299,13 @@ window.StorageService = (() => {
           paidAmount: 0,
           partialLogs: [],
           statementItems: meta.statementItems,
-          periodShift: meta.periodShift
+          periodShift: meta.periodShift,
+          overdraftOffsets: meta.overdraftOffsets
         });
       }
     }
     await updateTransaction(id, { is_paid: nextPaid, notes: nextNotes }, 'single');
+    return { is_paid: nextPaid, overdraftResult: odResult, reversedOffsets };
   }
 
   async function recordPartialPayment(id, addAmount, payDate = null) {
@@ -1270,6 +1319,18 @@ window.StorageService = (() => {
     const newPaid = Number((meta.paidAmount + add).toFixed(2));
     const dateStr = payDate || todayISO();
 
+    let odResult = null;
+    let nextOffsets = meta.overdraftOffsets || [];
+    if (item.type === 'income' && window.ExtensionsService) {
+      const effectiveAdd = totalAmt > 0
+        ? Math.min(add, Math.max(0, Number((totalAmt - meta.paidAmount).toFixed(2))))
+        : add;
+      if (effectiveAdd > 0.005) {
+        odResult = window.ExtensionsService.applyIncomeToOverdrafts(effectiveAdd, item.currency, { gid: item.group_id });
+        nextOffsets = window.TxMeta.mergeOverdraftOffsets(nextOffsets, odResult.appliedOffsets);
+      }
+    }
+
     if (totalAmt > 0 && newPaid >= totalAmt - 0.01) {
       const cleanNotes = window.TxMeta.compose({
         cleanNotes: meta.cleanNotes,
@@ -1278,10 +1339,11 @@ window.StorageService = (() => {
         paidAmount: 0,
         partialLogs: [],
         statementItems: meta.statementItems,
-        periodShift: meta.periodShift
+        periodShift: meta.periodShift,
+        overdraftOffsets: nextOffsets
       });
       await updateTransaction(id, { is_paid: true, notes: cleanNotes }, 'single');
-      return { completed: true, paidAmount: totalAmt, remaining: 0 };
+      return { completed: true, paidAmount: totalAmt, remaining: 0, overdraftResult: odResult };
     }
 
     const logs = [...meta.partialLogs, { date: dateStr, amount: Number(add.toFixed(2)) }];
@@ -1292,10 +1354,11 @@ window.StorageService = (() => {
       paidAmount: newPaid,
       partialLogs: logs,
       statementItems: meta.statementItems,
-      periodShift: meta.periodShift
+      periodShift: meta.periodShift,
+      overdraftOffsets: nextOffsets
     });
     await updateTransaction(id, { is_paid: false, notes: nextNotes }, 'single');
-    return { completed: false, paidAmount: newPaid, remaining: Math.max(0, Number((totalAmt - newPaid).toFixed(2))) };
+    return { completed: false, paidAmount: newPaid, remaining: Math.max(0, Number((totalAmt - newPaid).toFixed(2))), overdraftResult: odResult };
   }
 
   async function batchUpdateTransactions(patches) {
@@ -1337,9 +1400,19 @@ window.StorageService = (() => {
     if (!Array.isArray(ids) || !ids.length) return 0;
     const idSet = new Set(ids);
     const all = migrateMissingGroupIds(KEYS.TX);
+    const toDeleteItems = all.filter((t) => idSet.has(t.id));
     const remaining = all.filter((t) => !idSet.has(t.id));
-    const removedCount = all.length - remaining.length;
+    const removedCount = toDeleteItems.length;
     if (!removedCount) return 0;
+
+    if (window.TxMeta && window.ExtensionsService) {
+      toDeleteItems.forEach((tx) => {
+        const meta = window.TxMeta.parse(tx);
+        if (meta.overdraftOffsets && meta.overdraftOffsets.length > 0) {
+          window.ExtensionsService.reverseOverdraftOffsets(meta.overdraftOffsets, tx.group_id);
+        }
+      });
+    }
 
     saveAllRaw(KEYS.TX, remaining);
     if (cloudState.connected && cloudState.group && supabaseClient) {
@@ -1355,14 +1428,27 @@ window.StorageService = (() => {
     if (!target) return;
 
     const toDeleteIds = [];
+    const toDeleteItems = [];
     const remaining = all.filter((item) => {
       let remove = false;
       if (scope === 'single') remove = item.id === id;
       else if (scope === 'future') remove = item.id === id || (target.series_id && item.series_id === target.series_id && item.due_date >= target.due_date);
       else if (scope === 'all') remove = item.id === id || (target.series_id && item.series_id === target.series_id);
-      if (remove) toDeleteIds.push(item.id);
+      if (remove) {
+        toDeleteIds.push(item.id);
+        toDeleteItems.push(item);
+      }
       return !remove;
     });
+
+    if (window.TxMeta && window.ExtensionsService) {
+      toDeleteItems.forEach((tx) => {
+        const meta = window.TxMeta.parse(tx);
+        if (meta.overdraftOffsets && meta.overdraftOffsets.length > 0) {
+          window.ExtensionsService.reverseOverdraftOffsets(meta.overdraftOffsets, tx.group_id);
+        }
+      });
+    }
 
     saveAllRaw(KEYS.TX, remaining);
 

@@ -309,73 +309,14 @@
       alertSlot.innerHTML = '';
     }
 
-    // Ek Hesap / Avans (KMH) bakiyesini ÇİFT SAYIM YAPMADAN güncel ve gelecek dönemlere yansıt:
-    // Kullanıcının girdiği Ek Hesap bakiyesi, bugüne kadar ödenmiş işlemler sonrası eldeki GERÇEK güncel eksi bakiyedir.
-    const nwHome = X.computeNetWorth(txs, base);
-    const odDebt = nwHome.totalOverdraftDebt > 0.01 ? nwHome.totalOverdraftDebt : 0;
-    const activePeriodYm = A.getCurrentPeriodYm();
-    const isCurrentPeriod = !isAllScope && currentYm === activePeriodYm;
-    const isFuturePeriod = !isAllScope && currentYm > activePeriodYm;
-
-    const calcPendingIncome = (periodSum) => {
-      if (periodSum.receivedIncome > 0.01 || periodSum.paidExpense <= 0.01) {
-        return Math.max(0, periodSum.totalIncome - periodSum.receivedIncome);
-      }
-      // Giderler ödendi işaretlenip bugünkü/geçmiş gelirler tiklenmediyse yalnızca gelecek tarihli gelirleri bekliyor say
-      return periodSum.items
-        .filter((t) => t.type === 'income' && !t.is_paid && t.due_date > today)
-        .reduce((acc, t) => acc + C.convert(t.amount, t.currency, base), 0);
-    };
-
-    let heroLabel = isAllScope ? 'Tüm Zamanlar Kalan Net' : 'Aylık Kalan Gelir';
-    let effectiveRemaining = Number(sum.remainingIncome.toFixed(2));
-    let heroOdNoteHtml = '';
-
-    if (odDebt > 0) {
-      const activeSum = isCurrentPeriod ? sum : A.summarizeMonth(txs, activePeriodYm, base);
-      const activePendingInc = calcPendingIncome(activeSum);
-      const activeEndCash = Number((-odDebt + activePendingInc - activeSum.unpaidExpense).toFixed(2));
-      const rawSign = sum.remainingIncome >= 0 ? '+' : '';
-
-      if (isCurrentPeriod) {
-        heroLabel = 'Güncel Kalan (Ek Hesap Dahil)';
-        effectiveRemaining = activeEndCash;
-        const pendingDelta = Number((activePendingInc - activeSum.unpaidExpense).toFixed(2));
-        if (Math.abs(pendingDelta) >= 0.01) {
-          const pSign = pendingDelta >= 0 ? '+' : '';
-          heroOdNoteHtml = `🔻 Ek Hesap (-${C.format(odDebt, base)}) ${pSign}${C.format(pendingDelta, base)} bekleyen · Dönem neti: ${rawSign}${C.format(sum.remainingIncome, base)}`;
-        } else {
-          heroOdNoteHtml = `🔻 Güncel Ek Hesap: -${C.format(odDebt, base)} · Bu dönem neti: ${rawSign}${C.format(sum.remainingIncome, base)}`;
-        }
-      } else if (isFuturePeriod) {
-        // Güncel dönem sonu tahmini bakiyesinden seçili gelecek döneme kadar kümülatif ilerle ([Devir:] çift sayılmaz)
-        let carryIn = activeEndCash;
-        let stepYm = A.shiftMonthKey(activePeriodYm, 1);
-        let guard = 0;
-        while (stepYm < currentYm && guard < 60) {
-          const midSum = A.summarizeMonth(txs, stepYm, base);
-          const midFlow = midSum.items
-            .filter((t) => !String(t.notes || '').includes('[Devir:'))
-            .reduce((acc, t) => acc + (t.type === 'income' ? 1 : -1) * C.convert(t.amount, t.currency, base), 0);
-          carryIn = Number((carryIn + midFlow).toFixed(2));
-          stepYm = A.shiftMonthKey(stepYm, 1);
-          guard++;
-        }
-        const curFlowNoDevir = sum.items
-          .filter((t) => !String(t.notes || '').includes('[Devir:'))
-          .reduce((acc, t) => acc + (t.type === 'income' ? 1 : -1) * C.convert(t.amount, t.currency, base), 0);
-
-        if (carryIn < -0.01) {
-          heroLabel = 'Aylık Kalan Gelir (Ek Hesap Dahil)';
-          effectiveRemaining = Number((carryIn + curFlowNoDevir).toFixed(2));
-          heroOdNoteHtml = `🔻 Devreden Ek Hesap (${C.format(carryIn, base)}) dahil · Dönem neti: ${rawSign}${C.format(sum.remainingIncome, base)}`;
-        } else {
-          heroOdNoteHtml = `✅ Ek Hesap önceki dönemde kapanıyor · Dönem neti: ${rawSign}${C.format(sum.remainingIncome, base)}`;
-        }
-      } else if (isAllScope) {
-        heroOdNoteHtml = `🔻 Güncel Ek Hesap: -${C.format(odDebt, base)}`;
-      }
-    }
+    // Ek Hesap / Avans (KMH) bakiyesini ve gelirden yapılan mahsupları ÇİFT SAYIM YAPMADAN yansıt
+    const bal = X.computePeriodBalanceWithOverdraft(txs, isAllScope ? 'ALL' : currentYm, base);
+    const nwHome = bal.nw;
+    const odDebt = bal.odDebt;
+    const isCurrentPeriod = bal.isCurrentPeriod;
+    const heroLabel = bal.heroLabel;
+    const effectiveRemaining = bal.effectiveRemaining;
+    const heroOdNoteHtml = bal.heroOdNoteHtml;
 
     $('heroLabelText').textContent = heroLabel;
     $('heroRemaining').textContent = C.format(effectiveRemaining, base);
@@ -1112,6 +1053,22 @@
       partialPill = `<span class="pill pill-partial">½ Ödenen: ${C.formatCompact(meta.paidAmount, tx.currency)}<span class="partial-mini-bar"><span style="width:${pPct}%"></span></span></span>`;
     }
 
+    let odOffsetPill = '';
+    let odOffsetNetLine = '';
+    if (tx.type === 'income' && meta.overdraftOffsets && meta.overdraftOffsets.length > 0) {
+      const offsetInTxCur = meta.overdraftOffsets.reduce(
+        (acc, o) => acc + (o.currency === tx.currency ? o.amount : C.convert(o.amount, o.currency, tx.currency)),
+        0
+      );
+      if (offsetInTxCur > 0.005) {
+        odOffsetPill = `<span class="pill pill-danger">🔻 ${C.formatCompact(offsetInTxCur, tx.currency)} Ek Hesap mahsubu</span>`;
+        const netIncome = Number((Number(tx.amount || 0) - offsetInTxCur).toFixed(2));
+        if (netIncome > 0.01) {
+          odOffsetNetLine = `<div class="tx-sub-amount num num-mask" style="color:var(--primary); font-weight:700;">Net: +${C.format(netIncome, tx.currency)}</div>`;
+        }
+      }
+    }
+
     const tagsHtml = meta.tags.map((t) => `<span class="pill pill-tag">#${escapeHtml(t)}</span>`).join('');
 
     const cardPill = cardObj
@@ -1119,6 +1076,9 @@
       : '';
 
     const subLines = [];
+    if (odOffsetNetLine) {
+      subLines.push(odOffsetNetLine);
+    }
     if (meta.isPartiallyPaid) {
       subLines.push(`<div class="tx-sub-amount num num-mask" style="color:var(--info); font-weight:700;">Kalan: ${C.format(meta.remainingAmount, tx.currency)}</div>`);
     }
@@ -1148,6 +1108,7 @@
             ${pendingPill}
             ${shiftPill}
             ${partialPill}
+            ${odOffsetPill}
             ${tagsHtml}
           </div>
         </div>
@@ -1263,7 +1224,8 @@
       paidAmount: meta.paidAmount,
       partialLogs: meta.partialLogs,
       statementItems: items,
-      periodShift: meta.periodShift
+      periodShift: meta.periodShift,
+      overdraftOffsets: meta.overdraftOffsets
     });
 
     startGlobalLoading('Kalem siliniyor...');
@@ -1309,7 +1271,8 @@
           paidAmount: meta.paidAmount,
           partialLogs: meta.partialLogs,
           statementItems: items,
-          periodShift: meta.periodShift
+          periodShift: meta.periodShift,
+          overdraftOffsets: meta.overdraftOffsets
         });
 
         startGlobalLoading('Kategori güncelleniyor...');
@@ -1372,6 +1335,31 @@
     }
   }
 
+  function formatOverdraftOffsetToast(res, txCurrency, baseLabel = '✓ Tahsil edildi') {
+    if (!res) return baseLabel;
+    const cur = txCurrency || C.getBaseCurrency();
+    const base = C.getBaseCurrency();
+    if (res.overdraftResult && res.overdraftResult.appliedOffsets && res.overdraftResult.appliedOffsets.length > 0) {
+      const applied = res.overdraftResult.totalAppliedInIncomeCur;
+      const remInc = res.overdraftResult.remainingIncome;
+      const remOdBase = res.overdraftResult.totalRemainingOdDebtInBase;
+      if (remOdBase <= 0.01) {
+        return remInc > 0.01
+          ? `${baseLabel} · ${C.format(applied, cur)} Ek Hesap sıfırlandı → Net: +${C.format(remInc, cur)}`
+          : `${baseLabel} · ${C.format(applied, cur)} Ek Hesaptan düşüldü (Ek Hesap sıfırlandı)`;
+      }
+      return `${baseLabel} · ${C.format(applied, cur)} Ek Hesaptan düşüldü (Kalan eksi: -${C.format(remOdBase, base)})`;
+    }
+    if (res.reversedOffsets && res.reversedOffsets.length > 0) {
+      const revAmt = res.reversedOffsets.reduce(
+        (acc, o) => acc + (o.currency === cur ? o.amount : C.convert(o.amount, o.currency, cur)),
+        0
+      );
+      return `Geri alındı · ${C.format(revAmt, cur)} Ek Hesap bakiyesine iade edildi`;
+    }
+    return baseLabel;
+  }
+
   function bindTxRowEvents(container) {
     if (bulkSelectMode) {
       container.querySelectorAll('[data-bulk-id]').forEach((chk) => {
@@ -1402,8 +1390,12 @@
         btn.dataset.busy = '1';
         startGlobalLoading('Durum güncelleniyor...');
         try {
-          await S.togglePaid(btn.dataset.toggle);
-          showToast('Ödeme durumu güncellendi');
+          const txBefore = S.getLocalTransactions().find((t) => t.id === btn.dataset.toggle);
+          const toggleRes = await S.togglePaid(btn.dataset.toggle);
+          const fallbackMsg = toggleRes && toggleRes.is_paid && txBefore && txBefore.type === 'income'
+            ? '✓ Tahsil edildi'
+            : 'Ödeme durumu güncellendi';
+          showToast(formatOverdraftOffsetToast(toggleRes, txBefore ? txBefore.currency : C.getBaseCurrency(), fallbackMsg));
         } finally {
           delete btn.dataset.busy;
           stopGlobalLoading();
@@ -2159,11 +2151,16 @@
   function openPeriodCloseModal() {
     const txs = S.getLocalTransactions();
     const base = C.getBaseCurrency();
-    const sum = A.summarizeMonth(txs, currentYm, base);
+    const bal = X.computePeriodBalanceWithOverdraft(txs, currentYm, base);
+    const sum = bal.sum;
     const range = A.getPeriodRange(currentYm);
     const nextYm = A.shiftMonthKey(currentYm, 1);
     const nextRange = A.getPeriodRange(nextYm);
-    const nw = X.computeNetWorth(txs, base);
+    const nw = bal.nw;
+    const priorOdSettled = bal.offsetStats.priorOdSettled;
+    const netAfterOd = bal.odDebt > 0.01
+      ? bal.effectiveRemaining
+      : Number((sum.remainingIncome - priorOdSettled).toFixed(2));
 
     $('periodCloseTitle').textContent = `📦 ${range.shortLabel} Dönemini Kapat`;
 
@@ -2176,8 +2173,9 @@
       <div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:6px; font-size:12px;">
         <span>Gelir: <strong class="num" style="color:var(--income-color);">${C.format(sum.totalIncome, base)}</strong></span>
         <span>Ödenen: <strong class="num">${C.format(sum.paidExpense, base)}</strong></span>
-        <span>Dönem Neti: <strong class="num" style="color:${sum.remainingIncome >= 0 ? 'var(--primary)' : 'var(--danger)'};">${sum.remainingIncome >= 0 ? '+' : ''}${C.format(sum.remainingIncome, base)}</strong></span>
+        <span>Dönem Neti: <strong class="num" style="color:${netAfterOd >= 0 ? 'var(--primary)' : 'var(--danger)'};">${netAfterOd >= 0 ? '+' : ''}${C.format(netAfterOd, base)}</strong></span>
       </div>
+      ${priorOdSettled > 0.01 ? `<div class="hint-text" style="margin:5px 0 0; color:var(--primary); font-weight:700;">✅ Önceki dönemden devreden ${C.format(priorOdSettled, base)} Ek Hesap borcu gelirden düşüldü (ham dönem neti: ${sum.remainingIncome >= 0 ? '+' : ''}${C.format(sum.remainingIncome, base)}).</div>` : ''}
       ${nw.totalOverdraftDebt > 0.01 ? `<div class="hint-text" style="margin:5px 0 0; color:var(--expense-color); font-weight:700;">🔻 Aktif Ek Hesap eksi bakiyeniz: -${C.format(nw.totalOverdraftDebt, base)}</div>` : ''}
     `;
 
@@ -2201,14 +2199,14 @@
       $('periodCloseUnpaidList').innerHTML = '';
     }
 
-    const cashSurplus = Number((sum.totalIncome - sum.paidExpense).toFixed(2));
-    const suggestedAmt = sum.remainingIncome > 0 ? sum.remainingIncome : (cashSurplus > 0 ? cashSurplus : 0);
+    const cashSurplus = Number((sum.totalIncome - sum.paidExpense - priorOdSettled).toFixed(2));
+    const suggestedAmt = netAfterOd > 0 ? netAfterOd : (cashSurplus > 0 ? cashSurplus : 0);
     const hasOds = nw.totalOverdraftDebt > 0.01;
     const hasAssets = X.getAssets().some((a) => a.asset_type !== 'overdraft');
     const hasGoals = S.getLocalGoals().length > 0;
     const alreadyClosed = S.isPeriodClosed(currentYm);
 
-    if (hasOds && sum.remainingIncome <= 0.01) {
+    if (hasOds && netAfterOd <= 0.01) {
       // Eksi bakiye zaten Ek Hesap üzerinden sonraki döneme otomatik taşındığı için çift sayımı önle
       $('periodCloseAction').value = 'none';
       $('periodCloseAmount').value = '0';
@@ -2219,9 +2217,9 @@
       else if (hasGoals) $('periodCloseAction').value = 'goal';
       else $('periodCloseAction').value = 'rollover';
       $('periodCloseAmount').value = Number(suggestedAmt).toFixed(2);
-    } else if (sum.remainingIncome < -0.01) {
+    } else if (netAfterOd < -0.01) {
       $('periodCloseAction').value = 'rollover';
-      $('periodCloseAmount').value = Number(Math.abs(sum.remainingIncome)).toFixed(2);
+      $('periodCloseAmount').value = Number(Math.abs(netAfterOd)).toFixed(2);
     } else {
       $('periodCloseAction').value = 'none';
       $('periodCloseAmount').value = '0';
@@ -4159,6 +4157,88 @@
     }
   }
 
+  function populateTxIncomeOverdraftUI() {
+    const box = $('txIncomeOverdraftBox');
+    const sel = $('txIncomeOverdraftTarget');
+    if (!box || !sel) return;
+    const activeOds = X.getOverdraftAccounts().filter((o) => Number(o.quantity) > 0.005);
+    const editId = $('txId')?.value || '';
+    const existing = editId ? S.getLocalTransactions().find((t) => t.id === editId) : null;
+    const existingMeta = existing ? M.parse(existing) : null;
+    const alreadyOffset = Boolean(existingMeta && existingMeta.overdraftOffsets && existingMeta.overdraftOffsets.length > 0);
+    const showIncomeOd = modalTxType === 'income' && activeOds.length > 0 && !alreadyOffset;
+
+    box.style.display = showIncomeOd ? 'block' : 'none';
+    if (!showIncomeOd) return;
+
+    const prev = sel.value;
+    const base = C.getBaseCurrency();
+    const totalUsedBase = activeOds.reduce((acc, o) => acc + C.convert(o.quantity, o.currency || base, base), 0);
+    const sortedOds = [...activeOds].sort((a, b) => X.computeOverdraftStats(b).monthlyRate - X.computeOverdraftStats(a).monthlyRate);
+
+    sel.innerHTML = `<option value="__ALL__">⚡ Tüm Ek Hesaplar (Yüksek faizden başlayarak · -${C.formatCompact(totalUsedBase, base)})</option>` +
+      sortedOds.map((o) => {
+        const cur = o.currency || base;
+        return `<option value="${o.id}">🔻 ${escapeHtml(o.name)} (Eksi: -${C.format(o.quantity, cur)})</option>`;
+      }).join('');
+    if (prev && (prev === '__ALL__' || sortedOds.some((o) => o.id === prev))) {
+      sel.value = prev;
+    } else if (sortedOds.length === 1) {
+      sel.value = sortedOds[0].id;
+    } else {
+      sel.value = '__ALL__';
+    }
+    updateTxIncomeOdPreview();
+  }
+
+  function updateTxIncomeOdPreview() {
+    const box = $('txIncomeOverdraftBox');
+    const previewEl = $('lblTxIncomeOdPreview');
+    const targetWrap = $('txIncomeOdTargetWrap');
+    if (!box || !previewEl || box.style.display === 'none') return;
+
+    const enabled = Boolean($('txIncomeAutoOffsetOd')?.checked);
+    if (targetWrap) targetWrap.style.display = enabled ? 'block' : 'none';
+    if (!enabled) {
+      previewEl.textContent = 'Bu gelir tahsil edildiğinde Ek Hesap bakiyesine otomatik dokunulmaz.';
+      return;
+    }
+
+    const rawAmt = parseFloat(String($('txAmount')?.value || '0').replace(',', '.'));
+    const cur = $('txCurrency')?.value || C.getBaseCurrency();
+    const base = C.getBaseCurrency();
+    const targetId = $('txIncomeOverdraftTarget')?.value || '__ALL__';
+    const activeOds = X.getOverdraftAccounts().filter((o) => Number(o.quantity) > 0.005);
+    const selectedOds = (targetId && targetId !== '__ALL__')
+      ? activeOds.filter((o) => o.id === targetId)
+      : activeOds;
+    const targetDebtInCur = selectedOds.reduce((acc, o) => {
+      const oCur = o.currency || base;
+      return acc + (oCur === cur ? Number(o.quantity) : C.convert(o.quantity, oCur, cur));
+    }, 0);
+
+    if (!Number.isFinite(rawAmt) || rawAmt <= 0) {
+      previewEl.textContent = `Aktif eksi bakiye: -${C.format(targetDebtInCur, cur)}. Tutar girdiğinizde net kalan otomatik hesaplanır.`;
+      return;
+    }
+
+    const editId = $('txId')?.value || '';
+    const existing = editId ? S.getLocalTransactions().find((t) => t.id === editId) : null;
+    const prevPaid = existing && !existing.is_paid ? M.parse(existing).paidAmount : 0;
+    const incoming = Math.max(0, Number((rawAmt - prevPaid).toFixed(2)));
+    const deduct = Math.min(incoming, Number(targetDebtInCur.toFixed(2)));
+    const netLeft = Math.max(0, Number((incoming - deduct).toFixed(2)));
+    const remDebt = Math.max(0, Number((targetDebtInCur - deduct).toFixed(2)));
+    const isPaidNow = Boolean($('txPaid')?.checked);
+    const prefix = isPaidNow ? '' : 'Tahsil edildiğinde: ';
+
+    if (remDebt <= 0.01) {
+      previewEl.textContent = `${prefix}${C.format(deduct, cur)} eksi bakiyeyi sıfırlar → Net kalan: +${C.format(netLeft, cur)} (mükerrer gider oluşmaz)`;
+    } else {
+      previewEl.textContent = `${prefix}${C.format(deduct, cur)} eksi bakiyeden düşülür → Kalan eksi: -${C.format(remDebt, cur)}`;
+    }
+  }
+
   function toggleCardPickerVisibility() {
     const methodVal = $('txMethod').value;
     const catVal = $('txCategory') ? $('txCategory').value : '';
@@ -4178,6 +4258,8 @@
       $('txOverdraftPickerBox').style.display = showOd ? 'block' : 'none';
       if (showOd) populateTxOverdraftSelect();
     }
+
+    populateTxIncomeOverdraftUI();
   }
 
   function setModalTxType(type) {
@@ -4260,12 +4342,15 @@
     $('txPeriodShift').value = '0';
     $('txTags').value = '';
     if ($('txStmtInfoSlot')) $('txStmtInfoSlot').style.display = 'none';
+    if ($('txOdOffsetInfoSlot')) $('txOdOffsetInfoSlot').style.display = 'none';
+    if ($('txIncomeAutoOffsetOd')) $('txIncomeAutoOffsetOd').checked = true;
     $('txPartialBox').style.display = 'none';
     renderTxTagSuggestions();
     $('txPaid').checked = Boolean(opts.instant);
     $('txInstallments').value = 1;
     $('txRecurrence').value = 'none';
     populateCardSelect('');
+    updateTxIncomeOdPreview();
     $('txModal').classList.add('open');
     setTimeout(() => $('txTitle').focus(), 120);
   }
@@ -4314,12 +4399,17 @@
     listEl.querySelectorAll('[data-series-toggle]').forEach((b) => {
       b.addEventListener('click', async (ev) => {
         ev.stopPropagation();
-        await S.togglePaid(b.dataset.seriesToggle);
+        const txBefore = S.getLocalTransactions().find((t) => t.id === b.dataset.seriesToggle);
+        const toggleRes = await S.togglePaid(b.dataset.seriesToggle);
+        if (toggleRes && ((toggleRes.overdraftResult && toggleRes.overdraftResult.appliedOffsets.length) || (toggleRes.reversedOffsets && toggleRes.reversedOffsets.length))) {
+          showToast(formatOverdraftOffsetToast(toggleRes, txBefore ? txBefore.currency : C.getBaseCurrency()));
+        }
         renderSeriesHistoryPanel(seriesId, currentTxId);
         // Eğer aktif kayıt değiştiyse checkbox'ı eşle
         if (b.dataset.seriesToggle === currentTxId) {
           const refreshed = S.getLocalTransactions().find((x) => x.id === currentTxId);
           if (refreshed) $('txPaid').checked = Boolean(refreshed.is_paid);
+          populateTxIncomeOverdraftUI();
         }
       });
     });
@@ -4410,6 +4500,20 @@
         $('txStmtInfoSlot').style.display = 'none';
       }
     }
+    if ($('txOdOffsetInfoSlot')) {
+      if (tx.type === 'income' && meta.overdraftOffsets && meta.overdraftOffsets.length > 0) {
+        const totalOff = meta.overdraftOffsets.reduce(
+          (acc, o) => acc + (o.currency === tx.currency ? o.amount : C.convert(o.amount, o.currency, tx.currency)),
+          0
+        );
+        const netLeft = Math.max(0, Number((Number(tx.amount || 0) - totalOff).toFixed(2)));
+        $('txOdOffsetInfoSlot').textContent = `🔻 Bu gelirden ${C.format(totalOff, tx.currency)} Ek Hesap eksi bakiyesine mahsup edildi (Net: +${C.format(netLeft, tx.currency)}). “Ödendi / Tahsil Edildi” işaretini kaldırırsanız veya kaydı silerseniz Ek Hesap bakiyesi otomatik geri yüklenir.`;
+        $('txOdOffsetInfoSlot').style.display = 'block';
+      } else {
+        $('txOdOffsetInfoSlot').style.display = 'none';
+      }
+    }
+    if ($('txIncomeAutoOffsetOd')) $('txIncomeAutoOffsetOd').checked = true;
     $('txPaid').checked = Boolean(tx.is_paid);
     $('txEditScope').value = 'single';
 
@@ -4907,7 +5011,8 @@
         paidAmount: meta.paidAmount,
         partialLogs: meta.partialLogs,
         statementItems: items,
-        periodShift: meta.periodShift
+        periodShift: meta.periodShift,
+        overdraftOffsets: meta.overdraftOffsets
       });
 
       await runWithLoading('Kaydediliyor...', async () => {
@@ -4927,6 +5032,12 @@
       toggleCardPickerVisibility();
     });
     $('txMethod').addEventListener('change', toggleCardPickerVisibility);
+    ['txAmount', 'txCurrency', 'txPaid', 'txIncomeAutoOffsetOd', 'txIncomeOverdraftTarget'].forEach((fid) => {
+      const el = $(fid);
+      if (!el) return;
+      el.addEventListener('input', updateTxIncomeOdPreview);
+      el.addEventListener('change', updateTxIncomeOdPreview);
+    });
 
     $('txPendingAmount').addEventListener('change', (e) => {
       const checked = Boolean(e.target.checked);
@@ -4995,13 +5106,15 @@
       await runWithLoading('Ödeme işleniyor...', async () => {
         try {
           const res = await S.recordPartialPayment(id, val);
+          const updated = S.getLocalTransactions().find((t) => t.id === id);
+          const cur = updated ? updated.currency : C.getBaseCurrency();
           if (res && res.completed) {
             $('txModal').classList.remove('open');
-            showToast('Tutarın tamamı kapandı — Ödendi işaretlendi!');
+            showToast(formatOverdraftOffsetToast(res, cur, 'Tutarın tamamı kapandı — Ödendi işaretlendi!'));
           } else {
-            const updated = S.getLocalTransactions().find((t) => t.id === id);
             if (updated) renderTxPartialSection(updated);
-            showToast(`Kısmi ödeme işlendi (Kalan: ${C.format(res.remaining, updated ? updated.currency : C.getBaseCurrency())})`);
+            const baseMsg = `Kısmi ödeme işlendi (Kalan: ${C.format(res.remaining, cur)})`;
+            showToast(formatOverdraftOffsetToast(res, cur, baseMsg));
           }
         } catch (err) {
           alert(err.message);
@@ -5016,20 +5129,65 @@
         try {
           const id = $('txId').value;
           const isPending = Boolean($('txPendingAmount').checked);
-          const isPaidNow = Boolean($('txPaid').checked);
+          let isPaidNow = Boolean($('txPaid').checked);
           const rawAmt = parseFloat(String($('txAmount').value || '').replace(',', '.'));
           const safeAmt = isNaN(rawAmt) ? 0 : Number(rawAmt.toFixed(2));
+          const txCur = $('txCurrency').value;
+          const txDateVal = $('txDate').value;
+          const txMethodVal = $('txMethod').value;
 
+          let existing = null;
           let existingMeta = null;
           let prevPaid = 0;
           let prevLogs = [];
           if (id) {
-            const existing = S.getLocalTransactions().find((t) => t.id === id);
+            existing = S.getLocalTransactions().find((t) => t.id === id) || null;
             if (existing) {
               existingMeta = M.parse(existing);
               if (!isPaidNow) {
                 prevPaid = existingMeta.paidAmount;
                 prevLogs = existingMeta.partialLogs;
+              }
+            }
+          }
+
+          // Yeni gelir / mevcut gelir düzenlemesinde Ek Hesap otomatik mahsubu & geri alımı
+          const autoOffsetChecked = Boolean($('txIncomeAutoOffsetOd')?.checked);
+          const preferredOdId = $('txIncomeOverdraftTarget')?.value || '__ALL__';
+          let nextOffsets = existingMeta ? (existingMeta.overdraftOffsets || []) : [];
+          let odToastPayload = null;
+
+          if (!id) {
+            if (modalTxType === 'income' && isPaidNow && safeAmt > 0 && autoOffsetChecked && X.getOverdraftAccounts().some((o) => Number(o.quantity) > 0.005)) {
+              const odApplyRes = X.applyIncomeToOverdrafts(safeAmt, txCur, { preferredAssetId: preferredOdId });
+              if (odApplyRes.appliedOffsets.length > 0) {
+                nextOffsets = odApplyRes.appliedOffsets;
+                odToastPayload = { overdraftResult: odApplyRes };
+              }
+            }
+          } else if (existing) {
+            const prevOffsets = existingMeta ? (existingMeta.overdraftOffsets || []) : [];
+            if (prevOffsets.length > 0) {
+              if (!isPaidNow || modalTxType !== 'income') {
+                X.reverseOverdraftOffsets(prevOffsets, existing.group_id);
+                nextOffsets = [];
+                odToastPayload = { reversedOffsets: prevOffsets };
+              } else if (Math.abs(safeAmt - Number(existing.amount || 0)) > 0.005 || txCur !== existing.currency) {
+                X.reverseOverdraftOffsets(prevOffsets, existing.group_id);
+                const reRes = X.applyIncomeToOverdrafts(safeAmt, txCur, { gid: existing.group_id });
+                nextOffsets = reRes.appliedOffsets;
+                odToastPayload = { overdraftResult: reRes };
+              } else {
+                nextOffsets = prevOffsets;
+              }
+            } else if (modalTxType === 'income' && isPaidNow && !existing.is_paid && safeAmt > 0 && autoOffsetChecked && X.getOverdraftAccounts().some((o) => Number(o.quantity) > 0.005)) {
+              const incrementalAmt = Math.max(0, Number((safeAmt - (existingMeta ? existingMeta.paidAmount : 0)).toFixed(2)));
+              if (incrementalAmt > 0.005) {
+                const odApplyRes = X.applyIncomeToOverdrafts(incrementalAmt, txCur, { preferredAssetId: preferredOdId, gid: existing.group_id });
+                if (odApplyRes.appliedOffsets.length > 0) {
+                  nextOffsets = odApplyRes.appliedOffsets;
+                  odToastPayload = { overdraftResult: odApplyRes };
+                }
               }
             }
           }
@@ -5046,6 +5204,14 @@
           const extendFutureChecked = Boolean(id && isPending && $('txPendingExtendWrap').style.display !== 'none' && $('txPendingExtendFuture').checked);
           const customExtendMonths = Math.min(60, Math.max(1, parseInt($('txPendingExtendMonths').value, 10) || 11));
 
+          // Bugünkü/geçmiş tekil Ek Hesap giderini doğrudan Ek Hesaba ekliyorsak çift sayımı önlemek için ödendi işaretle
+          const selectedExpOdId = (!id && modalTxType === 'expense' && txMethodVal === 'overdraft' && $('txOverdraftAutoAdd')?.checked)
+            ? ($('txOverdraftId')?.value || '')
+            : '';
+          if (selectedExpOdId && safeAmt > 0 && !isCreatingSeries && txDateVal <= S.todayISO()) {
+            isPaidNow = true;
+          }
+
           const pendingFutureOnly = isPending && safeAmt > 0 && (isCreatingSeries || extendFutureChecked);
           const markCurrentPending = isPending && !isPaidNow && !pendingFutureOnly;
 
@@ -5056,18 +5222,19 @@
             paidAmount: isPaidNow ? 0 : prevPaid,
             partialLogs: isPaidNow ? [] : prevLogs,
             statementItems: existingMeta ? existingMeta.statementItems : [],
-            periodShift: periodShiftVal
+            periodShift: periodShiftVal,
+            overdraftOffsets: nextOffsets
           });
 
           const payload = {
             type: modalTxType,
             title: $('txTitle').value,
             amount: safeAmt,
-            currency: $('txCurrency').value,
+            currency: txCur,
             category: $('txCategory').value,
             subcategory: $('txSubcategory').value,
-            due_date: $('txDate').value,
-            payment_method: $('txMethod').value,
+            due_date: txDateVal,
+            payment_method: txMethodVal,
             card_id: ($('txCardPickerBox').style.display !== 'none') ? ($('txCardId').value || null) : null,
             recurrence: recurrenceVal,
             installment_total: instTotalVal,
@@ -5084,23 +5251,25 @@
               const added = await S.extendSeriesWithPending(id, customExtendMonths);
               showToast(added ? `Kayıt güncellendi ve sonraki ${added} ay “Tutar Bekleniyor” olarak eklendi!` : 'Kayıt güncellendi');
             } else {
-              showToast('Kayıt güncellendi');
+              showToast(odToastPayload ? formatOverdraftOffsetToast(odToastPayload, txCur, 'Kayıt güncellendi') : 'Kayıt güncellendi');
             }
           } else {
             const created = await S.addTransaction(payload);
-            const odId = (payload.type === 'expense' && payload.payment_method === 'overdraft' && $('txOverdraftAutoAdd')?.checked)
-              ? ($('txOverdraftId')?.value || '')
-              : '';
-            if (odId && safeAmt > 0) {
-              const odObj = X.getOverdraftAccounts().find((o) => o.id === odId);
+            const appliedExpOd = Boolean(selectedExpOdId && safeAmt > 0 && isPaidNow);
+            if (appliedExpOd) {
+              const odObj = X.getOverdraftAccounts().find((o) => o.id === selectedExpOdId);
               const odCur = (odObj && odObj.currency) || C.getBaseCurrency();
               const odAmt = payload.currency === odCur ? safeAmt : C.convert(safeAmt, payload.currency, odCur);
-              X.adjustOverdraftBalance(odId, odAmt);
+              X.adjustOverdraftBalance(selectedExpOdId, odAmt);
             }
             if (created.length > 1 && isPending) {
-              showToast(`${created.length} aylık kayıt oluşturuldu — gelecek aylar “Tutar Bekleniyor” olarak eklendi!`);
-            } else if (odId && safeAmt > 0) {
+              showToast(odToastPayload
+                ? formatOverdraftOffsetToast(odToastPayload, txCur, `${created.length} aylık kayıt eklendi`)
+                : `${created.length} aylık kayıt oluşturuldu — gelecek aylar “Tutar Bekleniyor” olarak eklendi!`);
+            } else if (appliedExpOd) {
               showToast('Kayıt eklendi ve Ek Hesap eksi bakiyesine işlendi');
+            } else if (odToastPayload) {
+              showToast(formatOverdraftOffsetToast(odToastPayload, txCur, 'Kayıt eklendi'));
             } else {
               showToast(created.length > 1 ? `${created.length} taksit/tekrar oluşturuldu` : 'Kayıt eklendi');
             }
@@ -5160,12 +5329,15 @@
     $('btnGoalMaxMonthly').addEventListener('click', () => {
       const base = C.getBaseCurrency();
       const targetCur = $('goalCurrency').value || base;
-      const sum = A.summarizeMonth(S.getLocalTransactions(), currentYm, base);
-      if (sum.remainingIncome <= 0) {
+      const bal = X.computePeriodBalanceWithOverdraft(S.getLocalTransactions(), currentYm, base);
+      const availNet = bal.odDebt > 0.01
+        ? bal.effectiveRemaining
+        : Number((bal.sum.remainingIncome - bal.offsetStats.priorOdSettled).toFixed(2));
+      if (availNet <= 0) {
         showToast('Bu dönem için artı kalan gelir bulunmuyor.');
         return;
       }
-      const converted = C.convert(sum.remainingIncome, base, targetCur);
+      const converted = C.convert(availNet, base, targetCur);
       $('goalMonthly').value = Math.floor(converted);
       showToast(`Dönem kalan geliri (${C.format(converted, targetCur)}) aktarıldı`);
     });
@@ -5567,7 +5739,18 @@
         const tx = all.find((t) => t.id === id);
         if (!tx) return null;
         const meta = M.parse(tx);
-        const notes = M.compose({ cleanNotes: meta.cleanNotes, tags: meta.tags, isPendingAmount: false, paidAmount: 0, partialLogs: [], statementItems: meta.statementItems, periodShift: meta.periodShift });
+        let nextOffsets = meta.overdraftOffsets || [];
+        if (tx.type === 'income' && !tx.is_paid) {
+          const hasPriorFullOffset = meta.paidAmount <= 0.005 && nextOffsets.length > 0;
+          if (!hasPriorFullOffset) {
+            const remAmt = Math.max(0, Number((Number(tx.amount || 0) - meta.paidAmount).toFixed(2)));
+            if (remAmt > 0.005) {
+              const odRes = X.applyIncomeToOverdrafts(remAmt, tx.currency, { gid: tx.group_id });
+              nextOffsets = M.mergeOverdraftOffsets(nextOffsets, odRes.appliedOffsets);
+            }
+          }
+        }
+        const notes = M.compose({ cleanNotes: meta.cleanNotes, tags: meta.tags, isPendingAmount: false, paidAmount: 0, partialLogs: [], statementItems: meta.statementItems, periodShift: meta.periodShift, overdraftOffsets: nextOffsets });
         return { id, is_paid: true, notes };
       }).filter(Boolean);
       const cnt = await S.batchUpdateTransactions(patches);
@@ -5578,7 +5761,18 @@
 
     $('btnBulkMarkUnpaid').addEventListener('click', async () => {
       if (!bulkSelectedIds.size) return showToast('Önce kayıt seçin');
-      const patches = Array.from(bulkSelectedIds).map((id) => ({ id, is_paid: false }));
+      const all = S.getLocalTransactions();
+      const patches = Array.from(bulkSelectedIds).map((id) => {
+        const tx = all.find((t) => t.id === id);
+        if (!tx) return { id, is_paid: false };
+        const meta = M.parse(tx);
+        if (tx.is_paid && meta.overdraftOffsets && meta.overdraftOffsets.length > 0) {
+          X.reverseOverdraftOffsets(meta.overdraftOffsets, tx.group_id);
+          const notes = M.compose({ cleanNotes: meta.cleanNotes, tags: meta.tags, isPendingAmount: meta.isPendingAmount, paidAmount: 0, partialLogs: [], statementItems: meta.statementItems, periodShift: meta.periodShift, overdraftOffsets: [] });
+          return { id, is_paid: false, notes };
+        }
+        return { id, is_paid: false };
+      });
       const cnt = await S.batchUpdateTransactions(patches);
       bulkSelectedIds.clear();
       bulkSelectMode = false;
@@ -5650,7 +5844,8 @@
           paidAmount: meta.paidAmount,
           partialLogs: meta.partialLogs,
           statementItems: meta.statementItems,
-          periodShift: meta.periodShift
+          periodShift: meta.periodShift,
+          overdraftOffsets: meta.overdraftOffsets
         });
         patches.push({ id: tx.id, amount: Number(num.toFixed(2)), notes: nextNotes });
       });
@@ -6042,7 +6237,8 @@
               paidAmount: markPaid ? 0 : prevMeta.paidAmount,
               partialLogs: markPaid ? [] : prevMeta.partialLogs,
               statementItems,
-              periodShift: prevMeta.periodShift
+              periodShift: prevMeta.periodShift,
+              overdraftOffsets: prevMeta.overdraftOffsets
             });
             await S.updateTransaction(linkId, {
               title: stmtTitle,
@@ -6250,8 +6446,10 @@
       const jumpNext = Boolean($('periodCloseJumpNext').checked);
       const wasAlreadyClosed = S.isPeriodClosed(currentYm);
       // Bekleyen giderler taşınmadan ÖNCE gerçek dönem netini hesapla (eksi bakiyenin artıya dönmesini önler)
-      const preCarrySum = A.summarizeMonth(allTxs, currentYm, base);
-      const isNegBeforeCarry = preCarrySum.remainingIncome < 0;
+      const preCarryBal = X.computePeriodBalanceWithOverdraft(allTxs, currentYm, base);
+      const isNegBeforeCarry = (preCarryBal.odDebt > 0.01
+        ? preCarryBal.effectiveRemaining
+        : Number((preCarryBal.sum.remainingIncome - preCarryBal.offsetStats.priorOdSettled).toFixed(2))) < 0;
 
       if (wasAlreadyClosed && ['asset', 'goal', 'overdraft'].includes(action) && transferAmt > 0.01) {
         if (!confirm('Bu dönem zaten kapalı görünüyor. Seçtiğiniz bakiye aktarımı tekrar işlensin mi?')) return;

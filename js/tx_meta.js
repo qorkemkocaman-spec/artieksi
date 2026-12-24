@@ -6,6 +6,7 @@ window.TxMeta = (() => {
   const PARTIAL_LOG_RE = /\[KismiLog:([^\]]*)\]/i;
   const STMT_DETAIL_RE = /\[EkstreDetay:([A-Za-z0-9+/=_-]+)\]/;
   const PERIOD_SHIFT_RE = /\[Donem:([+-]?1)\]/i;
+  const OD_OFFSET_RE = /\[OdMahsup:([^\]]+)\]/i;
   const TAG_RE = /(?:^|\s)#([A-Za-zÇĞİÖŞÜçğıöşü0-9_-]{1,28})/g;
 
   function toBase64Utf8(str) {
@@ -110,6 +111,42 @@ window.TxMeta = (() => {
     }
   }
 
+  function normalizeOverdraftOffsets(list) {
+    if (!Array.isArray(list)) return [];
+    const out = [];
+    list.forEach((it) => {
+      if (!it || typeof it !== 'object') return;
+      const assetId = String(it.assetId || it.id || '').replace(/[=:|[\]\s]/g, '').trim();
+      const amount = Number(it.amount);
+      const currency = String(it.currency || 'TRY').replace(/[=:|[\]\s]/g, '').toUpperCase().trim() || 'TRY';
+      if (!assetId || !Number.isFinite(amount) || amount <= 0.005) return;
+      out.push({
+        assetId,
+        amount: Number(amount.toFixed(2)),
+        currency
+      });
+    });
+    return out;
+  }
+
+  function mergeOverdraftOffsets(listA, listB) {
+    const map = new Map();
+    const order = [];
+    [...normalizeOverdraftOffsets(listA), ...normalizeOverdraftOffsets(listB)].forEach((it) => {
+      const key = `${it.assetId}::${it.currency}`;
+      if (!map.has(key)) {
+        map.set(key, { assetId: it.assetId, amount: it.amount, currency: it.currency });
+        order.push(key);
+      } else {
+        const cur = map.get(key);
+        cur.amount = Number((cur.amount + it.amount).toFixed(2));
+      }
+    });
+    return order
+      .map((k) => map.get(k))
+      .filter((it) => it.amount > 0.005);
+  }
+
   function parse(txOrNotes) {
     const isObj = txOrNotes && typeof txOrNotes === 'object';
     const raw = String(isObj ? (txOrNotes.notes || '') : (txOrNotes || ''));
@@ -160,10 +197,31 @@ window.TxMeta = (() => {
       if (sv === 1 || sv === -1) periodShift = sv;
     }
 
+    let overdraftOffsets = [];
+    const odm = raw.match(OD_OFFSET_RE);
+    if (odm && odm[1]) {
+      const rawOffsets = [];
+      odm[1].split('|').forEach((entry) => {
+        const eqIdx = entry.indexOf('=');
+        if (eqIdx <= 0) return;
+        const assetId = entry.slice(0, eqIdx).trim();
+        const rest = entry.slice(eqIdx + 1).trim();
+        const colIdx = rest.indexOf(':');
+        const amtStr = colIdx >= 0 ? rest.slice(0, colIdx) : rest;
+        const curStr = colIdx >= 0 ? rest.slice(colIdx + 1) : 'TRY';
+        const val = parseFloat(amtStr);
+        if (assetId && Number.isFinite(val) && val > 0) {
+          rawOffsets.push({ assetId, amount: val, currency: curStr || 'TRY' });
+        }
+      });
+      overdraftOffsets = normalizeOverdraftOffsets(rawOffsets);
+    }
+
     // Metadata bloklarını çıkarıp etiketleri ve temiz notu ayır
     const stripped = raw
       .replace(new RegExp(STMT_DETAIL_RE.source, 'g'), ' ')
       .replace(new RegExp(PERIOD_SHIFT_RE.source, 'gi'), ' ')
+      .replace(new RegExp(OD_OFFSET_RE.source, 'gi'), ' ')
       .replace(PENDING_RE, ' ')
       .replace(new RegExp(PARTIAL_RE.source, 'gi'), ' ')
       .replace(new RegExp(PARTIAL_LOG_RE.source, 'gi'), ' ');
@@ -201,15 +259,18 @@ window.TxMeta = (() => {
       partialLogs,
       statementItems,
       hasStatementDetails: statementItems.length > 0,
-      periodShift
+      periodShift,
+      overdraftOffsets,
+      hasOverdraftOffset: overdraftOffsets.length > 0
     };
   }
 
-  function compose({ cleanNotes = '', tags = [], isPendingAmount = false, paidAmount = 0, partialLogs = [], statementItems = [], periodShift = 0 }) {
+  function compose({ cleanNotes = '', tags = [], isPendingAmount = false, paidAmount = 0, partialLogs = [], statementItems = [], periodShift = 0, overdraftOffsets = [] }) {
     const parts = [];
     const note = String(cleanNotes || '')
       .replace(new RegExp(STMT_DETAIL_RE.source, 'g'), ' ')
       .replace(new RegExp(PERIOD_SHIFT_RE.source, 'gi'), ' ')
+      .replace(new RegExp(OD_OFFSET_RE.source, 'gi'), ' ')
       .replace(PENDING_RE, ' ')
       .replace(new RegExp(PARTIAL_RE.source, 'gi'), ' ')
       .replace(new RegExp(PARTIAL_LOG_RE.source, 'gi'), ' ')
@@ -243,6 +304,14 @@ window.TxMeta = (() => {
     const shiftVal = parseInt(periodShift, 10) || 0;
     if (shiftVal === 1) parts.push('[Donem:+1]');
     else if (shiftVal === -1) parts.push('[Donem:-1]');
+
+    const normOffsets = normalizeOverdraftOffsets(overdraftOffsets);
+    if (normOffsets.length) {
+      const odStr = normOffsets
+        .map((o) => `${o.assetId}=${Number(o.amount.toFixed(2))}:${o.currency}`)
+        .join('|');
+      if (odStr) parts.push(`[OdMahsup:${odStr}]`);
+    }
 
     if (Array.isArray(statementItems) && statementItems.length) {
       const b64 = encodeStatementItems(statementItems);
@@ -324,6 +393,8 @@ window.TxMeta = (() => {
     compose,
     normalizeStatementItems,
     summarizeStatementItems,
+    normalizeOverdraftOffsets,
+    mergeOverdraftOffsets,
     parseTagList,
     normalizeTag,
     getAllTagsFromTransactions,

@@ -60,6 +60,7 @@ window.HelpGuide = (() => {
           <li><strong>Ek Hesap Tanımlama:</strong> <strong>💰 Varlıklar → + Ek Hesap</strong> butonundan banka adı, güncel eksi bakiye, KMH limiti, aylık faiz oranı ve faiz kesim gününü girin.</li>
           <li><strong>Canlı Faiz Maliyeti:</strong> Türkiye KMH vergi çarpanıyla (<strong>%15 KKDF + %15 BSMV</strong> dahil) günlük ve 30 günlük tahmini faiz maliyeti otomatik hesaplanır.</li>
           <li><strong>Aylık Kalan Gelire Yansıma:</strong> Aktif eksi bakiyeniz hem <strong>Net Servet</strong> borç hanesine hem de ana ekrandaki <strong>Aylık Kalan Gelir</strong> kartına otomatik yansır; gerçekte ne kadar artıda veya ekside olduğunuzu net görürsünüz.</li>
+          <li><strong>Gelir Tahsilatında Otomatik Mahsup:</strong> Bir geliri (örn. maaş) tahsil edildi olarak işaretlediğinizde aktif Ek Hesap eksi bakiyesinden otomatik düşülür; ayrı bir gider kaydı açılmadığı için mükerrer ödeme oluşmaz (işareti kaldırır veya kaydı silerseniz eksi bakiye geri yüklenir).</li>
           <li><strong>Hızlı İşlem:</strong> Kart üzerindeki <strong>− Eksiye Kullan</strong> ve <strong>+ Geri Öde</strong> (<em>Tamamını Seç</em> dahil) düğmeleriyle bakiyeyi anında güncelleyin.</li>
         </ul>
       `
@@ -131,7 +132,7 @@ window.HelpGuide = (() => {
     },
     {
       q: 'Ek Hesap (KMH) eksi bakiyesi üstteki Aylık Kalan Gelir barını nasıl etkiler?',
-      a: 'Güncel dönem ve Tüm Zamanlar görünümünde aktif Ek Hesap eksi bakiyeniz <strong>Aylık Kalan Gelir</strong> tutarından otomatik düşülür ve altında <em>Ek Hesap düşüldü</em> bilgi etiketi çıkar. Ek Hesap borcunuzu <strong>Varlıklar → + Geri Öde</strong> ile kapattığınızda üst bar anında normale döner.'
+      a: 'Güncel dönem ve Tüm Zamanlar görünümünde aktif Ek Hesap eksi bakiyeniz <strong>Aylık Kalan Gelir</strong> tutarından otomatik düşülür. Ayrıca bir geliri (ör. 100.000 ₺ maaş) tahsil edildi olarak işaretlediğinizde aktif eksi bakiyeden (ör. -20.000 ₺) otomatik mahsup edilir ve kalan net tutar (<strong>+80.000 ₺</strong>) ayrı gider açılmadan, mükerrer ödeme olmadan gösterilir. İşareti kaldırır veya kaydı silerseniz eksi bakiye otomatik geri yüklenir.'
     },
     {
       q: 'Tutar Bekleniyor özelliğini 10 aylık kreş veya değişken fatura için nasıl kullanırım?',
